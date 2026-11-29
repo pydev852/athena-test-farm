@@ -23,10 +23,15 @@ if [ "$EB" != latest ] && [ -n "$EB" ]; then
 else
 	"$SM" --install emulator >> "$OUT/sdkmanager.log" 2>&1
 fi
-EV=$("$SDK/emulator/emulator" -version 2>/dev/null | head -1)
+EV=$("$SDK/emulator/emulator" -version 2>&1 | grep -m1 -i "emulator version" | sed -E "s/.*(Android emulator version)/\1/")
 echo "emulator: $EV"
-echo no | "$AVDM" create avd -f -n t -k "$IMG" -d pixel_6 > "$OUT/avdmanager.log" 2>&1 || cat "$OUT/avdmanager.log"
-CFG=$HOME/.android/avd/t.avd/config.ini
+export ANDROID_AVD_HOME=$HOME/.android/avd
+mkdir -p "$ANDROID_AVD_HOME"
+echo no | "$AVDM" create avd -f -n t -k "$IMG" --abi "$TGT/$ARCH" -d pixel_6 -p "$ANDROID_AVD_HOME/t.avd" > "$OUT/avdmanager.log" 2>&1
+echo "avdmanager rc=$?"; tr "\r" "\n" < "$OUT/avdmanager.log" | grep -v "%" | tail -5
+"$AVDM" list avd 2>&1 | tail -8
+ls -la "$ANDROID_AVD_HOME"
+CFG=$ANDROID_AVD_HOME/t.avd/config.ini
 sed -i -E '/^(hw.ramSize|hw.cpu.ncore|disk.dataPartition.size|hw.keyboard)=/d' "$CFG"
 printf 'hw.ramSize=4096\nhw.cpu.ncore=3\ndisk.dataPartition.size=6G\nhw.keyboard=yes\n' >> "$CFG"
 cp "$CFG" "$OUT/avd-config.ini"
