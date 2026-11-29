@@ -1,0 +1,142 @@
+name: rules
+
+# App rules and custom domains on rooted emulators (scripts/rules.py): a download through Athena's VPN, custom block
+# domains over DNS, an app rule kept across adb install -r (UI alive and dead) and across a reinstall under a new uid.
+# The emulator is started by scripts/emu.sh, so each config can pick its image, GPU mode and emulator build (used for
+# the Android 7 images, which did not boot with the defaults), and a failed boot leaves its logs.
+
+on:
+  workflow_dispatch:
+    inputs:
+      configs:
+        description: 'JSON list of "tag|api|arch|target|gpu|emulator-build" (emulator-build "latest" or a build number)'
+        default: '["release-next-63aff0b|34|x86_64|google_apis|swiftshader_indirect|latest"]'
+      boot_timeout:
+        description: "Seconds to wait for sys.boot_completed"
+        default: "720"
+      max_parallel:
+        description: "Maximum emulator jobs at once"
+        default: "10"
+
+permissions:
+  contents: read
+
+jobs:
+  setup:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.m.outputs.matrix }}
+    steps:
+      - id: m
+        env:
+          CFGS: ${{ inputs.configs }}
+        run: |
+          python3 - <<'EOF' >> "$GITHUB_OUTPUT"
+          import json, os
+          inc = []
+          for c in json.loads(os.environ["CFGS"]):
+              tag, api, arch, target, gpu, build = c.split("|")
+              inc.append({"tag": tag, "api": api, "arch": arch, "target": target, "gpu": gpu, "build": build,
+                          "id": f"{tag}-api{api}-{arch}-{target}-{gpu}-{build}"})
+          assert 0 < len(inc) <= 256, len(inc)
+          print("matrix=" + json.dumps({"include": inc}))
+          EOF
+          cat "$GITHUB_OUTPUT"
+
+  rules:
+    needs: setup
+    name: ${{ matrix.id }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      max-parallel: ${{ fromJSON(inputs.max_parallel) }}
+      matrix: ${{ fromJSON(needs.setup.outputs.matrix) }}
+    env:
+      OUT: out/${{ matrix.id }}
+      FARM_API: ${{ matrix.api }}
+      FARM_CFG: ${{ matrix.id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm; nproc; free -g; df -h / | tail -1
+
+      - name: HTTP blob on 203.0.113.1
+        # TEST-NET address on the host lo: a public-looking IP that Athena routes through the VPN (no allowLocal bypass)
+        run: |
+          sudo ip addr add 203.0.113.1/32 dev lo
+          mkdir -p "$RUNNER_TEMP/www"
+          head -c 20971520 /dev/urandom > "$RUNNER_TEMP/www/blob.bin"
+          echo "BLOB_SHA=$(sha256sum "$RUNNER_TEMP/www/blob.bin" | cut -d' ' -f1)" >> "$GITHUB_ENV"
+          nohup python3 -m http.server 8080 --bind 203.0.113.1 --directory "$RUNNER_TEMP/www" > "$RUNNER_TEMP/http.log" 2>&1 &
+          sleep 1; curl -sI http://203.0.113.1:8080/blob.bin | head -2
+
+      - name: Athena APK, probe app and device tools
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ matrix.tag }}
+        run: |
+          gcc -O2 -static -o scripts/slowread scripts/slowread.c
+          gcc -O2 -static -o scripts/netprobe scripts/netprobe.c
+          mkdir -p apk "$OUT"
+          gh release download "$TAG" -R "$GITHUB_REPOSITORY" -p '*.apk' -D apk
+          mv apk/*.apk apk/app.apk
+          sha256sum apk/app.apk | tee "$OUT/apk.sha256"
+          # probe app: INTERNET permission, no code; v1 and v2 signed with the same throwaway key
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          JAR=$(ls -d "$ANDROID_HOME"/platforms/android-* | sort -V | tail -1)/android.jar
+          keytool -genkeypair -keystore p.jks -storepass android -keypass android -alias p -keyalg RSA -dname CN=probe -validity 3650 >/dev/null
+          for v in 1 2; do
+            printf '<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="org.athenafarm.probe" android:versionCode="%s" android:versionName="%s"><uses-sdk android:minSdkVersion="21" android:targetSdkVersion="30"/><uses-permission android:name="android.permission.INTERNET"/><application android:label="FarmProbe" android:hasCode="false"/></manifest>' $v $v > m$v.xml
+            "$BT/aapt2" link -o u$v.apk --manifest m$v.xml -I "$JAR"
+            "$BT/zipalign" -f 4 u$v.apk a$v.apk
+            "$BT/apksigner" sign --ks p.jks --ks-pass pass:android --out apk/probe-v$v.apk a$v.apk
+          done
+          ls -l apk
+
+      - name: Boot emulator
+        id: boot
+        run: |
+          bash scripts/emu.sh "${{ matrix.api }}" "${{ matrix.arch }}" "${{ matrix.target }}" "${{ matrix.gpu }}" "${{ matrix.build }}" "${{ inputs.boot_timeout }}" "$OUT" && echo "booted=1" >> "$GITHUB_OUTPUT" || echo "booted=0" >> "$GITHUB_OUTPUT"
+
+      - name: Rules test
+        if: steps.boot.outputs.booted == '1'
+        run: |
+          python3 -I scripts/rules.py --apk apk/app.apk --probe-apk apk/probe-v1.apk --probe-apk2 apk/probe-v2.apk --build ${{ matrix.tag }} --out "$OUT" --blob-size 20971520 --blob-sha "$BLOB_SHA"
+
+      - name: Stop emulator
+        if: always()
+        run: adb emu kill >/dev/null 2>&1 || true
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rules-${{ matrix.id }}
+          path: out/
+          if-no-files-found: warn
+
+  merge:
+    needs: rules
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: rules-*
+          path: all
+      - name: Merge results
+        run: |
+          mkdir -p merged
+          python3 -I scripts/rlmerge.py all > merged/rules-table.md
+          cat merged/rules-table.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rules-table
+          path: merged/

@@ -3,6 +3,7 @@
 //   netprobe udp <ip> <port> <size>...   one datagram per size to a UDP echo server: the echo must be identical
 //   netprobe dns <server> <name>         UDP query to <server>:53 on a connected socket: an answer with our id
 //   netprobe dnstcp <server> <name>      the same query over TCP
+//   netprobe tcp <ip> <port>             TCP connect (5 s), HTTP GET, first reply bytes
 //   netprobe ping2 <ip>                  two ICMP ping sockets (two echo identifiers) at once, 3 rounds: all replies
 //   netprobe ping6x2 <ip6>               the same with two ICMPv6 ping sockets
 #define _GNU_SOURCE
@@ -101,6 +102,17 @@ int main(int argc, char **argv) {
         int ok = rn >= 12 && (r[0] << 8 | r[1]) == id && (r[2] & 0x80) && (r[3] & 15) == 0;
         printf("%s %s @%s: %s in %.0f ms, rcode %d, answers %d%s%s : %s\n", cmd, argv[3], argv[2], rn < 0 ? "no answer" : "answer",
                (now() - t0) * 1000, rn >= 4 ? r[3] & 15 : -1, rn >= 8 ? r[6] << 8 | r[7] : -1, *err ? ", error " : "", err, ok ? "PASS" : "FAIL");
+    } else if (!strcmp(cmd, "tcp")) {
+        struct sockaddr_in a = sa(argv[2], atoi(argv[3])); double t0 = now(); const char *err = ""; int got = 0;
+        int fd = socket(AF_INET, SOCK_STREAM, 0); struct timeval tv = {5, 0};
+        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv)); setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+        if (!connect(fd, (void *) &a, sizeof(a))) {
+            const char *rq = "GET / HTTP/1.0\r\n\r\n"; send(fd, rq, strlen(rq), 0);
+            char b[64]; got = recv(fd, b, sizeof(b), 0); if (got < 0) { err = strerror(errno); got = 0; }
+        } else err = strerror(errno);
+        printf("tcp %s:%s: %s, %d B in %.0f ms%s%s : %s\n", argv[2], argv[3], *err ? "no reply" : "reply", got,
+               (now() - t0) * 1000, *err ? ", error " : "", err, got > 0 ? "PASS" : "FAIL");
+        close(fd);
     } else if (!strcmp(cmd, "ping2")) {
         ping_pair(AF_INET, argv[2]);
     } else if (!strcmp(cmd, "ping6x2")) {
