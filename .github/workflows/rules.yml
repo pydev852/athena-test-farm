@@ -82,8 +82,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ matrix.tag }}
         run: |
-          gcc -O2 -static -o scripts/slowread scripts/slowread.c
-          gcc -O2 -static -o scripts/netprobe scripts/netprobe.c
+          M=""
+          if [ "${{ matrix.arch }}" = x86 ]; then sudo apt-get install -y -qq gcc-multilib >/dev/null; M=-m32; fi
+          gcc $M -O2 -static -o scripts/slowread scripts/slowread.c
+          gcc $M -O2 -static -o scripts/netprobe scripts/netprobe.c
+          file scripts/netprobe
           mkdir -p apk "$OUT"
           gh release download "$TAG" -R "$GITHUB_REPOSITORY" -p '*.apk' -D apk
           mv apk/*.apk apk/app.apk

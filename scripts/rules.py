@@ -355,7 +355,7 @@ def blocked_checks(step, uid, row0):
     if r and uid:
         check(step, "row uid = package uid", str(r["uid"]) == str(uid), f"row {r['uid']} pm {uid}")
     ok, o = probe_tcp(uid, step)
-    check(step, "probe app blocked", not ok, o)
+    check(step, "probe app blocked", not ok and o.startswith("tcp "), o)
     ok, o = probe_tcp(2000, step + "-shell")
     check(step, "shell allowed", ok, o)
     check(step, "VPN up", vpn_up(), "")
