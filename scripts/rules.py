@@ -287,8 +287,10 @@ def db_write(tag, uid):
     log(f"push db: {adbx(['push', p, f'{D}/db/packages.new'], 60)}")
     dd = f"/data/data/{PKG}/databases"
     own = root(f"stat -c %u:%g {dd}").strip()
-    o = root(f"cp {D}/db/packages.new {dd}/packages && rm -f {dd}/packages-wal {dd}/packages-shm && "
-             f"chown {own} {dd}/packages && chmod 660 {dd}/packages && restorecon {dd}/packages; ls -lZ {dd}")
+    # a scheduled job can restart Athena's process right after a force-stop (seen on API 37): stop it again in the same
+    # shell right before and after the swap, so no process keeps the old database file open
+    o = root(f"am force-stop {PKG}; cp {D}/db/packages.new {dd}/packages && rm -f {dd}/packages-wal {dd}/packages-shm && "
+             f"chown {own} {dd}/packages && chmod 660 {dd}/packages && restorecon {dd}/packages; am force-stop {PKG}; ls -lZ {dd}")
     log(f"db write {tag} (row existed: {n > 0}, owner {own}): {o}")
 
 
