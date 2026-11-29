@@ -20,7 +20,7 @@ Steps
           probe is still blocked (FIX10 reconcile, fail closed)
   rm      VPN on, real uninstall of the probe: the row is deleted (FIX10 decision 1), informational
 """
-import argparse, json, os, re, sqlite3, subprocess, sys, time
+import argparse, hashlib, json, os, re, sqlite3, subprocess, sys, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ACT = "com.kin.athena.presentation.MainActivity"
@@ -323,7 +323,13 @@ def download(step):
     t = time.time()
     o = adb(f"cd {D} && rm -f body.bin && TOTAL={A.blob_size + 4096} STALL_S=20 OUT={D}/body.bin ./slowread {A.server} "
             f"{A.http_port} {A.server} {A.blob} fast | tail -3", 300)
-    sha = adb(f"tail -c {A.blob_size} {D}/body.bin | sha256sum").split()[0]
+    lp = os.path.join(OUT, "body.bin")  # old toyboxes have no sha256sum: hash on the runner
+    adbx(["pull", f"{D}/body.bin", lp], 120)
+    sha = ""
+    if os.path.exists(lp):
+        b = open(lp, "rb").read()
+        sha = hashlib.sha256(b[-A.blob_size:]).hexdigest() if len(b) >= A.blob_size else ""
+        os.remove(lp)
     m = re.search(r"RESULT total=(\d+) secs=([\d.]+)", o)
     check(step, "download sha256", sha == A.blob_sha, f"{round(time.time() - t, 1)} s, {m.group(0) if m else o[-200:]}")
 
@@ -356,6 +362,10 @@ def blocked_checks(step, uid, row0):
         check(step, "row uid = package uid", str(r["uid"]) == str(uid), f"row {r['uid']} pm {uid}")
     ok, o = probe_tcp(uid, step)
     check(step, "probe app blocked", not ok and o.startswith("tcp "), o)
+    if PKG.endswith(".debug"):  # Athena itself dropped the SYN (and not, e.g., Android's background network block)
+        l = [x for x in adb(f"logcat -d -s Athena:D | grep 'TCP uid={uid} '", 60).splitlines() if "-> " in x]
+        check(step, "Athena dropped the probe SYN by AppRule", any("DROP by=AppRule" in x for x in l) and not any("ACCEPT" in x for x in l[-2:]),
+              (l[-1][-140:] if l else "no [Pkt] line for the probe uid"))
     ok, o = probe_tcp(2000, step + "-shell")
     check(step, "shell allowed", ok, o)
     check(step, "VPN up", vpn_up(), "")
@@ -385,6 +395,7 @@ if not mm:
     save("fail: install"); sys.exit(0)
 PKG, UID = mm[0]
 P1 = pkg_uid(PROBE)
+adb(f"dumpsys deviceidle whitelist +{PROBE}")  # Android 15+ blocks the network of a never-started app in the background
 INFO.update(pkg=PKG, uid=UID, probe_uid1=P1, version=adb(f"dumpsys package {PKG} 2>/dev/null | grep -m1 versionName").strip())
 log(f"athena {PKG} uid {UID}, probe uid {P1}")
 for c in (f"appops set {PKG} ACTIVATE_VPN allow", f"dumpsys deviceidle whitelist +{PKG}",
@@ -447,6 +458,7 @@ adb(f"am force-stop {PKG}"); time.sleep(2)
 log(f"reuid uninstall: {adbx(['uninstall', PROBE], 120)}")
 log(f"reuid install: {adbx(['install', A.probe_apk], 120)[-120:]}")
 P2 = pkg_uid(PROBE)
+adb(f"dumpsys deviceidle whitelist +{PROBE}")
 INFO["probe_uid2"] = P2
 log(f"probe uid {P1} -> {P2}")
 if not start_vpn(PKG):
