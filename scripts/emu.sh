@@ -23,7 +23,7 @@ if [ "$EB" != latest ] && [ -n "$EB" ]; then
 else
 	"$SM" --install emulator >> "$OUT/sdkmanager.log" 2>&1
 fi
-EV=$("$SDK/emulator/emulator" -version 2>&1 | grep -m1 -i "emulator version" | sed -E "s/.*(Android emulator version)/\1/")
+EV=$(grep -m1 Pkg.Revision "$SDK/emulator/source.properties" 2>/dev/null | cut -d= -f2)
 echo "emulator: $EV"
 export ANDROID_AVD_HOME=$HOME/.android/avd
 mkdir -p "$ANDROID_AVD_HOME"

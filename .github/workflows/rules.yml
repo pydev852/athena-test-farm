@@ -65,6 +65,7 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
           ls -l /dev/kvm; nproc; free -g; df -h / | tail -1
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
 
       - name: HTTP blob on 203.0.113.1
         # TEST-NET address on the host lo: a public-looking IP that Athena routes through the VPN (no allowLocal bypass)
