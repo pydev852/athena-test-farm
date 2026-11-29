@@ -33,6 +33,8 @@ ap.add_argument("--blob-size", type=int, required=True)
 ap.add_argument("--blob-sha", required=True)
 ap.add_argument("--modes", default="novpn,athena")
 ap.add_argument("--stall-s", type=int, default=20)
+ap.add_argument("--drop", default="once", help="once = the rule is deleted after its first match (dropwatch.sh); nth = left in place")
+ap.add_argument("--reps", type=int, default=1, help="extra multiplier for the drop1 runs")
 A = ap.parse_args()
 
 OUT = os.path.abspath(A.out)
@@ -40,7 +42,7 @@ for d in ("ui", "tests"):
     os.makedirs(os.path.join(OUT, d), exist_ok=True)
 TL = open(os.path.join(OUT, "timeline.txt"), "a")
 T0 = time.time()
-INFO = {"build": A.build, "api": os.environ.get("FARM_API"), "gh_run": os.environ.get("GITHUB_RUN_ID"), "tests": [], "modes": {}}
+INFO = {"drop": A.drop, "build": A.build, "api": os.environ.get("FARM_API"), "gh_run": os.environ.get("GITHUB_RUN_ID"), "tests": [], "modes": {}}
 
 
 def log(msg):
@@ -239,9 +241,17 @@ def slowread(mode, name, rep, args, total=None, drop_if=None):
     rule = None
     if drop_if is not None:
         rule = (f"-i {drop_if} " if drop_if else "") + RULE.format(port=A.http_port)
-        o = root(f"iptables -w -I INPUT 1 {rule}")
-        if o:
-            log(f"{label}: iptables insert said: {o}")
+        if A.drop == "once":
+            # the watcher deletes the rule after its first match: exactly one packet is dropped
+            dw = subprocess.Popen(["adb", "shell", f"su 0 sh {D}/dropwatch.sh {rule}"], stdout=subprocess.PIPE,
+                                  stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, text=True)
+            first = dw.stdout.readline().strip()
+            if first != "inserted":
+                log(f"{label}: dropwatch said: {first}")
+        else:
+            o = root(f"iptables -w -I INPUT 1 {rule}")
+            if o:
+                log(f"{label}: iptables insert said: {o}")
     ns0 = netstat()
     sp = subprocess.Popen(["adb", "shell", f"while :; do echo \"=== $(date +%T)\"; ss -tni '( sport = :{A.http_port} or dport = :{A.http_port} )'; sleep 2; done"],
                           stdout=open(os.path.join(OUT, "tests", label + "-ss.txt"), "w"), stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
@@ -252,7 +262,16 @@ def slowread(mode, name, rep, args, total=None, drop_if=None):
     wall = round(time.time() - t, 1)
     sp.kill()
     dropped = None
-    if rule:
+    if rule and A.drop == "once":
+        try:
+            rest = dw.communicate(timeout=30)[0]
+        except subprocess.TimeoutExpired:
+            dw.kill(); rest = dw.communicate()[0] + " (watcher killed)"
+            root(f"iptables -w -D INPUT {rule}")
+        m = re.search(r"removed (?:at timeout )?after (\d+)", rest)
+        dropped = int(m.group(1)) if m else None
+        log(f"{label}: dropwatch {rest.strip()}")
+    elif rule:
         c = root("iptables -w -L INPUT 1 -v -n -x")
         m = re.search(r"^\s*(\d+)\s+(\d+)\s+DROP", c, re.M)
         dropped = int(m.group(1)) if m else None
@@ -324,7 +343,7 @@ if not INFO["root"]:
     save("fail: no su on this image"); sys.exit(0)
 INFO["kconfig"] = root("zcat /proc/config.gz 2>/dev/null | grep -E \"XT_MATCH_STATISTIC|XT_MATCH_LENGTH|NET_SCH_NETEM|CONFIG_IFB\"")
 adb(f"mkdir -p {D} && chmod 777 {D}")
-for b in ("slowread", "netprobe"):
+for b in ("slowread", "netprobe", "dropwatch.sh"):
     log(f"push {b}: {adbx(['push', os.path.join(HERE, b), f'{D}/{b}'], 60)}")
     adb(f"chmod 755 {D}/{b}")
 o = adbx(["install", "-r", "-g", A.apk], 300)
@@ -367,7 +386,7 @@ for mode in A.modes.split(","):
     INFO["modes"][mode]["drop_if"] = drop_if
     for rep in (1, 2):
         slowread(mode, "dl", rep, "fast")
-    for rep in (1, 2, 3):
+    for rep in range(1, 3 * A.reps + 1):
         slowread(mode, "drop1", rep, "fast", drop_if=drop_if)
     for rep in (1, 2):
         slowread(mode, "pause10x20s", rep, "pause 10000000 20 2")

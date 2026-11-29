@@ -13,6 +13,12 @@ on:
       api_levels:
         description: "JSON list of emulator API levels (google_apis x86_64, rooted with su; 37 as 37.0)"
         default: '["31", "32", "33", "34", "35", "36", "37.0"]'
+      drop:
+        description: "once = the drop rule is deleted after its first match (exactly one packet); nth = the nth rule stays in place for the whole download"
+        default: "once"
+      reps:
+        description: "Multiplier for the three drop1 runs per mode"
+        default: "1"
       max_parallel:
         description: "Maximum emulator jobs at once"
         default: "14"
@@ -105,7 +111,7 @@ jobs:
           emulator-boot-timeout: 900
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
           disable-animations: true
-          script: python3 -I scripts/tunfault.py --apk apk/app.apk --build ${{ matrix.tag }} --out ${{ env.OUT }} --blob-size 52428800 --blob-sha ${{ env.BLOB_SHA }}
+          script: python3 -I scripts/tunfault.py --apk apk/app.apk --build ${{ matrix.tag }} --out ${{ env.OUT }} --blob-size 52428800 --blob-sha ${{ env.BLOB_SHA }} --drop ${{ inputs.drop }} --reps ${{ inputs.reps }}
 
       - name: Upload results
         if: always()
