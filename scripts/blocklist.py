@@ -21,6 +21,13 @@ Profiles:
   abp    3 lists of 13,000 127-label ABP lines (1.65 M Pattern+Matcher pairs each on 1.80, nothing retained) plus the
          check list
   builtin  the 3 built-in lists above (Adult, Ads, Ads extreme)
+  hostsbig crash #3 field form, hosts only: Dan Pollock, then Adult (blocklistproject porn, 0.0.0.0 hosts), goodbyeads,
+         1Hosts Xtra hosts, StevenBlack fgps, synthetic 3M hosts
+  abphosts real ABP lists first (small/big/nsfw oisd, HaGeZi Ultimate), then the hostsbig hosts lists
+  rx<R>-c3|-hosts[-late]  crash #3 engineered: Dan Pollock, then R retained 60-set /regex/ lines (fill Scudo classes
+         0x450 up with live blocks), then c3: 2500 cycles of 1 retained 10-set /regex/ + 100 "0.0.0.0 <420 x>" lines
+         (UChar[] copy over 800 B -> Secondary from parseHostsFormat), or hosts: 1Hosts Xtra hosts + synthetic 1.5M hosts.
+         -late: tiny placeholder files at the VPN start (round 0), the real files are copied in before round 1
 """
 import argparse, json, os, re, subprocess, sys, threading, time, urllib.request
 
@@ -81,10 +88,33 @@ def c3_hosts(f, cycles=1500, per=100, chars=420, small_sets=10):
             o.write(block)
 
 
+def retained(n, sets=60):
+    def g(f):
+        r = regex_line(sets) + "\n"
+        with open(f, "w") as o:
+            o.writelines(r for _ in range(n))
+    return g
+
+
 def profile_lists(p):
     """[(title, url, generator or None)]; generator(path) writes a synthetic file"""
     first = [(FIRST[0], FIRST[1], None)]
     hosts = [(t, u, None) for t, u in HOSTS]
+    big = [("Adult Protection", REAL[0][1], None), ("Ads Extreme", REAL[2][1], None), hosts[2], hosts[1],
+           ("Synthetic hosts 3M", "https://example.invalid/hosts3m.txt", synth_hosts(3000000, "b"))]
+    m = re.fullmatch(r"rx(\d+)-(c3|hosts)(-late)?", p)
+    if m:
+        n = int(m.group(1))
+        l1 = (f"Synthetic retained {n}", f"https://example.invalid/rx{n}.txt", retained(n))
+        if m.group(2) == "c3":
+            l2 = [("Synthetic crash3 hosts 2500", "https://example.invalid/c3-hosts-2500.txt", lambda f: c3_hosts(f, cycles=2500))]
+        else:
+            l2 = [hosts[2], ("Synthetic hosts 1.5M", "https://example.invalid/hosts15m.txt", synth_hosts(1500000, "s"))]
+        return first + [l1] + l2
+    if p == "hostsbig":
+        return first + big
+    if p == "abphosts":
+        return first + [(t, u, None) for t, u in REAL if t in ("Ad Protection", "oisd big", "oisd nsfw", "HaGeZi Ultimate")] + big
     if p == "real":
         return first + [(t, u, None) for t, u in REAL] + hosts + [("Synthetic hosts 1.5M", "https://example.invalid/hosts15m.txt", synth_hosts(1500000, "s"))]
     if p == "hosts":
@@ -171,6 +201,7 @@ ap.add_argument("--burst", type=int, default=3, help="MainActivity re-creations 
 ap.add_argument("--gap", type=float, default=3, help="seconds between re-creations")
 ap.add_argument("--round-timeout", type=int, default=480)
 ap.add_argument("--pkg", help="Athena package (default: the one com.kin.athena* installed; give it when several are)")
+ap.add_argument("--no-force", action="store_true", help="no `cmd jobscheduler run -f` in the rounds (only the re-creations enqueue workers)")
 ap.add_argument("--client-pkg", default="com.android.chrome,com.google.android.youtube,com.google.android.apps.maps")
 A = ap.parse_args()
 if A.fetch:
@@ -182,7 +213,8 @@ for d in ("", "ui", "tombstones"):
     os.makedirs(os.path.join(OUT, d), exist_ok=True)
 TL = open(os.path.join(OUT, "timeline.txt"), "a")
 T0 = time.time()
-INFO = {"build": A.build, "profile": A.profile, "api": os.environ.get("FARM_API"), "ram_mb": os.environ.get("FARM_RAM"),
+LATE = A.profile.endswith("-late")
+INFO = {"build": A.build, "profile": A.profile, "late": LATE, "no_force": A.no_force, "api": os.environ.get("FARM_API"), "ram_mb": os.environ.get("FARM_RAM"),
         "rep": os.environ.get("FARM_REP") or None, "gh_run": os.environ.get("GITHUB_RUN_ID"), "rounds_n": A.rounds, "burst": A.burst}
 
 
@@ -400,8 +432,11 @@ for m in meta:
     log(f"push {m['title']}: {r[-120:]}")
 own = adb(f"su 0 stat -c %u:%g /data/data/{PKG}")
 cmd = f"mkdir -p {F} && cp {D}/hosts.json {F}/hosts.json"
-for m in meta:
-    cmd += f" && cp {D}/{m['file']} {F}/{m['file']}"
+if LATE:  # tiny files for the VPN start; the real ones are copied in before round 1 (swap_in)
+    adb(f"echo '0.0.0.0 placeholder.invalid' > {D}/placeholder.txt")
+for i, m in enumerate(meta):
+    src = f"{D}/placeholder.txt" if LATE and i > 0 else f"{D}/{m['file']}"
+    cmd += f" && cp {src} {F}/{m['file']}"
 cmd += f" && chown -R {own} {F} && chmod 700 {F} && chmod 600 {F}/* && restorecon -R {F}"
 log(f"configure: {adb(f'su 0 sh -c {chr(39)}{cmd}{chr(39)}', 120)}")
 log(f"files: {adb(f'su 0 ls -laZ {F}', 30)}")
@@ -534,6 +569,14 @@ def jobs():
     return sorted({int(m.group(1)) for m in re.finditer(rf"JOB #\S+/(\d+): \S+ {re.escape(PKG)}/", o)})
 
 
+def swap_in():
+    c = " && ".join(f"cp {D}/{m['file']} {F}/{m['file']}.new && chown {own} {F}/{m['file']}.new && chmod 600 {F}/{m['file']}.new && "
+                    f"mv {F}/{m['file']}.new {F}/{m['file']}" for m in meta[1:])
+    c += f" && restorecon -R {F}"
+    log(f"LATE swap-in of the real list files: {adb(f'su 0 sh -c {chr(39)}{c}{chr(39)}', 300)}")
+    log(f"files: {adb(f'su 0 ls -laZ {F}', 30)}")
+
+
 ROUNDS = []
 t = round(time.time() - T0, 1)
 log("ROUND 0: start the VPN through the UI (VPN start parse + startup workers)")
@@ -544,12 +587,14 @@ idle, to = wait_idle("r0", t, A.round_timeout)
 ROUNDS.append({"round": 0, "t": t, "trigger": "vpn start via UI", "idle_after_s": idle, "timeout": to})
 
 for r in range(1, A.rounds + 1):
+    if r == 1 and LATE:
+        swap_in()
     t = round(time.time() - T0, 1)
     for b in range(A.burst):
         o = adb(f"am start -n {PKG}/{ACT} -f 0x10008000", 30)
         log(f"ROUND {r} relaunch {b + 1}: {o[-120:]}")
         time.sleep(A.gap)
-    js = jobs()
+    js = [] if A.no_force else jobs()
     for j in js:
         adb(f"cmd jobscheduler run -f {PKG} {j}", 20)
     log(f"ROUND {r}: forced jobs {js}")
@@ -601,8 +646,14 @@ for tn, x in tomb_text:
     bt = x.split("backtrace:", 1)[1].splitlines()[1:14] if "backtrace:" in x else []
     fr = [re.sub(r"^\s*#\d+ pc [0-9a-f]+\s+", "", f).strip() for f in bt if "#" in f]
     mc = len([l for l in x.splitlines() if re.match(r"^\s+[0-9a-f']+-[0-9a-f']+ ", l)])
+    fa = [re.sub(r"^\s*#\d+ pc [0-9a-f]+\s+", "", f).strip() for f in (x.split("backtrace:", 1)[1].split("\n\n", 1)[0].splitlines() if "backtrace:" in x else []) if "#" in f]
+    jf = [m.group(1) for f in fa for m in [re.search(r"\((?:[\w$]+\.)*([\w$<>]+\.[\w$<>]+\+\d+)\)", f)] if m and ("jit-code-cache" in f or "com.kin.athena" in f or "java." in f or "Pattern" in f or "Matcher" in f)]
+    path = ("hosts" if any(j.startswith("hT.D+") for j in jf) else "abp" if any(j.startswith(("hT.z+", "hT.C+")) for j in jf)
+            else "parseLine" if any(j.startswith("hT.") for j in jf) else "RuleDatabase" if any(j.startswith("L20.") for j in jf) else "other")
+    leaf = next((re.sub(r"^\S*/", "", re.sub(r"\s*\(BuildId.*", "", f))[:100] for f in fa if not re.search(r"libc\.so \((abort|scudo|malloc|operator new|je_|__)", f) and "libc.so (scudo" not in f), None)
     sig.append({"tombstone": tn, "signal": si.group(1) if si else None, "abort": am.group(1)[:200] if am else None,
-                "frames": fr[:12], "maps_in_tombstone": mc})
+                "frames": fr[:12], "java_frames": jf[:16], "path": path, "leaf": leaf, "x50": any(j.startswith("K20.invokeSuspend") for j in jf),
+                "maps_in_tombstone": mc})
 loads = []
 for l in L:
     m = re.search(r"Domain rules loaded: (\d+) total \((\d+) domains", l)
@@ -636,4 +687,6 @@ RES.update({
     "blocked_log_lines": len([l for l in L if re.search(r"Athena.*Blocked (googleadservices|doubleclick)", l)]),
 })
 RES["crash"] = bool(fatal or jcrash or sig)
+RES["paths"] = sorted({t["path"] for t in sig})
+RES["hosts_path"] = any(t["path"] == "hosts" for t in sig)
 finish("ok")

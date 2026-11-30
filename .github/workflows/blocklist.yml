@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       configs:
-        description: 'JSON list of "tag|api|ram_mb|profile" (profile: real, hosts, synth, abp, builtin, easylist; api 37 as 37.0; RAM up to 8192 on a 16 GB runner)'
+        description: 'JSON list of "tag|api|ram_mb|profile" (profile: real, hosts, hostsbig, abphosts, rx<R>-c3|-hosts[-late], synth, abp, builtin, easylist; api 37 as 37.0; RAM up to 8192 on a 16 GB runner)'
         default: '["old-180|36|4096|real", "main-469a828-rel|36|4096|real"]'
       repeat:
         description: "Repetitions of every config"
@@ -18,6 +18,9 @@ on:
       burst:
         description: "MainActivity re-creations (worker enqueues) per round"
         default: "3"
+      extra:
+        description: "Extra blocklist.py arguments (e.g. --no-force --gap 1)"
+        default: ""
       max_parallel:
         description: "Maximum emulator jobs at once"
         default: "24"
@@ -103,7 +106,7 @@ jobs:
           emulator-boot-timeout: 900
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
           disable-animations: true
-          script: python3 -I scripts/blocklist.py --apk apk/app.apk --build ${{ matrix.tag }} --profile ${{ matrix.profile }} --lists lists --rounds ${{ inputs.rounds }} --burst ${{ inputs.burst }} --out ${{ env.OUT }}
+          script: python3 -I scripts/blocklist.py --apk apk/app.apk --build ${{ matrix.tag }} --profile ${{ matrix.profile }} --lists lists --rounds ${{ inputs.rounds }} --burst ${{ inputs.burst }} --out ${{ env.OUT }} ${{ inputs.extra }}
 
       - name: Upload results
         if: always()

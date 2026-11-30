@@ -23,8 +23,14 @@ for r in rows:
         t = r.get("tombstones") or []
         c = f"YES n={r.get('native_crashes')}+{r.get('java_crashes')}j"
         if t:
-            fr = [x for x in t[0].get("frames", []) if "libc.so" not in x][:2]
-            c += f" {t[0].get('signal')} {(t[0].get('abort') or '')[:50]} {'; '.join(x[:60] for x in fr)}"
+            pc = {}
+            for x in t:
+                pc[x.get("path", "?")] = pc.get(x.get("path", "?"), 0) + 1
+            h = next((x for x in t if x.get("path") == "hosts"), t[0])
+            c += f" paths={pc} {h.get('signal')} {(h.get('abort') or '')[:50]} leaf={h.get('leaf')} java={' < '.join((h.get('java_frames') or [])[:6])}"
+            if not h.get("java_frames"):
+                fr = [x for x in h.get("frames", []) if "libc.so" not in x][:2]
+                c += f" {'; '.join(x[:60] for x in fr)}"
         elif r.get("abort_msgs"):
             c += f" {r['abort_msgs'][0][:60]}"
     if r.get("lmk_kills"):
