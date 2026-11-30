@@ -41,6 +41,7 @@ ap.add_argument("--http-port", type=int, default=8080)
 ap.add_argument("--blob", default="/blob.bin")
 ap.add_argument("--blob-size", type=int, default=0)
 ap.add_argument("--blob-sha", default="")
+ap.add_argument("--easylist", action="store_true", help="only base + EasyList: enable only EasyList and resolve big sites through the VPN")
 A = ap.parse_args()
 
 OUT = os.path.abspath(A.out)
@@ -294,6 +295,47 @@ def db_write(tag, uid):
     log(f"db write {tag} (row existed: {n > 0}, owner {own}): {o}")
 
 
+
+# easylist: only EasyList enabled (as Athena suggests it), then big sites resolved through the VPN. EasyList's cosmetic
+# rules like "youtube.com###x" may be read as the host "youtube.com" (cut at '#'): bare names blocked, www. names not
+EASY = "https://easylist.to/easylist/easylist.txt"
+EASY_NAMES = ["youtube.com", "www.youtube.com", "google.com", "www.google.com", "reddit.com", "www.reddit.com", "yahoo.com",
+              "msn.com", "bing.com", "amazon.com", "stackoverflow.com", "duckduckgo.com", "example.com"]
+
+
+def easylist_step():
+    INFO["easylist"] = {"before": {}, "after": {}}
+    for name in EASY_NAMES:
+        a, resolved, o, p = dns(name)
+        INFO["easylist"]["before"][name] = {"answers": a, "ping_resolved": resolved}
+    adb(f"am force-stop {PKG}"); time.sleep(2)
+    cfg = {"hosts": {"enabled": True, "automaticRefresh": False,
+                     "items": [{"title": "EasyList", "location": EASY, "state": "DENY"}], "exceptions": []}}
+    tmp = os.path.join(OUT, "hosts.json")
+    json.dump(cfg, open(tmp, "w"))
+    adbx(["push", tmp, f"{D}/hosts.json"], 30)
+    fd = f"/data/data/{PKG}/files"
+    own = root(f"stat -c %u:%g {fd}").strip()
+    log(f"hosts.json: {root(f'am force-stop {PKG}; cp {D}/hosts.json {fd}/hosts.json && rm -f {fd}/hosts.json.bak && chown {own} {fd}/hosts.json && chmod 600 {fd}/hosts.json && restorecon {fd}/hosts.json; cat {fd}/hosts.json')}")
+    adb("logcat -c")
+    if not start_vpn(PKG):
+        athena_log("easylist"); save("fail: vpn not started with EasyList"); sys.exit(0)
+    loaded = None
+    for i in range(120):  # the list is downloaded by the update worker MainActivity enqueues, then loaded
+        l = adb("logcat -d -s Athena:* | grep -E 'easylist.txt: Loaded|Domain rules loaded' | tail -3", 20)
+        if "easylist.txt: Loaded" in l and "Domain rules loaded" in l.split("easylist.txt: Loaded")[-1]:
+            loaded = l; break
+        time.sleep(3)
+    log(f"EasyList loaded: {loaded}")
+    INFO["easylist"]["loaded"] = loaded
+    time.sleep(5)
+    for name in EASY_NAMES:
+        a, resolved, o, p = dns(name)
+        blk = adb(f"logcat -d -s Athena:* | grep -c 'Blocked {name}$'", 20)
+        INFO["easylist"]["after"][name] = {"answers": a, "ping_resolved": resolved, "athena_blocked_lines": blk}
+        log(f"EASYLIST {name}: {'BLOCKED' if a <= 0 and not resolved else 'resolves'} answers={a} ping={resolved} athena_blocked={blk}")
+    athena_log("easylist")
+
 # ---------------- probes ----------------
 def probe_tcp(uid, label):
     o = adb(f"su {uid} {D}/netprobe tcp {A.server} {A.http_port}", 30)
@@ -421,6 +463,9 @@ dns_checks("base", False)
 r0, _ = row("base")
 INFO["steps"]["base"] = {"row": r0}
 athena_log("base")
+if A.easylist:
+    easylist_step()
+    save("done"); sys.exit(0)
 
 # rule: probe blocked + pinned, custom block domains, VPN on again
 db_write("rule", P1)

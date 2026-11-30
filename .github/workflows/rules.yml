@@ -17,6 +17,9 @@ on:
       max_parallel:
         description: "Maximum emulator jobs at once"
         default: "10"
+      extra:
+        description: "Extra rules.py arguments, e.g. --easylist"
+        default: ""
 
 permissions:
   contents: read
@@ -111,7 +114,7 @@ jobs:
       - name: Rules test
         if: steps.boot.outputs.booted == '1'
         run: |
-          python3 -I scripts/rules.py --apk apk/app.apk --probe-apk apk/probe-v1.apk --probe-apk2 apk/probe-v2.apk --build ${{ matrix.tag }} --out "$OUT" --blob-size 20971520 --blob-sha "$BLOB_SHA"
+          python3 -I scripts/rules.py --apk apk/app.apk --probe-apk apk/probe-v1.apk --probe-apk2 apk/probe-v2.apk --build ${{ matrix.tag }} --out "$OUT" --blob-size 20971520 --blob-sha "$BLOB_SHA" ${{ inputs.extra }}
 
       - name: Stop emulator
         if: always()
