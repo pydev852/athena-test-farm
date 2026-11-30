@@ -356,18 +356,18 @@ def anr_traces(label):
         sec = x[x.find(f"Cmd line: {PKG}"):]
         sec = sec[:sec.find("----- end")] if "----- end" in sec else sec
         subj = (re.search(r"^Subject: (.*)$", x, re.M) or [None, ""])[1]
-        blocks = re.split(r"\n\s*\n", sec)
-        main = next((b for b in blocks if b.lstrip().startswith('"main"')), "")
+        blocks = [b for b in re.split(r'\n(?=")', sec)]
+        main = next((b for b in blocks if b.startswith('"main"')), "")
         mf = [l.strip() for l in main.splitlines() if l.strip().startswith(("at ", "native:", "#"))][:14]
         kin = []
         for b in blocks:
-            if b.lstrip().startswith('"') and "com.kin.athena" in b and not b.lstrip().startswith('"main"'):
+            if b.startswith('"') and "com.kin.athena" in b and not b.startswith('"main"'):
                 nm = b.strip().splitlines()[0][:60]
                 fr = [l.strip()[3:] for l in b.splitlines() if l.strip().startswith("at com.kin")][:2]
                 kin.append(f"{nm} | {' < '.join(fr)[:200]}")
         gcw = sum(1 for b in blocks if "WaitForGcToComplete" in b)
         got.append({"file": fn, "subject": subj[:300], "main": mf, "kin_threads": kin[:12], "gc_waiters": gcw,
-                    "main_au": any("AutoUpdateManager" in l for l in mf), "main_clear": any("clear_sessions" in l or "clearSessions" in l for l in mf),
+                    "main_au": any("AutoUpdateManager" in l for l in mf) or (any("App.onCreate" in l for l in mf) and any("park" in l or ".get(" in l for l in mf[:4])), "main_clear": any("clear_sessions" in l or "clearSessions" in l for l in mf),
                     "main_pollonce": any("nativePollOnce" in l for l in mf[:6])})
         log(f"ANR TRACE {label} {fn}: {subj[:160]} | main={mf[:3]}")
     return got
@@ -445,8 +445,28 @@ def mm_stats(t_from, t_to):
 
 
 def jobs():
-    o = adb("dumpsys jobscheduler 2>/dev/null | grep -E 'JOB #'", 60)
-    return sorted({int(m.group(1)) for m in re.finditer(rf"JOB #\S+/(\d+): \S+ {re.escape(PKG)}/", o)})
+    o = adb(f"dumpsys jobscheduler 2>/dev/null | grep -E '{PKG}/'", 60)
+    return sorted({int(m.group(1)) for m in re.finditer(rf"#u?\d*a?\d+/(\d+): \S+ {re.escape(PKG)}/", o)})
+
+
+def shape(on):
+    """slow uplink (tc tbf with a deep queue) on every real interface: Athena's blocking UDP sendto then waits for buffer
+    space while 1.80's packet thread holds the engine mutex"""
+    r = {}
+    for l in su("ip -o link", 20).splitlines():
+        m = re.match(r"^\d+:\s+([^:@\s]+)", l)
+        if not m or re.match(r"^(lo|tun|dummy|sit|ip6|ifb|gre|erspan|ip_vti|ip6_vti)", m.group(1)):
+            continue
+        i = m.group(1)
+        if not on:
+            r[i] = su(f"tc qdisc del dev {i} root 2>&1", 15); continue
+        for q in ("tbf rate 256kbit burst 16kb limit 16mb", "netem rate 256kbit limit 100000"):
+            o = su(f"tc qdisc replace dev {i} root {q} 2>&1 && tc qdisc show dev {i} 2>&1", 15)
+            r[i] = f"{q.split()[0]}: {o[-160:]}"
+            if q.split()[0] in o and "rror" not in o:
+                break
+    log(f"SHAPE {on}: {r}")
+    return r
 
 
 def kill9():
@@ -492,6 +512,8 @@ if A.scenario == "AU":
     RES["jobs"] = js
     tile = f"{PKG}/{TILE}"
     RES["add_tile"] = adb(f"cmd statusbar add-tile {tile}", 20)
+    RES["qs_tiles"] = adb("settings get secure sysui_qs_tiles", 10)[-300:]
+    RES["jobs_dump"] = adb(f"dumpsys jobscheduler 2>/dev/null | grep -E '{PKG}' | head -8", 60)[-800:]
     adb("input keyevent KEYCODE_HOME"); time.sleep(2)
     log(f"AU lock={lck!r} jobs={js} add-tile={RES['add_tile']!r}")
     att = []
@@ -512,11 +534,12 @@ if A.scenario == "AU":
         if how == "activity":
             r["trigger"] = adb(f"am start -n {PKG}/{ACT}", 30)
         elif how == "tile":
+            adb("cmd statusbar expand-settings", 10); time.sleep(2)
             r["trigger"] = adb(f"cmd statusbar click-tile {tile}", 30)
             adb("cmd statusbar collapse", 10)
         else:
             js = jobs()
-            r["trigger"] = " ; ".join(adb(f"cmd jobscheduler run -f {PKG} {j}", 20) for j in js[:3]) if js else "no job"
+            r["trigger"] = " ; ".join(f"{j}: " + adb(f"cmd jobscheduler run -f {PKG} {j}", 20) for j in (js[:3] or [0, 1]))
         got = None
         while time.time() - t0 < A.au_wait:
             if anr_reasons(t0):
@@ -596,6 +619,7 @@ elif A.scenario == "CS":
     log(f"UDP check through the VPN: {RES['udp_check']}")
     adb(f"am start -n {PKG}/{ACT}", 30)
     KEYS["on"] = True
+    RES["shape"] = shape(True)
     t0 = time.time()
     adb(f"rm -f {D}/flood.log; setsid nohup {D}/anrload udpflood {ip} {port} 64 {A.cs_secs} 1200 > {D}/flood.log 2>&1 < /dev/null &", 15)
     n_clear = n_flap = 0; last_flap = time.time()
@@ -606,10 +630,12 @@ elif A.scenario == "CS":
             log(f"clear intent: {o[-160:]}")
         if time.time() - last_flap > 30:
             adb("svc wifi disable"); time.sleep(4); adb("svc wifi enable"); n_flap += 1; last_flap = time.time()
+            time.sleep(4); shape(True)
         if PKG not in focus():
             adb(f"am start -n {PKG}/{ACT}", 30)
         time.sleep(3)
     KEYS["on"] = False
+    shape(False)
     time.sleep(3)
     RES["flood"] = adb(f"cat {D}/flood.log", 20)[-400:]
     phase_end("clear-sessions", t0, {"clear_intents": n_clear, "wifi_flaps": n_flap, "keys": dict(KEYS),
@@ -635,6 +661,18 @@ for l in L:
         sus.append(v)
 RES["suspend_all_max_s"] = round(max(sus), 3) if sus else None
 RES["suspend_all_n"] = len(sus)
+cd, st = [], None
+for l in L:  # 1.80 logs both around the blocking jni_clear_sessions call on the main thread
+    m = re.match(r"^\s*(\d{9,}\.\d+)", l)
+    if not m or " Athena" not in l:
+        continue
+    if "Clearing all active sessions due to" in l:
+        st = float(m.group(1))
+    elif "All sessions cleared successfully" in l and st:
+        cd.append(float(m.group(1)) - st); st = None
+cd.sort()
+RES["clear_calls"] = {"n": len(cd), "max_s": round(cd[-1], 3) if cd else None, "p90_s": round(cd[int(len(cd) * 0.9)], 3) if cd else None,
+                      "over_1s": sum(1 for v in cd if v > 1), "unfinished_at_end": st is not None}
 RES["phases"] = PH
 RES["anr_total"] = sum(p["anr"] for p in PH)
 RES["anr_all_log"] = anr_lines(T0)[:20]
