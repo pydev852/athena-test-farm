@@ -8,14 +8,14 @@ usage: anr9b.py --apk <file> --build <name> --profile builtin7 --lists <dir> --o
 Setup: optional low-end heap (dalvik.vm.heapgrowthlimit=<heap>m, heapsize=2x, framework restart), install, the profile's
 lists as DENY in files/hosts.json with the list files in place (as blocklist.py), VPN on through the UI.
 Cycles (until --cycles or --budget s), alternating:
-  cold  am force-stop -> START_VPN to VpnConnectionClient (am start-foreground-service as root: DomainCache parse),
+  cold  am force-stop -> START_VPN to VpnConnectionClient (am startservice as root, as 1.80's VpnManager.start: DomainCache parse),
         MainActivity (refresh() worker), BOOT_COMPLETED to BootReceiver (root broadcast, foreground), 2 MainActivity
         re-creations, `cmd jobscheduler run -f` of every app job (periodic auto-update and WorkManager's jobs)
   kill  the same triggers without the force-stop, then kill -9 once >= 2 DefaultDispatcher threads are busy (mid-parse),
         then cold start again (MainActivity + START_VPN + BOOT_COMPLETED + forced jobs): WorkManager re-runs the
         interrupted work next to the new parses
 During every cycle: a key event every --key-every s while Athena has focus (an input ANR needs a key waiting > 5 s) and
-every 15 s a foreground BOOT_COMPLETED broadcast plus a START_VPN foreground-service start (broadcast/service deadlines).
+every 15 s a foreground BOOT_COMPLETED broadcast plus a START_VPN service start (broadcast/service deadlines).
 anr9bmon (root, static) samples the main thread's syscall every 0.2 s and every 1 s per thread CPU: busy DefaultDispatcher
 threads = concurrent parsers (+ downloads); --pin <mask> also pins every app thread to those CPUs (fewer cores for the app
 than for the system). The logcat gives 1.80's parse starts/ends per process (release logs them at INFO), blocking-GC waits,
@@ -541,7 +541,7 @@ def phase_end(name, t0, extra=None):
 
 def triggers(tag):
     """the cold-start parse callers: START_VPN (DomainCache), MainActivity (refresh worker), BOOT_COMPLETED, forced jobs"""
-    bg(f"am start-foreground-service -n {PKG}/{CLIENT} -a {START_VPN}")
+    bg(f"am startservice -n {PKG}/{CLIENT} -a {START_VPN}")
     adb(f"am start -n {PKG}/{ACT}", 30)
     bg(f"am broadcast -f 0x10000020 -a android.intent.action.BOOT_COMPLETED -n {PKG}/{BOOT}")
     time.sleep(3)
@@ -557,7 +557,7 @@ def triggers(tag):
 
 def deadlines():
     bg(f"am broadcast -f 0x10000020 -a android.intent.action.BOOT_COMPLETED -n {PKG}/{BOOT}")
-    bg(f"am start-foreground-service -n {PKG}/{CLIENT} -a {START_VPN}")
+    bg(f"am startservice -n {PKG}/{CLIENT} -a {START_VPN}")
 
 
 # ================= run =================
@@ -600,7 +600,7 @@ for c in range(1, A.cycles + 1):
         if time.time() - last_dl >= 15:
             deadlines(); last_dl = time.time()
     e = phase_end(f"c{c}-{kind}", tc, ex)
-    if sum(p["anr"] for p in PH) >= A.stop_after_anrs:
+    if sum(1 for p in PH for r in p["reasons"] if "startForeground" not in r) >= A.stop_after_anrs:
         log("enough ANRs"); break
 KEYS["on"] = False
 
