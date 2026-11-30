@@ -8,3 +8,5 @@ ai-testers/.adb.sock
 ai-testers/.tmp/
 __pycache__/
 scripts/synflood
+scripts/loadgen
+scripts/pktinj
