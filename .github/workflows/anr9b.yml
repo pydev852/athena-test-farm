@@ -1,0 +1,134 @@
+name: anr9b
+
+# Play ANR #9 of 1.80 (nativePollOnce, 7-8 blocklist parser threads + GC convoy) by repeated cold starts (scripts/anr9b.py):
+# force-stop / kill -9 mid-parse, START_VPN, MainActivity, BOOT_COMPLETED, forced jobs, keys and broadcast/service deadlines.
+
+on:
+  workflow_dispatch:
+    inputs:
+      configs:
+        description: 'JSON list of "tag|api|ram_mb|cores|profile|variant" (variant: p<cpu mask for the app>-h<heapgrowthlimit MB>-s<spinners>, 0 = off; api 37 as 37.0)'
+        default: '["old-180|35|2048|2|builtin7|p1-h128-s0", "main-a996a4b-rel|35|2048|2|builtin7|p1-h128-s0"]'
+      repeat:
+        description: "Repetitions of every config"
+        default: "1"
+      cycles:
+        description: "Cold-start cycles per job"
+        default: "10"
+      cycle_secs:
+        description: "Seconds per cycle"
+        default: "150"
+      max_parallel:
+        description: "Maximum emulator jobs at once (the account's 40 jobs are shared)"
+        default: "16"
+
+permissions:
+  contents: read
+
+jobs:
+  setup:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.m.outputs.matrix }}
+    steps:
+      - id: m
+        env:
+          CFGS: ${{ inputs.configs }}
+          REP: ${{ inputs.repeat }}
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json, os, re
+          n = int(os.environ.get("REP") or 1)
+          inc = []
+          for c in json.loads(os.environ["CFGS"]):
+              tag, api, ram, cores, prof, var = c.split("|")
+              v = dict(re.findall(r"([phs])(\d+)", var))
+              for i in range(1, n + 1):
+                  inc.append({"tag": tag, "api": api, "ram": ram, "cores": cores, "profile": prof, "variant": var,
+                              "pin": v.get("p", "0"), "heap": v.get("h", "0"), "spin": v.get("s", "0"), "rep": f"r{i}",
+                              "id": f"{tag}-api{api}-{ram}m-{cores}c-{prof}-{var}-r{i}"})
+          assert 0 < len(inc) <= 16, len(inc)
+          print("matrix=" + json.dumps({"include": inc}))
+          PY
+          cat "$GITHUB_OUTPUT"
+
+  anr9b:
+    needs: setup
+    name: ${{ matrix.id }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 95
+    strategy:
+      fail-fast: false
+      max-parallel: ${{ fromJSON(inputs.max_parallel) }}
+      matrix: ${{ fromJSON(needs.setup.outputs.matrix) }}
+    env:
+      OUT: out/${{ matrix.id }}
+      FARM_API: ${{ matrix.api }}
+      FARM_RAM: ${{ matrix.ram }}
+      FARM_CORES: ${{ matrix.cores }}
+      FARM_REP: ${{ matrix.rep }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm; nproc; free -g
+
+      - name: Prepare APK, lists and device tool
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ matrix.tag }}
+        run: |
+          gcc -O2 -static -o scripts/anr9bmon scripts/anr9bmon.c
+          mkdir -p apk "$OUT"
+          gh release download "$TAG" -R "$GITHUB_REPOSITORY" -p '*.apk' -D apk
+          mv apk/*.apk apk/app.apk
+          sha256sum apk/app.apk | tee "$OUT/apk.sha256"
+          python3 -I scripts/blocklist.py --fetch lists --profile ${{ matrix.profile }}
+
+      - name: Emulator run
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        with:
+          api-level: ${{ matrix.api }}
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          cores: ${{ matrix.cores }}
+          ram-size: ${{ matrix.ram }}M
+          disk-size: 6G
+          emulator-boot-timeout: 1200
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
+          disable-animations: true
+          script: python3 -I scripts/anr9b.py --apk apk/app.apk --build ${{ matrix.tag }} --profile ${{ matrix.profile }} --lists lists --variant ${{ matrix.variant }} --pin ${{ matrix.pin }} --heap ${{ matrix.heap }} --spin ${{ matrix.spin }} --cycles ${{ inputs.cycles }} --cycle-secs ${{ inputs.cycle_secs }} --out ${{ env.OUT }}
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: anr9b-${{ matrix.id }}
+          path: out/
+          if-no-files-found: warn
+
+  merge:
+    needs: anr9b
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: anr9b-*
+          path: all
+      - name: Merge summaries
+        run: |
+          mkdir -p merged
+          python3 -I scripts/anr9bmerge.py all > merged/anr9b-table.md
+          cat merged/anr9b-table.md >> "$GITHUB_STEP_SUMMARY"
+          find all -name summary.json | while read f; do d=$(dirname "$f"); cp "$f" "merged/$(basename "$d").json"; done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: anr9b-table
+          path: merged/
