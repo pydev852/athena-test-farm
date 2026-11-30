@@ -36,6 +36,8 @@ ap.add_argument("--out", required=True)
 ap.add_argument("--reps", type=int, default=3)
 ap.add_argument("--rows", type=int, default=0, help="LOG: rows (0 = scale 1,000,000 to the heap growth limit / 192 MB)")
 ap.add_argument("--flood-secs", type=int, default=420)
+ap.add_argument("--fd-limit", type=int, default=0, help="FD: lower Athena's open-files limit to N (both builds alike) so the leak reaches it sooner")
+ap.add_argument("--fd-back", type=int, default=0, help="FD: 1 = destroy the activity (BACK) before the flood, so the relaunch's first new fd is the window's InputChannel (#10 path)")
 A = ap.parse_args()
 
 OUT = os.path.abspath(A.out)
@@ -639,6 +641,17 @@ def fd():
             up = start_vpn(); time.sleep(5); p = pid(); fd0 = fdcount(p)
             trig.update(vpn_up2=up, pid2=p, fd_start2=fd0)
             trig["ip_rule"] = root(f"ip rule add pref 5 uidrange {UID}-{UID} unreachable; ip -6 rule add pref 5 uidrange {UID}-{UID} unreachable; ip rule | head -3")
+        if A.fd_limit and p:
+            trig["fd_limit_set"] = root(f"prlimit --pid {p} --nofile={A.fd_limit}:{A.fd_limit} 2>&1 || toybox ulimit -P {p} -n {A.fd_limit} 2>&1; grep -i 'open files' /proc/{p}/limits")[-120:]
+            soft = A.fd_limit
+        if A.fd_back and p:
+            # finish MainActivity, keep the process (the VPN service runs): the relaunch then needs a new window
+            adb(f"am start -W -n {PKG}/{ACT}", 30); time.sleep(2)
+            if PKG in adb("dumpsys window | grep -m1 mCurrentFocus"):
+                adb("input keyevent KEYCODE_BACK")
+            time.sleep(3)
+            trig["after_back"] = {"focus": adb("dumpsys window | grep -m1 mCurrentFocus")[-120:], "alive": pid() == p,
+                                  "activities": adb(f"dumpsys activity activities | grep -c '{PKG}/{ACT}'")}
         trig["route"] = adb("ip route get 45.1.2.3 2>&1 | head -1")
         if not p or not up:
             trig["invalid"] = "VPN not up"
@@ -690,7 +703,8 @@ def fd():
                     adb(f"cmd jobscheduler run -f {PKG} {j}", 20)
                 trig["steps"].append({"jobs": js}); time.sleep(20)
             else:
-                trig["steps"].append({"activity": adb(f"am start -W -n {PKG}/{ACT} -f 0x10008000", 60)[-200:]}); time.sleep(12)
+                flags = "" if A.fd_back else " -f 0x10008000"
+                trig["steps"].append({"activity": adb(f"am start -W -n {PKG}/{ACT}{flags}", 60)[-200:]}); time.sleep(12)
             trig["steps"][-1]["alive"] = pid() == p
             trig["steps"][-1]["fd"] = fdcount(p) if pid() == p else None
         trig["athena_log"] = [l[-200:] for l in adb("logcat -d -v threadtime", 60).splitlines()
