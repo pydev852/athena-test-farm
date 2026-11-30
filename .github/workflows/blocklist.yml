@@ -21,6 +21,9 @@ on:
       extra:
         description: "Extra blocklist.py arguments (e.g. --no-force --gap 1)"
         default: ""
+      cores:
+        description: "Emulator CPU cores"
+        default: "3"
       max_parallel:
         description: "Maximum emulator jobs at once"
         default: "24"
@@ -100,7 +103,7 @@ jobs:
           target: google_apis
           arch: ${{ matrix.arch }}
           profile: pixel_6
-          cores: 3
+          cores: ${{ inputs.cores }}
           ram-size: ${{ matrix.ram }}M
           disk-size: 6G
           emulator-boot-timeout: 900

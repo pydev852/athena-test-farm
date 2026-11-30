@@ -23,6 +23,8 @@ Profiles:
   builtin  the 3 built-in lists above (Adult, Ads, Ads extreme)
   hostsbig crash #3 field form, hosts only: Dan Pollock, then Adult (blocklistproject porn, 0.0.0.0 hosts), goodbyeads,
          1Hosts Xtra hosts, StevenBlack fgps, synthetic 3M hosts
+  builtin7 all eight 1.80 built-in toggle URLs in toggle order
+  abphosts2 small/big/nsfw oisd, then Adult, goodbyeads, 1Hosts Xtra hosts, synthetic 1.5M hosts
   abphosts real ABP lists first (small/big/nsfw oisd, HaGeZi Ultimate), then the hostsbig hosts lists
   rx<R>-c3|-hosts[-late]  crash #3 engineered: Dan Pollock, then R retained 60-set /regex/ lines (fill Scudo classes
          0x450 up with live blocks), then c3: 2500 cycles of 1 retained 10-set /regex/ + 100 "0.0.0.0 <420 x>" lines
@@ -111,6 +113,18 @@ def profile_lists(p):
         else:
             l2 = [hosts[2], ("Synthetic hosts 1.5M", "https://example.invalid/hosts15m.txt", synth_hosts(1500000, "s"))]
         return first + [l1] + l2
+    if p == "builtin7":  # every 1.80 built-in toggle URL, in toggle order (AppConstants.kt:52-71)
+        return [("Malware Protection", "https://raw.githubusercontent.com/DandelionSprout/adfilt/master/Alternate%20versions%20Anti-Malware%20List/AntiMalwareHosts.txt", None),
+                ("Ad Protection", REAL[1][1], None), ("Ads Extreme", REAL[2][1], None),
+                ("Privacy Protection", "https://hostfiles.frogeye.fr/firstparty-trackers-hosts.txt", None),
+                ("Privacy Android", "https://raw.githubusercontent.com/Perflyst/PiHoleBlocklist/master/android-tracking.txt", None),
+                ("Gambling Protection", "https://raw.githubusercontent.com/StevenBlack/hosts/master/alternates/gambling-only/hosts", None),
+                ("Adult Protection", REAL[0][1], None),
+                ("Social Protection", "https://raw.githubusercontent.com/StevenBlack/hosts/master/alternates/social-only/hosts", None)]
+    if p == "abphosts2":  # research recipe 2: ABP first, then the hosts-heavy lists
+        return first + [(t, u, None) for t, u in REAL if t in ("Ad Protection", "oisd big", "oisd nsfw")] + \
+            [("Adult Protection", REAL[0][1], None), ("Ads Extreme", REAL[2][1], None), hosts[2],
+             ("Synthetic hosts 1.5M", "https://example.invalid/hosts15m.txt", synth_hosts(1500000, "s"))]
     if p == "hostsbig":
         return first + big
     if p == "abphosts":
@@ -687,6 +701,9 @@ RES.update({
     "blocked_log_lines": len([l for l in L if re.search(r"Athena.*Blocked (googleadservices|doubleclick)", l)]),
 })
 RES["crash"] = bool(fatal or jcrash or sig)
+RES["cant_populate_seq"] = [[round(float(l.split()[0]) - T0, 1), l.split()[2], int(m.group(1))] for l in L
+                            for m in [re.search(r"Can't populate more pages for size class (\d+)", l)] if m][:200]
+RES["loading_seq"] = [[round(float(l.split()[0]) - T0, 1), l.split()[2], l.split("Loading rules from", 1)[1].strip()[:40]] for l in L if "Loading rules from" in l][:300]
 RES["paths"] = sorted({t["path"] for t in sig})
 RES["hosts_path"] = any(t["path"] == "hosts" for t in sig)
 finish("ok")
