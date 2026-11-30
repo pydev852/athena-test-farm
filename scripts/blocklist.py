@@ -40,6 +40,14 @@ REAL = [
     ("1Hosts Xtra", "https://badmojr.github.io/1Hosts/Xtra/adblock.txt"),
     ("EasyList", "https://easylist.to/easylist/easylist.txt"),
 ]
+# hosts-format lists ("0.0.0.0 host" / "127.0.0.1 host": parseHostsFormat, split(Regex("\\s+")) per line on 1.80, the
+# crash #3 path when the update worker loads the 2nd+ list); Dan Pollock's small list goes first so the big ones are list 2+
+FIRST = ("Dan Pollock", "https://someonewhocares.org/hosts/zero/hosts")
+HOSTS = [
+    ("StevenBlack unified", "https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts"),
+    ("StevenBlack fakenews-gambling-porn-social", "https://raw.githubusercontent.com/StevenBlack/hosts/master/alternates/fakenews-gambling-porn-social/hosts"),
+    ("1Hosts Xtra hosts", "https://badmojr.github.io/1Hosts/Xtra/hosts.txt"),
+]
 CHECK = ("Check list", "https://example.invalid/athena-check.txt")
 CHECK_BODY = "||googleadservices.com^\n||doubleclick.net^\n||pagead2.googlesyndication.com^\n"
 BLOCK_DOMAINS = ["googleadservices.com", "doubleclick.net"]
@@ -57,10 +65,30 @@ def abp_line(labels):
     return "||" + ".".join(chr(ord("a") + i % 26) for i in range(labels)) + "^"
 
 
+def synth_hosts(n, tag):
+    def g(f):
+        with open(f, "w") as o:
+            o.writelines(f"0.0.0.0 h{(i * 2654435761) % 4294967296:08x}{i}.{tag}.example\n" for i in range(n))
+    return g
+
+
+def c3_hosts(f, cycles=1500, per=100, chars=420, small_sets=10):
+    """research/gen-crash3-lists.py list2 (hosts): per cycle one small retained /regex/ + `per` 0.0.0.0 lines with a
+    420-char token (its UChar[] copy is over 800 B, so it reaches Scudo's Secondary from the hosts path on 1.80)"""
+    block = regex_line(small_sets) + "\n" + ("0.0.0.0 " + "x" * chars + "\n") * per
+    with open(f, "w") as o:
+        for _ in range(cycles):
+            o.write(block)
+
+
 def profile_lists(p):
     """[(title, url, generator or None)]; generator(path) writes a synthetic file"""
+    first = [(FIRST[0], FIRST[1], None)]
+    hosts = [(t, u, None) for t, u in HOSTS]
     if p == "real":
-        return [(t, u, None) for t, u in REAL]
+        return first + [(t, u, None) for t, u in REAL] + hosts + [("Synthetic hosts 1.5M", "https://example.invalid/hosts15m.txt", synth_hosts(1500000, "s"))]
+    if p == "hosts":
+        return first + hosts + [("Synthetic hosts 1.5M", "https://example.invalid/hosts15m.txt", synth_hosts(1500000, "s"))]
     if p == "easylist":
         return [(t, u, None) for t, u in REAL if t == "EasyList"]
     if p == "builtin":
@@ -72,13 +100,15 @@ def profile_lists(p):
             with open(f, "w") as o:
                 o.writelines(r + "\n" for _ in range(14000))
                 o.writelines(r + "\n" + b + "\n" for _ in range(6000))
-        return [("Synthetic exact", "https://example.invalid/scudo-exact.txt", g), chk]
+        return first + [("Synthetic exact", "https://example.invalid/scudo-exact.txt", g), chk,
+                        ("Synthetic crash3 hosts", "https://example.invalid/c3-hosts.txt", c3_hosts), hosts[0]]
     if p == "abp":
         def g(f):
             b = abp_line(127) + "\n"
             with open(f, "w") as o:
                 o.writelines(b for _ in range(13000))
-        return [(f"Synthetic ABP {i}", f"https://example.invalid/abp{i}.txt", g) for i in (1, 2, 3)] + [chk]
+        return first + [(f"Synthetic ABP {i}", f"https://example.invalid/abp{i}.txt", g) for i in (1, 2, 3)] + [chk, hosts[0],
+                        ("Synthetic hosts 1M", "https://example.invalid/hosts1m.txt", synth_hosts(1000000, "a"))]
     raise SystemExit(f"unknown profile {p}")
 
 
@@ -140,6 +170,7 @@ ap.add_argument("--rounds", type=int, default=3)
 ap.add_argument("--burst", type=int, default=3, help="MainActivity re-creations per round")
 ap.add_argument("--gap", type=float, default=3, help="seconds between re-creations")
 ap.add_argument("--round-timeout", type=int, default=480)
+ap.add_argument("--pkg", help="Athena package (default: the one com.kin.athena* installed; give it when several are)")
 ap.add_argument("--client-pkg", default="com.android.chrome,com.google.android.youtube,com.google.android.apps.maps")
 A = ap.parse_args()
 if A.fetch:
@@ -337,7 +368,7 @@ time.sleep(3)
 o = adbx(["install", "-r", "-g", A.apk], 300)
 log(f"install: {o[-200:]}")
 pk = re.findall(r"package:(\S+)", adb("pm list packages com.kin.athena"))
-mm = [(p, pkg_uid(p)) for p in pk if pkg_uid(p)]
+mm = [(p, pkg_uid(p)) for p in pk if pkg_uid(p) and (not A.pkg or p == A.pkg)]
 if not mm:
     finish("fail: install")
 PKG, UID = mm[0]
@@ -383,19 +414,23 @@ def dns_check(label):
         adb(f"su 0 ndc resolver flushnet {n}", 15)
     r = {}
     for d in BLOCK_DOMAINS + ALLOW_DOMAINS:
+        t1 = time.time()
         o = adb(f"ping -c 1 -W 2 {d} 2>&1 | head -3", 20)  # shell uid 2000 goes through the VPN; su <app uid> lacks DNS
         m = re.search(r"PING \S+ \(([^)]+)\)", o)
         r[d] = m.group(1) if m else ("unknown host" if "unknown host" in o else o[:80])
-    blocked_ok = all(not re.match(r"^\d+\.\d+\.\d+\.\d+$", r[d]) or r[d] in ("0.0.0.0", "127.0.0.1") for d in BLOCK_DOMAINS)
-    allow_ok = all(re.match(r"^\d+\.\d+\.\d+\.\d+$", r[d]) and r[d] not in ("0.0.0.0", "127.0.0.1") for d in ALLOW_DOMAINS)
+        r[d] += f" ({time.time() - t1:.1f}s)"
+    ip = lambda v: re.match(r"^(\d+\.\d+\.\d+\.\d+) ", v)
+    blocked_ok = all(not ip(r[d]) or ip(r[d]).group(1) in ("0.0.0.0", "127.0.0.1") for d in BLOCK_DOMAINS)
+    allow_ok = all(ip(r[d]) and ip(r[d]).group(1) not in ("0.0.0.0", "127.0.0.1") for d in ALLOW_DOMAINS)
     res = {"label": label, "vpn": vp, "results": r, "ad_blocked": blocked_ok, "normal_resolves": allow_ok, "t": round(time.time() - T0, 1)}
     if A.profile == "easylist":
         el = {}
         for who, pre in (("shell", ""),):
             for d in EL_DOMAINS:
+                t1 = time.time()
                 o = adb(f"{pre}ping -c 1 -W 3 {d} 2>&1 | head -3", 20)
                 m = re.search(r"PING \S+ \(([^)]+)\)", o)
-                el[f"{who}:{d}"] = m.group(1) if m else ("unknown host" if "unknown host" in o else o[:80])
+                el[f"{who}:{d}"] = (m.group(1) if m else ("unknown host" if "unknown host" in o else o[:80])) + f" ({time.time() - t1:.1f}s)"
         res["easylist_names"] = el
     log(f"DNS {label}: {json.dumps(res)}")
     return res
@@ -428,10 +463,10 @@ def logcat_stream():
 threading.Thread(target=logcat_stream, daemon=True).start()
 
 # ---- sampler ----
-SAMP = r'''P=$(pidof %s | cut -d' ' -f1); [ -z "$P" ] && { echo "pid=none $(grep -E '^(MemAvailable|SwapFree)' /proc/meminfo | tr -s ' ' | tr '\n' ' ')"; exit 0; }
-c=$(awk '{print $14+$15}' /proc/$P/stat); m=$(wc -l < /proc/$P/maps); f=$(ls /proc/$P/fd 2>/dev/null | wc -l)
+SAMP = r'''W=$1; P=$(pidof %s | cut -d' ' -f1); [ -z "$P" ] && { echo "pid=none $(grep -E '^(MemAvailable|SwapFree)' /proc/meminfo | tr -s ' ' | tr '\n' ' ')"; exit 0; }
+set -- $(cat /proc/$P/stat) ; c=$(( ${14} + ${15} )); m=$(wc -l < /proc/$P/maps); f=$(ls /proc/$P/fd 2>/dev/null | wc -l)
 s=$(grep -E '^(VmRSS|VmSwap|RssAnon|Threads):' /proc/$P/status | tr -s ' \t' ' ' | tr '\n' ' ')
-x=""; [ "$1" = 1 ] && [ "$m" -lt 50000 ] && x="Pss: $(grep -m1 '^Pss:' /proc/$P/smaps_rollup | tr -s ' ' | cut -d' ' -f2)"
+x=""; [ "$W" = 1 ] && [ "$m" -lt 50000 ] && x="Pss: $(grep -m1 '^Pss:' /proc/$P/smaps_rollup | tr -s ' ' | cut -d' ' -f2)"
 echo "pid=$P cpu=$c maps=$m fds=$f $s $x $(grep -E '^(MemAvailable|SwapFree)' /proc/meminfo | tr -s ' ' | tr '\n' ' ')"
 ''' % PKG
 open(os.path.join(OUT, "blsamp.sh"), "w").write(SAMP)
@@ -573,6 +608,9 @@ for l in L:
     m = re.search(r"Domain rules loaded: (\d+) total \((\d+) domains", l)
     if m:
         loads.append({"t": round(float(l.split()[0]) - T0, 1), "total": int(m.group(1)), "domains": int(m.group(2)), "line": l[l.find("Domain"):][:220]})
+list_loads = [{"t": round(float(l.split()[0]) - T0, 1), "tid": l.split()[2], "line": l[l.find("[ + ]") + 6:][:160]}
+              for l in L if re.search(r"Athena\s*: \[ \+ \] .+: Loaded \d+ domains", l)]
+worker_reload = [round(float(l.split()[0]) - T0, 1) for l in L if "Reloading domain rules from downloaded files" in l]
 starts = [round(float(l.split()[0]) - T0, 1) for l in L if re.search(r"DNS blocklist (manual update|auto-update) started", l)]
 wres = [l for l in L if "WM-WorkerWrapper" in l and "Worker result" in l]
 wres_rd = [l for l in wres if "RuleDatabase" in l]
@@ -591,7 +629,8 @@ RES.update({
     "native_crashes": len(fatal), "fatal_lines": fatal[:10], "java_crashes": len(jcrash), "java_crash_lines": jcrash[:5],
     "lmk_kills": len(lmk), "lmk_lines": lmk[:5], "tombstones": sig,
     "scudo_errors": len([l for l in L if "Scudo ERROR" in l]), "cant_populate": len([l for l in L if "Can't populate" in l]),
-    "oom_lines": oom[:5], "domain_loads": loads, "update_starts": starts, "worker_results_rd": len(wres_rd),
+    "oom_lines": oom[:5], "list_loads_n": len(list_loads), "list_loads": list_loads[:80], "worker_reloads": worker_reload,
+    "abort_msgs": sorted({l.split("Abort message:", 1)[1].strip()[:160] for l in L if "Abort message:" in l})[:5], "domain_loads": loads, "update_starts": starts, "worker_results_rd": len(wres_rd),
     "worker_result_lines": [l[-160:] for l in wres_rd][:20],
     "blocked_names_logged": sorted({m.group(1) for l in L for m in [re.search(r"Athena.*Blocked (\S+)", l)] if m and m.group(1).rstrip(".") in EL_DOMAINS + BLOCK_DOMAINS}),
     "blocked_log_lines": len([l for l in L if re.search(r"Athena.*Blocked (googleadservices|doubleclick)", l)]),

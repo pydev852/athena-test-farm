@@ -25,13 +25,15 @@ for r in rows:
         if t:
             fr = [x for x in t[0].get("frames", []) if "libc.so" not in x][:2]
             c += f" {t[0].get('signal')} {(t[0].get('abort') or '')[:50]} {'; '.join(x[:60] for x in fr)}"
+        elif r.get("abort_msgs"):
+            c += f" {r['abort_msgs'][0][:60]}"
     if r.get("lmk_kills"):
         c += f" lmk={r['lmk_kills']}"
     if r.get("scudo_errors") or r.get("cant_populate"):
         c += f" scudo={r.get('scudo_errors')} cant_populate={r.get('cant_populate')}"
     ld = ",".join(str(x.get("idle_after_s")) if not x.get("timeout") else "TO" for x in r.get("rounds", []))
     dl = r.get("domain_loads") or []
-    dom = f"{dl[-1]['total']} ({len(dl)} loads)" if dl else "n/a"
+    dom = f"{dl[-1]['total']} ({len(dl)} loads, {r.get('list_loads_n', 0)} list loads)" if dl else "n/a"
     d = r.get("dns_end", {})
     dns = f"{'Y' if d.get('ad_blocked') else 'N'}/{'Y' if d.get('normal_resolves') else 'N'}"
     print(f"| {r.get('build')} | {r.get('api')} | {r.get('ram_mb')} | {r.get('profile')} | {r.get('rep') or ''} | {c} | {r.get('restarts')} | "

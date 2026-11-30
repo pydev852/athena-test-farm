@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       configs:
-        description: 'JSON list of "tag|api|ram_mb|profile" (profile: real, synth, abp, builtin, easylist; RAM up to 8192 on a 16 GB runner)'
+        description: 'JSON list of "tag|api|ram_mb|profile" (profile: real, hosts, synth, abp, builtin, easylist; api 37 as 37.0; RAM up to 8192 on a 16 GB runner)'
         default: '["old-180|36|4096|real", "main-469a828-rel|36|4096|real"]'
       repeat:
         description: "Repetitions of every config"
@@ -43,7 +43,7 @@ jobs:
           for c in json.loads(os.environ["CFGS"]):
               tag, api, ram, prof = c.split("|")
               for i in range(1, n + 1):
-                  inc.append({"tag": tag, "api": api, "ram": ram, "profile": prof, "rep": f"r{i}",
+                  inc.append({"tag": tag, "api": api, "ram": ram, "profile": prof, "rep": f"r{i}", "arch": "x86" if api == "27" else "x86_64",
                               "id": f"{tag}-api{api}-{ram}m-{prof}-r{i}"})
           seen = {}
           for x in inc:  # a config listed twice gets a suffix
@@ -95,7 +95,7 @@ jobs:
         with:
           api-level: ${{ matrix.api }}
           target: google_apis
-          arch: x86_64
+          arch: ${{ matrix.arch }}
           profile: pixel_6
           cores: 3
           ram-size: ${{ matrix.ram }}M
