@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       configs:
-        description: 'JSON list of "tag|api|ram_mb|profile" (profile: real, synth, abp, builtin, easylist)'
+        description: 'JSON list of "tag|api|ram_mb|profile" (profile: real, synth, abp, builtin, easylist; RAM up to 8192 on a 16 GB runner)'
         default: '["old-180|36|4096|real", "main-469a828-rel|36|4096|real"]'
       repeat:
         description: "Repetitions of every config"

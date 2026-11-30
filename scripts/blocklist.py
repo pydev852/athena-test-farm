@@ -139,7 +139,7 @@ ap.add_argument("--out")
 ap.add_argument("--rounds", type=int, default=3)
 ap.add_argument("--burst", type=int, default=3, help="MainActivity re-creations per round")
 ap.add_argument("--gap", type=float, default=3, help="seconds between re-creations")
-ap.add_argument("--round-timeout", type=int, default=600)
+ap.add_argument("--round-timeout", type=int, default=480)
 ap.add_argument("--client-pkg", default="com.android.chrome,com.google.android.youtube,com.google.android.apps.maps")
 A = ap.parse_args()
 if A.fetch:
@@ -383,7 +383,7 @@ def dns_check(label):
         adb(f"su 0 ndc resolver flushnet {n}", 15)
     r = {}
     for d in BLOCK_DOMAINS + ALLOW_DOMAINS:
-        o = adb(f"{CLIENT[2]}ping -c 1 -W 2 {d} 2>&1 | head -3", 20)
+        o = adb(f"ping -c 1 -W 2 {d} 2>&1 | head -3", 20)  # shell uid 2000 goes through the VPN; su <app uid> lacks DNS
         m = re.search(r"PING \S+ \(([^)]+)\)", o)
         r[d] = m.group(1) if m else ("unknown host" if "unknown host" in o else o[:80])
     blocked_ok = all(not re.match(r"^\d+\.\d+\.\d+\.\d+$", r[d]) or r[d] in ("0.0.0.0", "127.0.0.1") for d in BLOCK_DOMAINS)
@@ -391,19 +391,21 @@ def dns_check(label):
     res = {"label": label, "vpn": vp, "results": r, "ad_blocked": blocked_ok, "normal_resolves": allow_ok, "t": round(time.time() - T0, 1)}
     if A.profile == "easylist":
         el = {}
-        for who, pre in (("shell", ""), (CLIENT[0], CLIENT[2])):
+        for who, pre in (("shell", ""),):
             for d in EL_DOMAINS:
                 o = adb(f"{pre}ping -c 1 -W 3 {d} 2>&1 | head -3", 20)
                 m = re.search(r"PING \S+ \(([^)]+)\)", o)
                 el[f"{who}:{d}"] = m.group(1) if m else ("unknown host" if "unknown host" in o else o[:80])
-            if not pre:
-                continue
         res["easylist_names"] = el
     log(f"DNS {label}: {json.dumps(res)}")
     return res
 
 
-RES["dns_baseline"] = dns_check("baseline-no-vpn")
+for i in range(4):  # the emulator's network can still be coming up
+    RES["dns_baseline"] = dns_check("baseline-no-vpn")
+    if RES["dns_baseline"]["normal_resolves"]:
+        break
+    time.sleep(10)
 
 # ---- logcat stream ----
 adb("logcat -b all -c")
