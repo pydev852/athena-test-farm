@@ -381,7 +381,7 @@ def anr_traces(label):
         hd = next((b for b in blocks if b.startswith('"HeapTaskDaemon')), "")
         got.append({"file": fn, "subject": subj[:300], "main": mf, "kin_threads": kin[:12], "gc_waiters": gcw,
                     "main_au": any("AutoUpdateManager" in l for l in mf) or (any("App.onCreate" in l for l in mf) and any("park" in l or ".get(" in l for l in mf[:4])), "main_clear": any("clear_sessions" in l or "clearSessions" in l for l in mf),
-                    "main_pollonce": any("nativePollOnce" in l for l in mf[:6]),
+                    "main_pollonce": "nativePollOnce" in next((l for l in mf if l.startswith("at ")), ""),
                     "dd_threads": len(dd), "dd_parser": len(ddp), "dd_runnable": sum(1 for b in dd if "Runnable" in b.splitlines()[0]),
                     "dd_gcwait": sum(1 for b in dd if "WaitForGcToComplete" in b), "dd": ddsum[:16],
                     "heaptask": " ".join(hd.splitlines()[:1])[:120] + " | " + " / ".join(l.strip()[:70] for l in hd.splitlines()[1:12] if "native:" in l or "at " in l)[:300]})
