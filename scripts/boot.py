@@ -437,7 +437,8 @@ def udiag(label, tv):
     cs = snap(f"u-{label}-conn-blocked", "dumpsys connectivity | grep -E 'Background firewall chain|BLOCKED|NetworkAgentInfo' | head -60", 60)
     om = [l.strip() for l in adb(f"dumpsys connectivity trafficcontroller | sed -n '/sUidOwnerMap/,/sUidPermissionMap/p' | grep -w {UID}", 60).splitlines()]
     pm = snap(f"u-{label}-permission-monitor", "dumpsys connectivity | sed -n '/Permission Monitor/,/Legacy network/p'", 60)
-    tun = adb("cat /sys/class/net/tun0/ifindex 2>&1; ip -o link show tun0 2>&1", 10)
+    su0 = "su 0 " if ROOT else ""
+    tun = adb(f"{su0}cat /sys/class/net/tun0/ifindex 2>&1; {su0}ip -o link show tun0 2>&1", 10)
     iif = [m for l in om for m in re.findall(r"IIF_MATCH\D{0,20}?(\d+)", l)] or (["?"] if any("IIF_MATCH" in l for l in om) else [])
     rt = adb(("su 0 " if ROOT else "") + f"ip route get {PIP} uid {UID}; " + ("su 0 " if ROOT else "") + f"ip route get {PIP} uid {CLIENT[1]}", 15)
     _, nets, _ = netstate(15)
