@@ -357,7 +357,7 @@ ROOT = adb("su 0 id").startswith("uid=0")
 INFO["su"] = ROOT
 INFO["device"] = {k: adb(f"getprop {p}") for k, p in (("release", "ro.build.version.release"), ("sdk", "ro.build.version.sdk"),
                                                        ("fingerprint", "ro.build.fingerprint"), ("abi", "ro.product.cpu.abi"))}
-INFO["max_map_count"] = adb("cat /proc/sys/vm/max_map_count")
+INFO["max_map_count"] = adb("cat /proc/sys/vm/max_map_count 2>/dev/null || su 0 cat /proc/sys/vm/max_map_count")
 INFO["meminfo"] = adb("grep -E '^(MemTotal|SwapTotal)' /proc/meminfo").replace("\n", "; ")
 INFO["heap"] = {k: adb(f"getprop {k}") for k in ("dalvik.vm.heapgrowthlimit", "dalvik.vm.heapsize")}
 if not ROOT:
