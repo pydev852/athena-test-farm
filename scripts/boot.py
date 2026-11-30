@@ -16,6 +16,9 @@ Scenarios (start on boot, always-on, lockdown, keep battery exemption):
   K  on,  off, -, no, and no reboot: kill -9 of Athena's process (su; am crash without root) --kills times, 5 s after each
      return or 90 s; times are per kill
   U  on,  off, -, no, and no reboot: adb install -r of the same APK while the VPN runs (times are from the end of the install)
+     U and UF also probe every 30 s through the VPN and as Athena's own uid, and dump the uid firewall state (dumpsys connectivity
+     trafficcontroller, dumpsys netpolicy, proc state) when the VPN is back, 30 s later and at the end (snap/u-*.txt, summary u_*)
+  UF as U, then 45 s after the VPN is back Athena's MainActivity is brought to the foreground (does that unblock traffic?)
 """
 import argparse, json, os, re, subprocess, sys, threading, time
 
@@ -24,7 +27,7 @@ D = "/data/local/tmp/p2f"
 ACT = "com.kin.athena.presentation.MainActivity"
 SCEN = {"A": (True, False, False, False), "B": (False, True, False, False), "C": (True, True, False, False),
         "D": (False, True, True, False), "E": (True, True, True, False), "F": (True, False, False, True),
-        "U": (True, False, False, False), "K": (True, False, False, False)}
+        "U": (True, False, False, False), "UF": (True, False, False, False), "K": (True, False, False, False)}
 # K: no reboot; kill -9 the app process --kills times (sticky restart, restart limit) and time the VPN's return  # U: no reboot, adb install -r of the same APK while the VPN runs
 
 ap = argparse.ArgumentParser()
@@ -42,7 +45,8 @@ ap.add_argument("--client-pkg", default="com.android.chrome,com.google.android.y
                 help="run the HTTP probe as the uid of the first installed package (su); falls back to the shell uid")
 A = ap.parse_args()
 SOB, AON, LOCK, KEEP_EXEMPT = SCEN[A.scenario]
-UPD = A.scenario == "U"
+UPD = A.scenario in ("U", "UF")
+FG = A.scenario == "UF"
 KILL = A.scenario == "K"
 
 OUT = os.path.abspath(A.out)
@@ -53,7 +57,7 @@ T0 = time.time()
 TIMES = {}
 INFO = {"build": A.build, "scenario": A.scenario, "start_on_boot": SOB, "always_on": AON, "lockdown": LOCK,
         "keep_battery_exemption": KEEP_EXEMPT, "reboot": A.reboot, "apk": os.path.basename(A.apk), "api": os.environ.get("FARM_API"),
-        "gh_run": os.environ.get("GITHUB_RUN_ID")}
+        "gh_run": os.environ.get("GITHUB_RUN_ID"), "rep": os.environ.get("FARM_REP") or None}
 if os.environ.get("T_EMU0"):
     TIMES["emulator_start_to_booted_s"] = round(T0 - float(os.environ["T_EMU0"]), 1)
 
@@ -385,6 +389,72 @@ def probe(label):
     return r
 
 
+def safe(f):
+    def w(*a):
+        try:
+            return f(*a)
+        except Exception as ex:
+            log(f"ERROR {f.__name__}{a[:1]}: {ex!r}")
+            return {"error": repr(ex)}
+    return w
+
+
+@safe
+def probe_own(label):
+    """the same probe as Athena's own uid (su; run-as on a debug build without su): a socket that Athena's VPN does or does
+    not route through itself, either way subject to the uid's BPF firewall rules"""
+    how = f"su {UID} " if ROOT else (f"run-as {PKG} " if RUNAS_OK else None)
+    if not how:
+        return {"how": "none"}
+    o = adb(f"cd {D} && {how}{D}/mqflap probe {PIP} {PPORT} {PIP} own{label} 700 3; sleep 4", 30)
+    ok = len(re.findall(r"PROBE \d+ OK", o)); fail = len(re.findall(r"PROBE \d+ FAIL", o))
+    log(f"PROBE own-uid {label}: {ok} ok {fail} fail")
+    return {"how": how.strip(), "ok": ok, "fail": fail, "lines": [l for l in o.splitlines() if "PROBE" in l or "denied" in l.lower()][:4] or [o[-200:]]}
+
+
+U_SERIES, U_DIAG = [], {}
+
+
+@safe
+def uprobe(label, r, tv):
+    e = {"label": label, "t_after_vpn": round(r["t"] - tv, 1) if tv else None, "ok": r["ok"], "fail": r["fail"], "own": probe_own(label)}
+    U_SERIES.append(e)
+    return e
+
+
+@safe
+def udiag(label, tv):
+    """uid firewall state for Athena's uid (and the probe client's uid) at one point after the update"""
+    t = time.time()
+    ua = f"u0a{int(UID) % 100000 - 10000}"
+    rx = re.compile(rf"(?<![\d.]){UID}(?![\d.])|{ua}\b")
+    cx = re.compile(rf"(?<![\d.]){CLIENT[1]}(?![\d.])")
+    tc = snap(f"u-{label}-trafficcontroller", "dumpsys connectivity trafficcontroller", 60)
+    if len(tc) < 200:
+        tc = snap(f"u-{label}-trafficcontroller", "dumpsys netd trafficcontroller", 60)
+    npol = snap(f"u-{label}-netpolicy", "dumpsys netpolicy", 60)
+    pr = snap(f"u-{label}-processes", f"dumpsys activity processes | grep -E '{PKG}|{ua}([^0-9]|$)'", 60)
+    cs = snap(f"u-{label}-conn-blocked", "dumpsys connectivity | grep -E 'Background firewall chain|BLOCKED|NetworkAgentInfo' | head -60", 60)
+    rt = adb(("su 0 " if ROOT else "") + f"ip route get {PIP} uid {UID}; " + ("su 0 " if ROOT else "") + f"ip route get {PIP} uid {CLIENT[1]}", 15)
+    _, nets, _ = netstate(15)
+    d = {"t_after_vpn": round(t - tv, 1) if tv else None,
+         "uid_state": adb(f"am get-uid-state {UID}", 10),
+         "trafficcontroller_uid": [l.strip() for l in tc.splitlines() if rx.search(l)][:20],
+         "trafficcontroller_client": [l.strip() for l in tc.splitlines() if cx.search(l)][:6],
+         "trafficcontroller_config": [l.strip() for l in tc.splitlines() if re.search(r"ownerMatch|configuration|[Cc]onfig.*[Mm]atch", l)][:8],
+         "netpolicy_uid": [l.strip() for l in npol.splitlines() if rx.search(l)][:30],
+         "netpolicy_chains": [l.strip() for l in npol.splitlines() if re.search(r"(?i)firewall|background.*(chain|restrict)|restrict.*background", l)][:12],
+         "proc": [l.strip() for l in pr.splitlines()][:12],
+         "bg_chain": [l.strip() for l in cs.splitlines() if "firewall chain" in l],
+         "conn_uid_events": [l.strip() for l in cs.splitlines() if rx.search(l) and "BLOCKED" in l][:6],
+         "routes": rt.splitlines()[:4],
+         "nets": {k: f"{n['tr']}:{'V' if n['v'] else 'nv'}:owner{n['owner']}" for k, n in nets.items()},
+         "wifi_validated": any("WIFI" in n["tr"] and "VPN" not in n["tr"] and n["v"] for n in nets.values())}
+    U_DIAG[label] = d
+    log(f"UDIAG {label} {json.dumps(d)[:1500]}")
+    return d
+
+
 # ================= main =================
 log(f"START {json.dumps(INFO)}")
 adbx(["wait-for-device"], 120)
@@ -629,17 +699,38 @@ TIMES["reboot_to_boot_completed_s"] = round(t_bc - t_reboot, 1)
 adb("input keyevent KEYCODE_WAKEUP"); adb("wm dismiss-keyguard")
 exempt_client()
 probe_mid = False
+u_next = 0; u_fg = None
 while not KILL and time.time() - t_bc < A.window:
     s = sample()
     if s["vpn"] and t_vpn is None:
         t_vpn = s["t"]; log(f"VPN up {t_vpn - t_bc:.1f} s after boot_completed: {s}")
         time.sleep(3)
         PROBES["after_vpn_up"] = probe("vpnup")
+        if UPD:
+            uprobe("vpnup", PROBES["after_vpn_up"], t_vpn); udiag("up", t_vpn)
+            u_next = t_vpn + 30
+    if UPD and t_vpn:
+        el = time.time() - t_vpn
+        if "30s" not in U_DIAG and el >= 30:
+            udiag("30s", t_vpn)
+        if FG and u_fg is None and el >= 45:
+            adb("input keyevent KEYCODE_WAKEUP; wm dismiss-keyguard", 10)
+            o = adb(f"am start -W -n {PKG}/{ACT}", 60); time.sleep(5)
+            u_fg = {"t_after_vpn": round(time.time() - t_vpn, 1), "focus": focus(), "am": o[-200:], "uid_state": adb(f"am get-uid-state {UID}", 10)}
+            log(f"FOREGROUND {u_fg}")
+            uprobe("fg", probe("fg"), t_vpn); udiag("fg", t_vpn)
+            adb("input keyevent KEYCODE_HOME"); time.sleep(5)
+            uprobe("fghome", probe("fghome"), t_vpn); udiag("fghome", t_vpn)
+        if time.time() >= u_next and A.window - (time.time() - t_bc) > 20:
+            uprobe(f"s{int(el)}", probe(f"s{int(el)}"), t_vpn)
+            u_next = time.time() + 30
     if not probe_mid and t_vpn is None and time.time() - t_bc > A.window / 2:
         probe_mid = True; PROBES["mid_no_vpn"] = probe("midnovpn")
     time.sleep(1)
 last = sample()
 PROBES["end"] = probe("end")
+if UPD:
+    uprobe("end", PROBES["end"], t_vpn); udiag("end", t_vpn)
 mark("window_done")
 
 # ---- collect ----
@@ -781,8 +872,14 @@ summary = {
     "traffic_after_vpn_or_mid": "works" if pv.get("ok") else ("blocked" if pv.get("fail") else "?"),
     "evidence": {k: v[:25] for k, v in EVD.items()}, "samples": samples,
 }
+if UPD:
+    fails = [i for i, e in enumerate(U_SERIES) if e["fail"] and not e["ok"]]
+    rec = next((e for e in U_SERIES[fails[0]:] if e["ok"]), None) if fails else None
+    summary.update({"u_series": U_SERIES, "u_diag": U_DIAG, "u_fg": u_fg, "u_blocked_first": bool(fails) and fails[0] == 0,
+                    "u_recovered_after_vpn_s": rec["t_after_vpn"] if rec else None, "u_recovered_at": rec["label"] if rec else None})
 json.dump(summary, open(os.path.join(OUT, "summary.json"), "w"), indent=1)
 log(f"RESULT vpn_up={summary['vpn_up']} t={summary['vpn_up_after_boot_completed_s']} crash={crashed} {exc} path={path} "
-    f"unhandled={summary['unhandled_vpnservice']} bg_denied={summary['bg_start_denied']} fgs_deadline={summary['fgs_deadline']} anr={summary['anr']} traffic_end={traffic_end}")
+    f"unhandled={summary['unhandled_vpnservice']} bg_denied={summary['bg_start_denied']} fgs_deadline={summary['fgs_deadline']} anr={summary['anr']} traffic_end={traffic_end}"
+    + (f" series={[(e['label'], e['ok'], (e['own'] or {}).get('ok')) for e in U_SERIES]} recovered={summary.get('u_recovered_at')}" if UPD else ""))
 mark("done")
 finish("ok")

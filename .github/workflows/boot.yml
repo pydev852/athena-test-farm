@@ -10,7 +10,7 @@ on:
         description: "JSON list of emulator API levels (google_apis; x86_64, x86 for 27; 37 as 37.0)"
         default: '["26", "27", "28", "29", "30", "31", "32", "33", "34", "35", "36", "37.0"]'
       scenarios:
-        description: "JSON list: A start-on-boot, B always-on, C both, D always-on+lockdown, E both+lockdown, F start-on-boot with battery exemption, U adb install -r while on (no reboot), K kill -9 of the app process 4 times (no reboot)"
+        description: "JSON list: A start-on-boot, B always-on, C both, D always-on+lockdown, E both+lockdown, F start-on-boot with battery exemption, U adb install -r while on (no reboot), K kill -9 of the app process 4 times (no reboot), UF as U plus Athena brought to the foreground 45 s after the VPN is back"
         default: '["A", "B", "C", "D", "E", "F"]'
       reboot:
         description: "svc = svc power reboot (clean framework shutdown, like the power menu), adb = adb reboot (no framework shutdown)"
@@ -18,6 +18,9 @@ on:
       window:
         description: "Seconds to watch for the VPN after sys.boot_completed"
         default: "120"
+      repeat:
+        description: "Repetitions of every tag x API x scenario job (one more matrix axis; artifacts get an -rN suffix when > 1)"
+        default: "1"
       max_parallel:
         description: "Maximum emulator jobs at once"
         default: "40"
@@ -36,13 +39,16 @@ jobs:
           TAGS: ${{ inputs.apk_tag }}
           APIS: ${{ inputs.api_levels }}
           SCS: ${{ inputs.scenarios }}
+          REP: ${{ inputs.repeat }}
         run: |
           python3 - <<'EOF' >> "$GITHUB_OUTPUT"
           import json, os
           tags = [t.strip() for t in os.environ["TAGS"].split(",") if t.strip()]
           apis = json.loads(os.environ["APIS"]); scs = json.loads(os.environ["SCS"])
           arch = lambda a: "x86" if str(a) == "27" else "x86_64"
-          inc = [{"tag": t, "api": str(a), "arch": arch(a), "scenario": s} for t in tags for a in apis for s in scs]
+          n = int(os.environ.get("REP") or 1)
+          reps = [""] if n <= 1 else [f"-r{i}" for i in range(1, n + 1)]
+          inc = [{"tag": t, "api": str(a), "arch": arch(a), "scenario": s, "rep": r} for t in tags for a in apis for s in scs for r in reps]
           assert 0 < len(inc) <= 256, len(inc)
           print("matrix=" + json.dumps({"include": inc}))
           EOF
@@ -50,7 +56,7 @@ jobs:
 
   boot:
     needs: setup
-    name: ${{ matrix.tag }} api${{ matrix.api }} ${{ matrix.scenario }}
+    name: ${{ matrix.tag }} api${{ matrix.api }} ${{ matrix.scenario }}${{ matrix.rep }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
     strategy:
@@ -58,8 +64,9 @@ jobs:
       max-parallel: ${{ fromJSON(inputs.max_parallel) }}
       matrix: ${{ fromJSON(needs.setup.outputs.matrix) }}
     env:
-      OUT: out/${{ matrix.tag }}-api${{ matrix.api }}-${{ matrix.scenario }}
+      OUT: out/${{ matrix.tag }}-api${{ matrix.api }}-${{ matrix.scenario }}${{ matrix.rep }}
       FARM_API: ${{ matrix.api }}
+      FARM_REP: ${{ matrix.rep }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -108,7 +115,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: boot-${{ matrix.tag }}-api${{ matrix.api }}-${{ matrix.scenario }}
+          name: boot-${{ matrix.tag }}-api${{ matrix.api }}-${{ matrix.scenario }}${{ matrix.rep }}
           path: out/
           if-no-files-found: warn
 

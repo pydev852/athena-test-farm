@@ -4,7 +4,7 @@ import glob, json, os, sys
 
 AV = {"26": "8.0", "27": "8.1", "28": "9", "29": "10", "30": "11", "31": "12", "32": "12L", "33": "13", "34": "14", "35": "15",
       "36": "16", "37": "17", "37.0": "17"}
-SC = {"A": "start-on-boot", "B": "always-on", "C": "both", "D": "always-on+lockdown", "E": "both+lockdown", "F": "start-on-boot+battery exempt", "U": "update (install -r), no reboot", "K": "kill -9 x4, no reboot"}
+SC = {"A": "start-on-boot", "B": "always-on", "C": "both", "D": "always-on+lockdown", "E": "both+lockdown", "F": "start-on-boot+battery exempt", "U": "update (install -r), no reboot", "UF": "update, then app to foreground", "K": "kill -9 x4, no reboot"}
 rows = []
 for f in sorted(glob.glob(os.path.join(sys.argv[1], "**", "summary.json"), recursive=True)):
     try:
@@ -33,6 +33,8 @@ def cell(r):
     p = f" via {r['path']}" if r.get("vpn_up") else ""
     t = f" net:{r.get('traffic_end')}"
     u = " unhandled-AO" if r.get("unhandled_vpnservice") else ""
+    if r.get("u_series"):  # U/UF: probes over time, + works, - blocked (own-uid probe in brackets)
+        u += " ser:" + "".join(("+" if e["ok"] else "-" if e["fail"] else "?") + ("[+]" if (e.get("own") or {}).get("ok") else "[-]" if (e.get("own") or {}).get("fail") else "") for e in r["u_series"])
     return v + p + c + t + u
 
 
@@ -43,7 +45,7 @@ for b in sorted({str(r.get("build")) for r in rows}):
     print("| API (Android) | " + " | ".join(f"{s} {SC.get(s, '')}" for s in scs) + " |")
     print("|---|" + "---|" * len(scs))
     for a in sorted({str(r.get("api")) for r in rr}, key=apif):
-        print(f"| {a} ({AV.get(a, '?')}) | " + " | ".join(cell(next((r for r in rr if str(r.get("api")) == a and r.get("scenario") == s), None)) for s in scs) + " |")
+        print(f"| {a} ({AV.get(a, '?')}) | " + " | ".join(" <br> ".join(cell(r) for r in sorted((r for r in rr if str(r.get("api")) == a and r.get("scenario") == s), key=lambda r: str(r.get("rep")))) or "-" for s in scs) + " |")
     print()
 
 print("## Details\n")
