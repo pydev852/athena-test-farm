@@ -27,7 +27,9 @@ D = "/data/local/tmp/p2f"
 ACT = "com.kin.athena.presentation.MainActivity"
 SCEN = {"A": (True, False, False, False), "B": (False, True, False, False), "C": (True, True, False, False),
         "D": (False, True, True, False), "E": (True, True, True, False), "F": (True, False, False, True),
-        "U": (True, False, False, False), "UF": (True, False, False, False), "K": (True, False, False, False)}
+        "U": (True, False, False, False), "UF": (True, False, False, False), "K": (True, False, False, False),
+        "S": (True, False, False, False)}
+# S: no reboot, a feature split (scripts/splits/split-<pkg>.apk) installed with pm --dont-kill while the VPN runs, like Play adding a split
 # K: no reboot; kill -9 the app process --kills times (sticky restart, restart limit) and time the VPN's return  # U: no reboot, adb install -r of the same APK while the VPN runs
 
 ap = argparse.ArgumentParser()
@@ -45,7 +47,8 @@ ap.add_argument("--client-pkg", default="com.android.chrome,com.google.android.y
                 help="run the HTTP probe as the uid of the first installed package (su); falls back to the shell uid")
 A = ap.parse_args()
 SOB, AON, LOCK, KEEP_EXEMPT = SCEN[A.scenario]
-UPD = A.scenario in ("U", "UF")
+UPD = A.scenario in ("U", "UF", "S")
+SPLIT = A.scenario == "S"
 FG = A.scenario == "UF"
 KILL = A.scenario == "K"
 
@@ -588,7 +591,7 @@ def logcat_stream():
 
 
 _, _nets, _ = netstate()
-PRE_VPN = athena_vpn(_nets, UID)  # U: the VPN network from before the update does not count as "back"
+PRE_VPN = [] if SPLIT else athena_vpn(_nets, UID)  # U: the VPN network from before the update does not count as "back"; S keeps it
 INFO["vpn_net_before"] = PRE_VPN
 # ---- reboot, or (scenario U) an in-place update with adb install -r ----
 log(f"appops write-settings: {adb('appops write-settings')}")
@@ -629,12 +632,25 @@ if KILL:
 elif UPD:
     th.start(); time.sleep(2)
     udiag("pre", None)
+    pid0 = adb(f"pidof {PKG}")
     t_reboot = time.time()
     TIMES["reboot_at"] = round(t_reboot - T0, 1)
-    o = adbx(["install", "-r", A.apk], 300)
+    if SPLIT:
+        sp = os.path.join(HERE, "splits", f"split-{PKG}.apk")
+        adbx(["push", sp, "/data/local/tmp/farm-split.apk"], 60)
+        size = os.path.getsize(sp)
+        cr = adb(f"pm install-create -p {PKG} --dont-kill -S {size}", 60)
+        sid = (re.findall(r"\[(\d+)\]", cr) or [""])[0]
+        wr = adb(f"pm install-write -S {size} {sid} farmtest /data/local/tmp/farm-split.apk", 60)
+        o = f"create={cr} write={wr} commit={adb(f'pm install-commit {sid}', 120)}"
+        INFO["reboot_method"] = "none (pm install --dont-kill of a split)"
+        INFO["split_pid_before_after"] = [pid0, adb(f"pidof {PKG}")]
+    else:
+        o = adbx(["install", "-r", A.apk], 300)
+        INFO["reboot_method"] = "none (adb install -r)"
     t_adb = t_bc = time.time()
-    INFO["update_out"] = o[-200:]; INFO["reboot_method"] = "none (adb install -r)"
-    log(f"UPDATE adb install -r took {t_bc - t_reboot:.1f} s: {o[-200:]}")
+    INFO["update_out"] = o[-300:]
+    log(f"UPDATE {'split --dont-kill' if SPLIT else 'adb install -r'} took {t_bc - t_reboot:.1f} s: {o[-300:]}")
 else:
     BOOT_ID = adb("cat /proc/sys/kernel/random/boot_id")
     t_reboot = time.time()
