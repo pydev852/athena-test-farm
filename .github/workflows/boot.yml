@@ -58,7 +58,7 @@ jobs:
     needs: setup
     name: ${{ matrix.tag }} api${{ matrix.api }} ${{ matrix.scenario }}${{ matrix.rep }}
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 35
     strategy:
       fail-fast: false
       max-parallel: ${{ fromJSON(inputs.max_parallel) }}

@@ -435,9 +435,16 @@ def udiag(label, tv):
     npol = snap(f"u-{label}-netpolicy", "dumpsys netpolicy", 60)
     pr = snap(f"u-{label}-processes", f"dumpsys activity processes | grep -E '{PKG}|{ua}([^0-9]|$)'", 60)
     cs = snap(f"u-{label}-conn-blocked", "dumpsys connectivity | grep -E 'Background firewall chain|BLOCKED|NetworkAgentInfo' | head -60", 60)
+    om = [l.strip() for l in adb(f"dumpsys connectivity trafficcontroller | sed -n '/sUidOwnerMap/,/sUidPermissionMap/p' | grep -w {UID}", 60).splitlines()]
+    pm = snap(f"u-{label}-permission-monitor", "dumpsys connectivity | sed -n '/Permission Monitor/,/Legacy network/p'", 60)
+    tun = adb("cat /sys/class/net/tun0/ifindex 2>&1; ip -o link show tun0 2>&1", 10)
+    iif = [m for l in om for m in re.findall(r"IIF_MATCH\D{0,20}?(\d+)", l)] or (["?"] if any("IIF_MATCH" in l for l in om) else [])
     rt = adb(("su 0 " if ROOT else "") + f"ip route get {PIP} uid {UID}; " + ("su 0 " if ROOT else "") + f"ip route get {PIP} uid {CLIENT[1]}", 15)
     _, nets, _ = netstate(15)
     d = {"t_after_vpn": round(t - tv, 1) if tv else None,
+         "owner_map_uid": om[:6], "iif_match_ifindex": iif, "tun0": tun.splitlines()[:2],
+         "tun0_ifindex": (re.match(r"^(\d+)", tun) or [None, None])[1],
+         "permission_monitor_uid": [l.strip() for l in pm.splitlines() if rx.search(l)][:8],
          "uid_state": adb(f"am get-uid-state {UID}", 10),
          "trafficcontroller_uid": [l.strip() for l in tc.splitlines() if rx.search(l)][:20],
          "trafficcontroller_client": [l.strip() for l in tc.splitlines() if cx.search(l)][:6],
@@ -620,6 +627,7 @@ if KILL:
     t_adb = t_bc = t_reboot
 elif UPD:
     th.start(); time.sleep(2)
+    udiag("pre", None)
     t_reboot = time.time()
     TIMES["reboot_at"] = round(t_reboot - T0, 1)
     o = adbx(["install", "-r", A.apk], 300)
@@ -877,9 +885,58 @@ if UPD:
     rec = next((e for e in U_SERIES[fails[0]:] if e["ok"]), None) if fails else None
     summary.update({"u_series": U_SERIES, "u_diag": U_DIAG, "u_fg": u_fg, "u_blocked_first": bool(fails) and fails[0] == 0,
                     "u_recovered_after_vpn_s": rec["t_after_vpn"] if rec else None, "u_recovered_at": rec["label"] if rec else None})
+if UPD:
+    try:
+        def iso(l):
+            m = re.match(r"^\s*(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?)", l)
+            if not m:
+                return None
+            import datetime
+            return datetime.datetime.fromisoformat(m.group(1)).replace(tzinfo=datetime.timezone.utc).timestamp()
+        ul = [l for l in boot_lines if re.search(r"BpfNetMaps|PermissionMonitor|VPN\] disconnected|RTM_(NEW|DEL)LINK.*tun0", l)]
+        open(os.path.join(OUT, "u-order.txt"), "w").write("\n".join(ul) + "\n")
+        pmo = open(os.path.join(OUT, "snap", "u-end-permission-monitor.txt")).read() if os.path.exists(os.path.join(OUT, "snap", "u-end-permission-monitor.txt")) else ""
+        adds = sorted(t for t in (iso(l.strip()) for l in pmo.splitlines() if re.search(rf"Package (add|remove): uid={UID}\b", l)) if t and t >= t_reboot - 2)
+        pkg_add = [l.strip() for l in pmo.splitlines() if re.search(rf"Package (add|remove): uid={UID}\b", l) and (iso(l.strip()) or 0) >= t_reboot - 2]
+        disc = next((ts(l) for l in ul if "VPN] disconnected" in l), None)
+        padd = next((iso(l) for l in sorted(pkg_add, key=lambda l: iso(l) or 0) if "Package add" in l), None)
+        summary["u_order"] = {"package_add_t": padd, "vpn_disconnected_t": disc,
+                              "add_before_disconnect": (padd < disc) if padd and disc else None,
+                              "add_minus_disconnect_s": round(padd - disc, 3) if padd and disc else None,
+                              "removeRule_failed": [l.strip()[:200] for l in ul if "removeRule failed" in l and UID in l][:3],
+                              "permission_monitor_lines": pkg_add[:4], "tun_links": [l.strip()[:160] for l in ul if "tun0" in l and "DELLINK: ifi" in l or "NEWLINK: ifi_index" in l and "tun0" in l][:8]}
+    except Exception as ex:
+        summary["u_order"] = {"error": repr(ex)}
 json.dump(summary, open(os.path.join(OUT, "summary.json"), "w"), indent=1)
 log(f"RESULT vpn_up={summary['vpn_up']} t={summary['vpn_up_after_boot_completed_s']} crash={crashed} {exc} path={path} "
     f"unhandled={summary['unhandled_vpnservice']} bg_denied={summary['bg_start_denied']} fgs_deadline={summary['fgs_deadline']} anr={summary['anr']} traffic_end={traffic_end}"
     + (f" series={[(e['label'], e['ok'], (e['own'] or {}).get('ok')) for e in U_SERIES]} recovered={summary.get('u_recovered_at')}" if UPD else ""))
 mark("done")
+if UPD and traffic_end == "blocked" and os.environ.get("FARM_U_REBOOT", "1") == "1":
+    # control: does a reboot clear the block (start on boot brings the VPN back)?
+    r = {"t0": time.time()}
+    try:
+        bid = adb("cat /proc/sys/kernel/random/boot_id")
+        log(f"U control: adb reboot {adbx(['reboot'], 60)}")
+        tb = time.time(); r["boot_completed"] = None
+        while time.time() - tb < 420:
+            if adbx(["get-state"], 10).strip() == "device" and adb("cat /proc/sys/kernel/random/boot_id", 10) not in (bid, "TIMEOUT") \
+                    and adb("getprop sys.boot_completed", 10) == "1":
+                r["boot_completed"] = round(time.time() - tb, 1); break
+            time.sleep(2)
+        adb("input keyevent KEYCODE_WAKEUP"); adb("wm dismiss-keyguard"); exempt_client()
+        tv = None
+        while r["boot_completed"] is not None and time.time() - tb < r["boot_completed"] + 150:
+            _, nets, _ = netstate(15)
+            if athena_vpn(nets, UID):
+                tv = time.time(); r["vpn_up_after_bc_s"] = round(tv - tb - r["boot_completed"], 1); break
+            time.sleep(2)
+        time.sleep(5)
+        pr_ = probe("afterreboot"); r["probe"] = {"ok": pr_["ok"], "fail": pr_["fail"]}; r["own"] = probe_own("afterreboot")
+        r["diag"] = udiag("afterreboot", tv)
+    except Exception as ex:
+        r["error"] = repr(ex)
+    log(f"U control after reboot: {json.dumps(r)[:600]}")
+    sj = json.load(open(os.path.join(OUT, "summary.json"))); sj["u_after_reboot"] = r
+    json.dump(sj, open(os.path.join(OUT, "summary.json"), "w"), indent=1)
 finish("ok")
