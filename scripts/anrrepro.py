@@ -41,7 +41,7 @@ IDLE_SYSCALLS = {"232", "281", "7", "271"}  # x86_64 epoll_wait, epoll_pwait, po
 ap = argparse.ArgumentParser()
 ap.add_argument("--apk", required=True)
 ap.add_argument("--build", required=True)
-ap.add_argument("--scenario", required=True, choices=["AU", "BL", "CS"])
+ap.add_argument("--scenario", required=True, choices=["AU", "BL", "CS", "PO"])
 ap.add_argument("--out", required=True)
 ap.add_argument("--lists")
 ap.add_argument("--profile", default="real")
@@ -51,6 +51,8 @@ ap.add_argument("--spin", type=int, default=0)
 ap.add_argument("--au-wait", type=int, default=100)
 ap.add_argument("--cs-secs", type=int, default=240)
 ap.add_argument("--probe", default="203.0.113.1:9001")
+ap.add_argument("--extra", default="", help="PO knobs k=v,...: w workers, lp list profile (synNkM or a blocklist.py profile), "
+                "mask taskset mask, nice spinner nice, secs watch, mode bg|fg, gap launch-to-HOME s, memhigh, vpn 0|1")
 A = ap.parse_args()
 
 OUT = os.path.abspath(A.out)
@@ -60,7 +62,7 @@ TL = open(os.path.join(OUT, "timeline.txt"), "a")
 T0 = time.time()
 INFO = {"build": A.build, "scenario": A.scenario, "api": os.environ.get("FARM_API"), "ram_mb": os.environ.get("FARM_RAM"),
         "cores": os.environ.get("FARM_CORES"), "rep": os.environ.get("FARM_REP"), "gh_run": os.environ.get("GITHUB_RUN_ID"),
-        "spin": A.spin, "profile": A.profile if A.scenario == "BL" else None}
+        "spin": A.spin, "profile": A.profile if A.scenario in ("BL", "PO") else None, "extra": A.extra}
 RES = {}
 
 
@@ -366,10 +368,24 @@ def anr_traces(label):
                 fr = [l.strip()[3:] for l in b.splitlines() if l.strip().startswith("at com.kin")][:2]
                 kin.append(f"{nm} | {' < '.join(fr)[:200]}")
         gcw = sum(1 for b in blocks if "WaitForGcToComplete" in b)
+        dd = [b for b in blocks if b.startswith('"DefaultDispatcher')]
+        PARSE = re.compile(r"BlocklistParser|RuleDatabase|HostsParser|parseHosts|DomainCache|kotlin\.text\.Regex|java\.util\.regex|com\.kin\.athena")
+        ddp = [b for b in dd if PARSE.search(b)]
+        ddsum = []
+        for b in dd:
+            h = b.splitlines()[0]
+            st = (re.search(r"\b(Runnable|Native|Waiting|TimedWaiting|Blocked|Sleeping|Suspended|WaitingForGcToComplete|WaitingPerformingGc)\b", h) or [None, "?"])[1]
+            fr = [l.strip()[3:] for l in b.splitlines() if l.strip().startswith("at ")]
+            k = [f for f in fr if "com.kin" in f][:1]
+            ddsum.append(f"{h[1:h.find(chr(34), 1)]} {st} {'GCWAIT ' if 'WaitForGcToComplete' in b else ''}| {(fr[0] if fr else '')[:90]} | {(k[0] if k else '')[:110]}")
+        hd = next((b for b in blocks if b.startswith('"HeapTaskDaemon')), "")
         got.append({"file": fn, "subject": subj[:300], "main": mf, "kin_threads": kin[:12], "gc_waiters": gcw,
                     "main_au": any("AutoUpdateManager" in l for l in mf) or (any("App.onCreate" in l for l in mf) and any("park" in l or ".get(" in l for l in mf[:4])), "main_clear": any("clear_sessions" in l or "clearSessions" in l for l in mf),
-                    "main_pollonce": any("nativePollOnce" in l for l in mf[:6])})
-        log(f"ANR TRACE {label} {fn}: {subj[:160]} | main={mf[:3]}")
+                    "main_pollonce": any("nativePollOnce" in l for l in mf[:6]),
+                    "dd_threads": len(dd), "dd_parser": len(ddp), "dd_runnable": sum(1 for b in dd if "Runnable" in b.splitlines()[0]),
+                    "dd_gcwait": sum(1 for b in dd if "WaitForGcToComplete" in b), "dd": ddsum[:16],
+                    "heaptask": " ".join(hd.splitlines()[:1])[:120] + " | " + " / ".join(l.strip()[:70] for l in hd.splitlines()[1:12] if "native:" in l or "at " in l)[:300]})
+        log(f"ANR TRACE {label} {fn}: {subj[:160]} | main={mf[:3]} | DefaultDispatcher={len(dd)} parser={len(ddp)} gcwait={gcw}")
     return got
 
 
@@ -641,6 +657,181 @@ elif A.scenario == "CS":
     phase_end("clear-sessions", t0, {"clear_intents": n_clear, "wifi_flaps": n_flap, "keys": dict(KEYS),
                                      "vpn_at_end": bool(athena_vpn(UID))})
 
+elif A.scenario == "PO":
+    # Backup recipe repro/anr-pollonce-vm.sh + device/anr-e3.sh + device/anr-arm.sh on the farm (low-end emulator)
+    X = {"w": "9", "lp": "syn300k3", "mask": "1", "nice": "0", "secs": "300", "mode": "bg", "gap": "4", "memhigh": "", "vpn": "0",
+         "nkey": "20"}
+    for kv in filter(None, A.extra.split(",")):
+        k, _, v = kv.partition("=")
+        X[k.strip()] = v.strip()
+    RES["po"] = dict(X)
+    NW, MASK, SECS = int(X["w"]), X["mask"], int(X["secs"])
+    # ---- lists: synthetic "syn<K>k<N>" (N lists of K thousand hosts lines, as the backup's big.txt) or a blocklist.py profile
+    m = re.fullmatch(r"syn(\d+)k(\d+)", X["lp"])
+    if m:
+        k, n = int(m.group(1)), int(m.group(2))
+        os.makedirs(A.lists or "lists", exist_ok=True)
+        f = os.path.join(A.lists or "lists", f"syn{k}k.txt")
+        if not os.path.exists(f):
+            import random
+            random.seed(7)
+            with open(f, "w") as o:
+                o.write("# synthetic hosts list\n")
+                for i in range(k * 1000):
+                    o.write("0.0.0.0 ad%d-%s.tracker%d.example\n" % (i, "".join(random.choice("abcdefghijklmnop") for _ in range(8)), i % 997))
+        meta = [{"title": f"list{i}", "url": f"https://example.invalid/list{i}.txt", "file": f"https%3A%2F%2Fexample.invalid%2Flist{i}.txt",
+                 "src": f, "lines": k * 1000 + 1} for i in range(1, n + 1)]
+    else:
+        meta = json.load(open(os.path.join(A.lists, f"meta-{X['lp']}.json")))
+        for mm_ in meta:
+            mm_["src"] = os.path.join(A.lists, mm_["file"])
+    RES["lists"] = [{"title": m_["title"], "lines": m_["lines"]} for m_ in meta]
+    F = f"/data/data/{PKG}/files"
+    # ---- first start: creates WorkManager's rows (the one-time RuleDatabaseUpdateWorker we clone)
+    adb(f"am start -W -n {PKG}/{ACT}", 60)
+    time.sleep(14)
+    adb("input keyevent KEYCODE_HOME"); time.sleep(2)
+    adb(f"am force-stop {PKG}"); time.sleep(2)
+    # ---- lists as DENY (setlist.sh)
+    cfg = {"hosts": {"enabled": True, "automaticRefresh": False,
+                     "items": [{"title": m_["title"], "location": m_["url"], "state": "DENY"} for m_ in meta], "exceptions": []}}
+    hj = os.path.join(OUT, "hosts.json"); json.dump(cfg, open(hj, "w"))
+    adbx(["push", hj, f"{D}/hosts.json"], 60)
+    pushed = set()
+    for m_ in meta:
+        if m_["src"] not in pushed:
+            adbx(["push", m_["src"], f"{D}/{os.path.basename(m_['src'])}"], 300); pushed.add(m_["src"])
+    own = su(f"stat -c %u:%g /data/data/{PKG}")
+    cmd = f"mkdir -p {F} && cp {D}/hosts.json {F}/hosts.json"
+    for m_ in meta:
+        cmd += f" && cp {D}/{os.path.basename(m_['src'])} '{F}/{m_['file']}'"
+    cmd += f" && chown -R {own} {F} && chmod 700 {F} && chmod 600 {F}/hosts.json {F}/https%3A* && restorecon -R {F} && ls -l {F} | head -20"
+    log(f"configure: {su(cmd, 180)[-600:]}")
+    # ---- arm: N pending clones of the one-time update worker row (anr-arm.sh), edited on the host with sqlite3
+    import sqlite3, uuid
+    wdir = os.path.join(OUT, "workdb"); os.makedirs(wdir, exist_ok=True)
+    DB = f"/data/data/{PKG}/no_backup/androidx.work.workdb"
+    su(f"rm -rf {D}/wdb; mkdir {D}/wdb; for x in '' -wal -shm; do [ -f {DB}$x ] && cp {DB}$x {D}/wdb/; done; chmod -R 777 {D}/wdb", 30)
+    for x in ("", "-wal"):  # no -shm: sqlite rebuilds the WAL index on the host
+        adbx(["pull", f"{D}/wdb/androidx.work.workdb{x}", os.path.join(wdir, f"androidx.work.workdb{x}")], 60)
+    arm = {}
+    try:
+        c = sqlite3.connect(os.path.join(wdir, "androidx.work.workdb"))
+        cols = [r[1] for r in c.execute("pragma table_info('WorkSpec')")]
+        arm["workers"] = [list(r) for r in c.execute("select worker_class_name, interval_duration, state, count(*) from WorkSpec group by 1,2,3")]
+        src = c.execute("select id, worker_class_name from WorkSpec where interval_duration=0 and (worker_class_name like '%RuleDatabase%' "
+                        "or worker_class_name like '%locklist%' or worker_class_name like '%Hosts%Update%') order by rowid desc limit 1").fetchone()
+        if src:
+            sid, wcls = src
+            arm["class"] = wcls
+            oth = [x for x in cols if x != "id"]
+            now = int(time.time() * 1000)
+            sets = ["state=0", "run_attempt_count=0", "schedule_requested_at=-1", "initial_delay=0"]
+            sets.append(f"last_enqueue_time={now}" if "last_enqueue_time" in cols else f"period_start_time={now}")
+            if "next_schedule_time_override" in cols:
+                sets.append("next_schedule_time_override=9223372036854775807")
+            c.execute(f"update WorkSpec set state=2 where worker_class_name=? and interval_duration=0 and state in (0,1)", (wcls,))
+            for i in range(NW):
+                u = str(uuid.uuid4())
+                c.execute(f"insert into WorkSpec (id,{','.join(oth)}) select ?,{','.join(oth)} from WorkSpec where id=?", (u, sid))
+                c.execute(f"update WorkSpec set {', '.join(sets)} where id=?", (u,))
+                for (tg,) in c.execute("select tag from WorkTag where work_spec_id=?", (sid,)).fetchall():
+                    c.execute("insert into WorkTag(tag, work_spec_id) values(?,?)", (tg, u))
+            c.commit()
+            c.execute("pragma wal_checkpoint(TRUNCATE)")
+            arm["pending"] = c.execute("select count(*) from WorkSpec where worker_class_name=? and interval_duration=0 and state=0", (wcls,)).fetchone()[0]
+        else:
+            arm["error"] = "no one-time update worker row"
+        c.close()
+        adbx(["push", os.path.join(wdir, "androidx.work.workdb"), f"{D}/wdb/new.db"], 60)
+        arm["install"] = su(f"chmod 644 {D}/wdb/new.db; cp {D}/wdb/new.db {DB} && rm -f {DB}-wal {DB}-shm && chown {own} {DB} && chmod 660 {DB} && restorecon {DB} && echo ok", 30)
+    except Exception as e:
+        arm["error"] = repr(e)[:300]
+    RES["arm"] = arm
+    log(f"ARM {json.dumps(arm)[:800]}")
+    # ---- low-end CPU: spinners pinned to the app's CPU mask, app pinned to it after every (re)start
+    SPN = A.spin
+    for i in range(SPN):
+        pre = f"taskset {MASK} " if MASK != "0" else ""
+        su(f"setsid nohup {pre}nice -n {X['nice']} sh -c 'while :; do :; done' >/dev/null 2>&1 < /dev/null & echo $! >> {D}/spin.pids", 10)
+    if SPN:
+        log(f"SPIN {SPN} busy loops mask={MASK} nice={X['nice']}: {adb(f'cat {D}/spin.pids')}")
+    UQ = UID
+    SAMP = f"""P=$(pidof {PKG} | cut -d' ' -f1); [ -n "$P" ] || {{ echo none; exit 0; }}
+[ "{MASK}" != 0 ] && taskset -ap {MASK} $P >/dev/null 2>&1
+[ -n "{X['memhigh']}" ] && for g in /sys/fs/cgroup/apps/uid_{UQ} /sys/fs/cgroup/uid_{UQ}; do [ -d $g ] && echo {X['memhigh']} > $g/memory.high 2>/dev/null; done
+nd=0; nr=0; for t in /proc/$P/task/*; do read n < $t/comm; case "$n" in DefaultDispatch*) nd=$((nd+1)); read st < $t/stat; case "$st" in *") R "*) nr=$((nr+1));; esac;; esac; done
+echo "$P $(ls /proc/$P/task | wc -l) $nd $nr $(grep -E '^(VmRSS|VmHWM|VmSwap)' /proc/$P/status | tr -s ' \\t' ' ' | cut -d' ' -f2 | tr '\\n' ' ')$(cut -d' ' -f14,15 /proc/$P/stat)"
+"""
+    open(os.path.join(OUT, "samp.sh"), "w").write(SAMP)
+    adbx(["push", os.path.join(OUT, "samp.sh"), f"{D}/samp.sh"], 30)
+    S = []
+
+    def sample():
+        o = su(f"sh {D}/samp.sh", 20).split()
+        if len(o) >= 9:
+            try:
+                r = {"t": round(time.time() - T0, 1), "pid": o[0], "thr": int(o[1]), "dd": int(o[2]), "dd_r": int(o[3]), "rss": int(o[4]) // 1024,
+                     "hwm": int(o[5]) // 1024, "swap": int(o[6]) // 1024, "cpu": int(o[7]) + int(o[8])}
+                S.append(r); return r
+            except ValueError:
+                pass
+        S.append({"t": round(time.time() - T0, 1), "pid": None}); return None
+
+    def top():
+        return PKG + "/" in adb("dumpsys activity activities 2>/dev/null | grep -m1 -E 'topResumedActivity|mResumedActivity'")
+
+    TRIG = []
+    t0 = time.time()
+    if X["vpn"] == "1":
+        RES["vpn_started"] = start_vpn(PKG, UID)
+    else:
+        adb(f"am start -n {PKG}/{ACT}", 30)
+    sample()
+    time.sleep(float(X["gap"]))
+    if X["mode"] == "bg":
+        adb("input keyevent KEYCODE_HOME")
+    KEYS["on"] = True
+    tk = 0
+    while time.time() - t0 < SECS:
+        r = sample()
+        if r and len(S) % 3 == 0:
+            log(f"PO t={r['t']} pid={r['pid']} thr={r['thr']} dd={r['dd']} dd_run={r['dd_r']} rss={r['rss']}M hwm={r['hwm']}M swap={r['swap']}M")
+        tk += 1
+        k = tk % 5
+        if k == 1:
+            adb("input keyevent KEYCODE_SLEEP"); time.sleep(2); adb("input keyevent KEYCODE_WAKEUP"); adb("wm dismiss-keyguard")
+            TRIG.append("screen")
+        elif k == 2:
+            o = adb(f"cmd jobscheduler timeout -u 0 {PKG}", 20); TRIG.append("jobto")
+        elif k == 3:
+            adb(f"am start -n {PKG}/{ACT}", 30); time.sleep(2)
+            n = 0
+            for _ in range(int(X["nkey"])):
+                if PKG in focus():
+                    adb("input keyevent KEYCODE_DPAD_DOWN", 15); n += 1
+                time.sleep(1)
+            TRIG.append(f"ui{n}")
+            if X["mode"] == "bg":
+                time.sleep(6); adb("input keyevent KEYCODE_HOME")
+        elif k == 4:  # foreground broadcast (10 s timeout) to the app's receivers, as the system would send it
+            o = su(f"am broadcast -f 0x10000000 -a android.intent.action.BOOT_COMPLETED -p {PKG} 2>&1 | tail -1", 20)
+            TRIG.append("boot")
+        if X["mode"] == "fg" and PKG not in focus():
+            adb(f"am start -n {PKG}/{ACT}", 30)
+        time.sleep(5)
+    KEYS["on"] = False
+    unspin()
+    live = [x for x in S if x.get("pid")]
+    RES["samples"] = {"n": len(S), "alive": len(live), "pids": sorted({x["pid"] for x in live}),
+                      "dd_max": max((x["dd"] for x in live), default=0), "dd_running_max": max((x["dd_r"] for x in live), default=0),
+                      "rss_max_mb": max((x["rss"] for x in live), default=0), "hwm_max_mb": max((x["hwm"] for x in live), default=0),
+                      "swap_max_mb": max((x["swap"] for x in live), default=0),
+                      "busy_s": round(sum(max(0, b["cpu"] - a["cpu"]) for a, b in zip(live, live[1:]) if a["pid"] == b["pid"]) / 100, 1)}
+    json.dump(S, open(os.path.join(OUT, "samples.json"), "w"))
+    RES["triggers"] = TRIG
+    phase_end("pollonce", t0, {"keys": dict(KEYS), "samples": RES["samples"]})
+
 # ================= collect =================
 STOP.set()
 su(f"touch {D}/mm.stop")
@@ -673,6 +864,26 @@ for l in L:  # 1.80 logs both around the blocking jni_clear_sessions call on the
 cd.sort()
 RES["clear_calls"] = {"n": len(cd), "max_s": round(cd[-1], 3) if cd else None, "p90_s": round(cd[int(len(cd) * 0.9)], 3) if cd else None,
                       "over_1s": sum(1 for v in cd if v > 1), "unfinished_at_end": st is not None}
+pids = set(re.findall(rf"Start proc (\d+):{re.escape(PKG)}/", "\n".join(L))) | set(re.findall(rf"am_proc_start[^\n]*?\[\d+,(\d+),\d+,{re.escape(PKG)}[,\]]", "\n".join(L)))
+pids |= set(RES.get("samples", {}).get("pids", []))
+W = []
+for l in L:
+    m = re.search(r"blocked (\S+) on (\S+) for ([0-9.]+)(ms|s)\b", l)
+    f = l.split()
+    if m and len(f) > 2 and f[1] in pids:
+        W.append((float(m.group(3)) * (1 if m.group(4) == "s" else 0.001), f[1] == f[2], m.group(1), m.group(2)))
+W.sort(reverse=True)
+RES["gc_waits"] = {"n": len(W), "ge5s": sum(1 for w in W if w[0] >= 5), "max_s": round(W[0][0], 2) if W else None,
+                   "main_max_s": round(max([w[0] for w in W if w[1]] or [0]), 2), "top": [f"{w[0]:.1f}s {w[2]} on {w[3]}{' MAIN' if w[1] else ''}" for w in W[:5]]}
+RES["app_pids"] = sorted(pids)
+def _pl(l):
+    f = l.split()
+    return len(f) > 2 and f[1] in pids
+
+
+RES["parse_log"] = {"update_started": sum(1 for l in L if "update started" in l and _pl(l)),
+                    "rules_loaded": sum(1 for l in L if "Domain rules loaded" in l and _pl(l))}
+RES["lmk_kills"] = [l[:200] for l in L if ("am_kill" in l or "lowmemorykiller" in l.lower() or "lmkd" in l) and PKG in l][:5]
 RES["phases"] = PH
 RES["anr_total"] = sum(p["anr"] for p in PH)
 RES["anr_all_log"] = anr_lines(T0)[:20]

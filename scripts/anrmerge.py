@@ -25,3 +25,21 @@ if au:
         for a in r.get("attempts", []):
             print(f"| {r.get('build')} | {r.get('rep')} | {a.get('name')} | {a.get('anr_after_s') if not a.get('invalid') else 'invalid: ' + a['invalid']} | "
                   f"{a.get('main_au')} | {'; '.join(a.get('reasons') or [])[:90]} |")
+po = [r for r in rows if r.get("scenario") == "PO"]
+if po:
+    print("\nPO (nativePollOnce family: cloned update workers, big lists, pinned CPU + spinners, pokes):\n")
+    print("| build | API | RAM/cores | spin | extra | rep | armed | ANRs | reasons | trace main / DefaultDispatcher (parser, GC-wait, runnable) | "
+          "sampled DD max (running) | RSS/HWM max MB | GC waits n / >=5s / max s / main max s | parse log started/loaded | crash | status |")
+    print("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|")
+    for r in po:
+        rs = sorted({x[:60] for p in r.get("phases", []) for x in p.get("reasons", [])})
+        tr = [t for p in r.get("phases", []) for t in p.get("traces", [])]
+        ts = "; ".join(f"{'pollOnce' if t.get('main_pollonce') else (t.get('main') or ['?'])[0][:40]} / {t.get('dd_threads')} ({t.get('dd_parser')}, {t.get('dd_gcwait')}, {t.get('dd_runnable')})" for t in tr[:3])
+        sm = r.get("samples") or {}
+        g = r.get("gc_waits") or {}
+        pl = r.get("parse_log") or {}
+        print(f"| {r.get('build')} | {r.get('api')} | {r.get('ram_mb')}/{r.get('cores')} | {r.get('spin')} | {r.get('extra')} | {r.get('rep')} | "
+              f"{(r.get('arm') or {}).get('pending', (r.get('arm') or {}).get('error'))} | {r.get('anr_total')} | {'; '.join(rs)[:160]} | {ts} | "
+              f"{sm.get('dd_max')} ({sm.get('dd_running_max')}) | {sm.get('rss_max_mb')}/{sm.get('hwm_max_mb')} | "
+              f"{g.get('n')} / {g.get('ge5s')} / {g.get('max_s')} / {g.get('main_max_s')} | {pl.get('update_started')}/{pl.get('rules_loaded')} | "
+              f"{len(r.get('crash') or [])} | {r.get('status')} |")
