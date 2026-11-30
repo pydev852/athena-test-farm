@@ -7,3 +7,4 @@ ai-testers/results.enc/
 ai-testers/.adb.sock
 ai-testers/.tmp/
 __pycache__/
+scripts/synflood

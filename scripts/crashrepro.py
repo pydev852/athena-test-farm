@@ -1,0 +1,784 @@
+#!/usr/bin/env python3
+"""crashrepro: try to reproduce Play Console crashes of Athena 1.80 (306) on one rooted emulator, the same way for an
+old and a new build, and record for every attempt whether the crash came (logcat crash buffer, am_crash/am_anr events,
+dropbox data_app_crash/data_app_anr) plus the evidence that the trigger happened.
+
+usage: crashrepro.py --apk athena.apk --build TAG --scenario NS|UI|FD|LOG --out DIR [--reps 3]
+
+Scenarios
+  NS   7325d552 ForegroundServiceStartNotAllowedException in NetworkSpeedMonitorService.onCreate (startForeground)
+       syn   no VPN, ACTIVATE_VPN default, process frozen, root `am startservice` of the service (a plain start record that
+             never reached startForeground), held 12 s, kill -9: the sticky restart runs onCreate in the background
+       kill  networkSpeedMonitor on, the app starts the service itself (MainActivity), no VPN, ACTIVATE_VPN default,
+             HOME, 15 s, kill -9: sticky restart
+       crash the same with `am crash` (an app crash, not a kill)
+       boot  once per job: networkSpeedMonitor + startOnBoot on, VPN consent, VPN up, reboot, watch 150 s
+  UI   f67eb10e / 1fd8c7de Compose IllegalArgumentException (Constraints from TextField intrinsics in SearchBarLayout):
+       Home (Material3 SearchBar) relaunched at narrower and narrower window widths (wm size), the crash width noted
+  FD   7738912f DeadObjectException in addToDisplayAsUser ("Adding window failed") and, on API <= 30, 7689768d / d7e1c23c /
+       2572ce27 CursorWindowAllocationException: VPN up, underlying network off, TCP SYN flood through the VPN (each
+       failed upstream connect may leak an fd), Athena's fd count watched up to its limit, then WorkManager jobs forced
+       and MainActivity re-created
+  LOG  1308a29c OutOfMemoryError in LogDao.getAllLogs: logs on, the logs table filled with N rows (scaled to the heap
+       limit), VPN on, Home > menu > Logs
+"""
+import argparse, json, os, re, sqlite3, subprocess, sys, threading, time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ACT = "com.kin.athena.presentation.MainActivity"
+D = "/data/local/tmp/cr"
+
+ap = argparse.ArgumentParser()
+ap.add_argument("--apk", required=True)
+ap.add_argument("--build", required=True)
+ap.add_argument("--scenario", required=True, choices=["NS", "UI", "FD", "LOG"])
+ap.add_argument("--out", required=True)
+ap.add_argument("--reps", type=int, default=3)
+ap.add_argument("--rows", type=int, default=0, help="LOG: rows (0 = scale 1,000,000 to the heap growth limit / 192 MB)")
+ap.add_argument("--flood-secs", type=int, default=420)
+A = ap.parse_args()
+
+OUT = os.path.abspath(A.out)
+for d in ("ui", "crash", "db"):
+    os.makedirs(os.path.join(OUT, d), exist_ok=True)
+TL = open(os.path.join(OUT, "timeline.txt"), "a")
+T0 = time.time()
+INFO = {"build": A.build, "scenario": A.scenario, "api": os.environ.get("FARM_API"), "cfg": os.environ.get("FARM_CFG"),
+        "gh_run": os.environ.get("GITHUB_RUN_ID"), "attempts": []}
+
+
+def log(msg):
+    l = f"{time.time():.3f} {time.strftime('%H:%M:%S')} {msg}"
+    print(l, flush=True)
+    TL.write(l + "\n"); TL.flush()
+
+
+def adb(cmd, to=60):
+    try:
+        r = subprocess.run(["adb", "shell", cmd], capture_output=True, text=True, timeout=to, stdin=subprocess.DEVNULL)
+        return (r.stdout + r.stderr).replace("\r", "").strip()
+    except subprocess.TimeoutExpired:
+        return "TIMEOUT"
+
+
+def adbx(args, to=120, out=None):
+    try:
+        if out:
+            with open(out, "wb") as f:
+                return subprocess.run(["adb"] + args, stdout=f, stderr=subprocess.DEVNULL, timeout=to, stdin=subprocess.DEVNULL).returncode
+        r = subprocess.run(["adb"] + args, capture_output=True, text=True, timeout=to, stdin=subprocess.DEVNULL)
+        return (r.stdout + r.stderr).strip()
+    except subprocess.TimeoutExpired:
+        return "TIMEOUT"
+
+
+def adbbin(args, to=30):
+    try:
+        return subprocess.run(["adb"] + args, capture_output=True, timeout=to, stdin=subprocess.DEVNULL).stdout
+    except subprocess.TimeoutExpired:
+        return b""
+
+
+def root(cmd, to=60):
+    return adb(f"su 0 sh -c '{cmd}'", to)
+
+
+def save(status):
+    INFO["status"] = status
+    INFO["elapsed_s"] = round(time.time() - T0, 1)
+    json.dump(INFO, open(os.path.join(OUT, "result.json"), "w"), indent=1)
+    log(f"SAVE {status}")
+
+
+def pkg_uid(pkg):
+    m = re.search(rf"package:{re.escape(pkg)} uid:(\d+)", adb(f"pm list packages -U {pkg} 2>/dev/null"))
+    if m:
+        return m.group(1)
+    m = re.search(r"userId=(\d+)", adb(f"dumpsys package {pkg} 2>/dev/null | grep -m1 userId="))
+    return m.group(1) if m else None
+
+
+def pid():
+    return adb(f"pidof {PKG}").split()[0] if adb(f"pidof {PKG}") else ""
+
+
+# ---------------- crash evidence ----------------
+def dropbox_count(tag):
+    o = adb(f"dumpsys dropbox {tag} 2>/dev/null", 60)
+    return len(re.findall(rf"^\d{{4}}-\d\d-\d\d \d\d:\d\d:\d\d.*{tag}", o, re.M))
+
+
+def evidence_begin():
+    adb("logcat -c -b crash; logcat -c -b events; logcat -c -b main; logcat -c -b system", 30)
+    return {"t": time.time(), "db_crash": dropbox_count("data_app_crash"), "db_anr": dropbox_count("data_app_anr")}
+
+
+def evidence(tag, ev0):
+    """crash buffer blocks of our package, am_crash/am_anr events, new dropbox entries; files kept under crash/"""
+    base = os.path.join(OUT, "crash", tag)
+    cb = adb("logcat -d -b crash -v threadtime", 60)
+    open(base + "-crashbuf.txt", "w").write(cb + "\n")
+    evs = [l for l in adb("logcat -d -b events -v threadtime", 60).splitlines()
+           if re.search(r"am_crash|am_anr|am_proc_died|am_kill|am_proc_start", l) and PKG in l]
+    open(base + "-events.txt", "w").write("\n".join(evs) + "\n")
+    blocks, cur = [], None
+    for l in cb.splitlines():
+        if "FATAL EXCEPTION" in l or "Fatal signal" in l:
+            cur = [l]; blocks.append(cur)
+        elif cur is not None and re.search(r" [EF] (AndroidRuntime|DEBUG|libc|crash_dump\d*) *:", l):
+            cur.append(l)
+        else:
+            cur = None
+    ours = ["\n".join(b) for b in blocks if f"Process: {PKG}," in "\n".join(b) or ("Fatal signal" in b[0] and f"({PKG})" in b[0])]
+    new = {}
+    for k in ("data_app_crash", "data_app_anr"):
+        n = dropbox_count(k)
+        new[k] = n - ev0["db_" + ("crash" if k.endswith("crash") else "anr")]
+        if new[k] > 0:
+            p = adb(f"dumpsys dropbox --print {k} 2>/dev/null | tail -c 60000", 90)
+            open(base + f"-dropbox-{k}.txt", "w").write(p + "\n")
+    res = []
+    for txt in ours:
+        lines = [re.sub(r"^.*?(AndroidRuntime|DEBUG|libc) *: ?", "", l) for l in txt.splitlines()]
+        exc = next((l.strip() for l in lines if re.match(r"\s*[\w.$]+(Exception|Error)\b", l) or "Fatal signal" in l), "")
+        causes = [l.strip() for l in lines if l.strip().startswith("Caused by")]
+        frames = [l.strip() for l in lines if l.strip().startswith("at ")]
+        res.append({"exc": exc[:300], "causes": [c[:300] for c in causes], "frames": frames[:40], "raw_head": lines[:6]})
+    out = {"crashes": res, "am_crash": [e[-260:] for e in evs if "am_crash" in e], "am_anr": [e[-260:] for e in evs if "am_anr" in e],
+           "dropbox_new": new}
+    if res or out["am_crash"] or out["am_anr"]:
+        log(f"EVIDENCE {tag}: {len(res)} crash blocks, am_crash={len(out['am_crash'])} am_anr={len(out['am_anr'])} dropbox={new} "
+            f"first={res[0]['exc'] if res else ''} {res[0]['causes'][:2] if res else ''}")
+    else:
+        log(f"EVIDENCE {tag}: no crash, dropbox={new}")
+    return out
+
+
+def attempt(variant, rep, trigger, ev, match):
+    hit = any(match("\n".join([c["exc"]] + c["causes"] + c["frames"])) for c in ev["crashes"])
+    a = {"variant": variant, "rep": rep, "t": round(time.time() - T0, 1), "trigger": trigger, "crash": bool(ev["crashes"] or ev["am_crash"]),
+         "match": hit, "evidence": ev}
+    INFO["attempts"].append(a)
+    log(f"ATTEMPT {variant} rep{rep}: crash={a['crash']} match={hit} trigger={json.dumps(trigger)[:400]}")
+    save("running")
+    return a
+
+
+# ---------------- UI (focus-gated taps) ----------------
+def focus():
+    return adb("dumpsys window 2>/dev/null | grep -m1 mCurrentFocus")
+
+
+UIN = [0]
+
+
+def uidump():
+    i = UIN[0]; UIN[0] += 1
+    adb("uiautomator dump /sdcard/ui.xml >/dev/null 2>&1", 30)
+    x = adb("cat /sdcard/ui.xml", 30)
+    open(os.path.join(OUT, "ui", f"ui-{i:03d}.xml"), "w").write(x + "\n")
+    nodes = []
+    for m in re.finditer(r"<node ([^>]*?)/?>", x):
+        a = dict(re.findall(r'([\w-]+)="([^"]*)"', m.group(1)))
+        b = re.match(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", a.get("bounds", ""))
+        if b:
+            a["b"] = tuple(int(v) for v in b.groups())
+            nodes.append(a)
+    return nodes
+
+
+def find(nodes, texts):
+    for t in texts:
+        for n in nodes:
+            for k in ("text", "content-desc"):
+                if n.get(k, "").strip().lower() == t.lower():
+                    return n, t
+    return None, None
+
+
+def tap(pkg_pat, n, why, fg=""):
+    f = focus()
+    if pkg_pat not in f and pkg_pat not in fg:
+        log(f"REFUSE tap {why}: focus={f}"); return False
+    x1, y1, x2, y2 = n["b"]
+    adb(f"input tap {(x1 + x2) // 2} {(y1 + y2) // 2}")
+    log(f"TAP {why} at {(x1 + x2) // 2},{(y1 + y2) // 2} ({f})")
+    return True
+
+
+def vpns():
+    o = adb("dumpsys connectivity", 30)
+    nets = {}
+    for l in o.splitlines():
+        if l.startswith("  NetworkAgentInfo{"):
+            i = re.search(r"network\{(\d+)\}", l)
+            tr = re.search(r"Transports: ([A-Z|]+)", l)
+            ow = re.search(r"(?:OwnerUid|EstablishingAppUid): (\d+)", l)
+            if i and tr and "VPN" in tr.group(1):
+                nets[i.group(1)] = ow.group(1) if ow else ""
+    return nets
+
+
+def vpn_up():
+    v = vpns()
+    if any(o == UID for o in v.values()):
+        return True
+    svc = "ServiceRecord" in adb(f"dumpsys activity services {PKG} | grep -m1 ServiceRecord")
+    if v and svc:
+        return True
+    return svc and "tun" in adb("ip -o -4 addr show 2>/dev/null | grep tun")
+
+
+def start_vpn():
+    W, H = 1080, 2400
+    m = re.search(r"(\d+)x(\d+)", adb("wm size"))
+    if m:
+        W, H = int(m.group(1)), int(m.group(2))
+    adb(f"am start -W -n {PKG}/{ACT}", 60)
+    time.sleep(3)
+    shield_taps = 0; relaunches = 0
+    for i in range(60):
+        f = focus()
+        up = vpn_up()
+        if up and not re.search(r"vpndialogs|GrantPermissions|permissioncontroller|RequestIgnoreBattery", f):
+            log(f"VPN up focus={f}")
+            adb("input keyevent KEYCODE_HOME")
+            return True
+        nodes = uidump()
+        pk = {}
+        for n in nodes:
+            pk[n.get("package", "")] = pk.get(n.get("package", ""), 0) + 1
+        fg = max(pk, key=pk.get) if pk else ""
+        if fg and fg not in f:
+            f = f + " dump=" + fg
+        log(f"UI {i} focus={f} vpn={up} texts={[n.get('text') or n.get('content-desc') for n in nodes if n.get('text') or n.get('content-desc')][:25]}")
+        anr, _ = find(nodes, ["Wait"])
+        if anr and any("isn't responding" in n.get("text", "") for n in nodes):
+            x1, y1, x2, y2 = anr["b"]; adb(f"input tap {(x1 + x2) // 2} {(y1 + y2) // 2}"); log("TAP Wait on an ANR dialog")
+        elif "com.android.vpndialogs" in f:
+            n, t = find(nodes, ["OK", "Allow"])
+            if n: tap("com.android.vpndialogs", n, "vpn-consent " + t, fg)
+        elif "GrantPermissions" in f or "permissioncontroller" in f or "packageinstaller" in f:
+            n, t = find(nodes, ["Allow", "ALLOW", "While using the app", "Allow all the time"])
+            if n: tap("permission" if "permission" in f else "packageinstaller", n, "permission " + t, fg)
+        elif "RequestIgnoreBatteryOptimizations" in f or "com.android.settings" in f:
+            n, t = find(nodes, ["Allow", "ALLOW", "OK", "Yes", "YES"])
+            if n: tap("com.android.settings", n, "battery " + t, fg)
+        elif PKG in f and any("Disable Firewall" in (n.get("text") or "") for n in nodes):
+            n, t = find(nodes, ["Cancel"])
+            if n: tap(PKG, n, "keep firewall on: Cancel", fg)
+        elif PKG in f and not up and shield_taps >= 2 and relaunches < 3:
+            relaunches += 1; shield_taps = 0
+            log(f"shield taps had no effect: relaunch #{relaunches}")
+            adb(f"am force-stop {PKG}"); time.sleep(1); adb(f"am start -W -n {PKG}/{ACT}", 60); time.sleep(5)
+        elif PKG in f:
+            n, t = find(nodes, ["Use VPN", "Allow", "Continue", "Next", "Get started", "Get Started", "Accept", "I agree", "Agree",
+                                "Got it", "OK", "Done", "Skip", "Start", "Enable"])
+            if n:
+                tap(PKG, n, "athena " + t, fg)
+            elif not up:
+                c = [n for n in nodes if n.get("clickable") == "true" and n.get("package") == PKG and n["b"][2] <= W * 0.35
+                     and n["b"][1] >= H * 0.02 and n["b"][3] <= H * 0.2 and (n["b"][2] - n["b"][0]) < W * 0.3]
+                c.sort(key=lambda n: (n["b"][1], n["b"][0]))
+                if c:
+                    shield_taps += 1; tap(PKG, c[0], f"shield #{shield_taps} {c[0].get('bounds')}", fg)
+                    time.sleep(3)
+                else:
+                    log("no shield candidate")
+                    if fg != PKG and relaunches < 3:
+                        relaunches += 1; shield_taps = 0
+                        adb(f"am force-stop {PKG}"); time.sleep(1); adb(f"am start -W -n {PKG}/{ACT}", 60); time.sleep(5)
+        else:
+            log(f"unexpected focus {f}; relaunching")
+            adb(f"am start -W -n {PKG}/{ACT}", 60)
+        time.sleep(2.5)
+    return vpn_up()
+
+
+def home_ready(tries=8):
+    """Athena's Home drawn and focused (the onboarding is passed with the same taps as start_vpn)"""
+    for i in range(tries):
+        f = focus()
+        nodes = uidump()
+        if PKG in f and any(PKG == n.get("package") for n in nodes):
+            n, t = find(nodes, ["Use VPN", "Continue", "Next", "Get started", "Get Started", "Accept", "Got it", "OK", "Done", "Skip"])
+            if n:
+                tap(PKG, n, "athena " + t); time.sleep(2); continue
+            return nodes
+        time.sleep(2)
+    return None
+
+
+# ---------------- DataStore (Preferences protobuf), root write ----------------
+def varint(b, i):
+    r = s = 0
+    while True:
+        c = b[i]; i += 1
+        r |= (c & 0x7F) << s; s += 7
+        if not c & 0x80:
+            return r, i
+
+
+def enc_varint(n):
+    o = bytearray()
+    while True:
+        c = n & 0x7F; n >>= 7
+        o.append(c | (0x80 if n else 0))
+        if not n:
+            return bytes(o)
+
+
+def pb_entries(b):
+    out = []; i = 0
+    while i < len(b):
+        tag, i = varint(b, i)
+        n, i = varint(b, i); e = b[i:i + n]; i += n
+        if tag >> 3 != 1:
+            continue
+        j = 0; k = v = None
+        while j < len(e):
+            t, j = varint(e, j); m, j = varint(e, j); x = e[j:j + m]; j += m
+            if t >> 3 == 1:
+                k = x.decode(errors="replace")
+            elif t >> 3 == 2:
+                v = x
+        out.append((k, v))
+    return out
+
+
+def pb_build(entries):
+    o = bytearray()
+    for k, v in entries:
+        kb = k.encode()
+        e = b"\x0a" + enc_varint(len(kb)) + kb + b"\x12" + enc_varint(len(v)) + v
+        o += b"\x0a" + enc_varint(len(e)) + e
+    return bytes(o)
+
+
+def ds_path():
+    return f"/data/data/{PKG}/files/datastore/settings.preferences_pb"
+
+
+def ds_read():
+    p = ds_path()
+    if "yes" in adb(f"su 0 sh -c 'test -f {p} && echo yes'"):
+        return adbbin(["exec-out", f"su 0 cat {p}"])
+    return b""
+
+
+def ds_decode(b):
+    try:
+        return {k: (v[1:].hex() if v else None) for k, v in pb_entries(b or b"")}
+    except Exception as e:
+        return {"_error": str(e)}
+
+
+def ds_set_bools(vals):
+    """app stopped; later entries win, the whole file is rewritten with our keys replaced"""
+    adb(f"am force-stop {PKG}"); time.sleep(1)
+    b = ds_read()
+    ent = [(k, v) for k, v in pb_entries(b) if k not in vals]
+    for k, val in vals.items():
+        ent.append((k, b"\x08" + (b"\x01" if val else b"\x00")))
+    tmp = os.path.join(OUT, "settings.preferences_pb.new")
+    open(tmp, "wb").write(pb_build(ent))
+    adbx(["push", tmp, f"{D}/sp.pb"], 30); adb(f"chmod 644 {D}/sp.pb")
+    p = ds_path(); dd = os.path.dirname(p)
+    r = root(f"am force-stop {PKG}; mkdir -p {dd} && cat {D}/sp.pb > {p} && chown -R {UID}:{UID} /data/data/{PKG}/files && "
+             f"chmod 600 {p} && restorecon -R /data/data/{PKG}/files; ls -lZ {p}")
+    got = ds_decode(ds_read())
+    log(f"datastore set {vals}: {r} -> {got}")
+    return all(got.get(k) == ("01" if v else "00") for k, v in vals.items())
+
+
+# ---------------- setup ----------------
+def wait_boot(boot_id, limit=600):
+    t = time.time()
+    while time.time() - t < limit:
+        if adbx(["get-state"], 10).strip() == "device":
+            bid = adb("cat /proc/sys/kernel/random/boot_id", 10)
+            if re.match(r"^[0-9a-f-]{36}$", bid) and bid != boot_id and adb("getprop sys.boot_completed", 10) == "1":
+                return round(time.time() - t, 1)
+        time.sleep(2)
+    return None
+
+
+def prep_device():
+    for c in ("settings put system screen_off_timeout 2147483647", "svc power stayon true", "locksettings set-disabled true",
+              "input keyevent KEYCODE_WAKEUP", "wm dismiss-keyguard", "input keyevent 82", "logcat -G 16M",
+              "settings put global window_animation_scale 0", "settings put global transition_animation_scale 0",
+              "settings put global animator_duration_scale 0"):
+        adb(c)
+
+
+log(f"START {sys.argv}")
+adbx(["wait-for-device"], 120)
+prep_device()
+INFO["device"] = {k: adb(f"getprop {p}") for k, p in (("release", "ro.build.version.release"), ("sdk", "ro.build.version.sdk"),
+                                                       ("fingerprint", "ro.build.fingerprint"), ("abi", "ro.product.cpu.abi"),
+                                                       ("heapgrowthlimit", "dalvik.vm.heapgrowthlimit"), ("heapsize", "dalvik.vm.heapsize"))}
+SDK = int(INFO["device"]["sdk"] or 0)
+INFO["root"] = adb("su 0 id").startswith("uid=0")
+if not INFO["root"]:
+    save("fail: no su on this image"); sys.exit(0)
+adb(f"mkdir -p {D} && chmod 777 {D}")
+if os.path.exists(os.path.join(HERE, "synflood")):
+    log(f"push synflood: {adbx(['push', os.path.join(HERE, 'synflood'), f'{D}/synflood'], 60)}")
+    adb(f"chmod 755 {D}/synflood")
+log(f"install: {adbx(['install', '-r', '-g', A.apk], 300)[-200:]}")
+pk = re.findall(r"package:(\S+)", adb("pm list packages com.kin.athena"))
+mm = [(p, pkg_uid(p)) for p in pk if pkg_uid(p)]
+if not mm:
+    save("fail: install"); sys.exit(0)
+PKG, UID = mm[0]
+INFO.update(pkg=PKG, uid=UID, version=adb(f"dumpsys package {PKG} 2>/dev/null | grep -m1 versionName").strip())
+adb(f"pm grant {PKG} android.permission.POST_NOTIFICATIONS")
+adb(f"appops set {PKG} ACTIVATE_VPN allow")
+log(f"athena {PKG} uid {UID} {INFO['version']} sdk {SDK}")
+log(f"broadcast idle: {adb('am wait-for-broadcast-idle', 120)[-120:]}")
+time.sleep(3)
+
+
+# ================= NS =================
+SVC_NAME = ".service.utils.notifications.NetworkSpeedMonitorService"
+
+
+def svc_dump():
+    return adb(f"dumpsys activity services {PKG}/{SVC_NAME}", 30)
+
+
+def ns_match(t):
+    return "ForegroundServiceStartNotAllowedException" in t and "NetworkSpeedMonitorService" in t
+
+
+def sysam():
+    return [l for l in adb("logcat -d -b system -v threadtime", 60).splitlines()
+            if "NetworkSpeedMonitorService" in l or ("Disallow" in l and PKG in l) or ("Background start not allowed" in l)]
+
+
+def wait_ns_crash(secs):
+    t = time.time()
+    while time.time() - t < secs:
+        time.sleep(3)
+        if "NetworkSpeedMonitorService" in adb("logcat -d -b crash", 30):
+            time.sleep(2); return round(time.time() - t, 1)
+    return None
+
+
+def ns():
+    INFO["ns"] = {}
+    # syn: the earlier research's synthetic record (VPN never started, speed monitor setting off)
+    for rep in range(1, A.reps + 1):
+        adb(f"am force-stop {PKG}"); adb(f"appops set {PKG} ACTIVATE_VPN allow")
+        adb(f"am start -W -n {PKG}/{ACT}", 60); time.sleep(10)
+        tun = bool(vpns())
+        adb(f"appops set {PKG} ACTIVATE_VPN default")
+        adb("input keyevent KEYCODE_HOME"); time.sleep(4)
+        top = focus()
+        n_svc = len(re.findall(r"ServiceRecord\{", adb(f"dumpsys activity services {PKG}")))
+        p = pid()
+        trig = {"vpn_up": tun, "focus_after_home": top[-120:], "services_before": n_svc, "pid": p}
+        if tun or PKG in top or n_svc or not p:
+            trig["invalid"] = "precondition (vpn up, app on top, a service running or no process)"
+            attempt("syn", rep, trig, {"crashes": [], "am_crash": [], "am_anr": [], "dropbox_new": {}}, ns_match); continue
+        ev0 = evidence_begin()
+        root(f"kill -STOP {p}")
+        trig["startservice"] = root(f"am startservice -n {PKG}/{SVC_NAME} -a com.kin.athena.START_NETWORK_SPEED_MONITOR")[-200:]
+        time.sleep(12)
+        rec = svc_dump()
+        trig["record_pending"] = "callStart=false" in rec and "startRequested=true" in rec
+        trig["record"] = [l.strip() for l in rec.splitlines() if re.search(r"callStart|startRequested|isForeground|createTime|restartCount", l)][:8]
+        root(f"kill -9 {p}")
+        trig["crash_after_s"] = wait_ns_crash(75)
+        trig["restarted"] = [l[-200:] for l in sysam() if "Start proc" in l or "Scheduling restart" in l][:6]
+        trig["am_lines"] = [l[-220:] for l in sysam()][:12]
+        attempt("syn", rep, trig, evidence(f"ns-syn-{rep}", ev0), ns_match)
+        adb(f"am force-stop {PKG}"); adb(f"appops set {PKG} ACTIVATE_VPN allow"); time.sleep(2)
+
+    # kill / crash: the app's own start (MainActivity, setting on), then the process dies in the background
+    ok = ds_set_bools({"networkSpeedMonitor": True})
+    INFO["ns"]["setting_written"] = ok
+    for how in ("kill", "crash"):
+        for rep in range(1, A.reps + 1):
+            adb(f"am force-stop {PKG}"); adb(f"appops set {PKG} ACTIVATE_VPN default")
+            ev0 = evidence_begin()
+            adb(f"am start -W -n {PKG}/{ACT}", 60); time.sleep(10)
+            rec = svc_dump()
+            trig = {"started_by_app": "ServiceRecord" in rec, "isForeground": "isForeground=true" in rec, "vpn_up": bool(vpns())}
+            adb("input keyevent KEYCODE_HOME"); time.sleep(15)
+            p = pid(); trig["pid"] = p; trig["focus"] = focus()[-100:]
+            if not trig["started_by_app"] or not p:
+                trig["invalid"] = "service not started by the app or no process"
+                attempt(how, rep, trig, evidence(f"ns-{how}-{rep}", ev0), ns_match); continue
+            trig["kill"] = root(f"kill -9 {p}") if how == "kill" else adb(f"am crash {PKG}")
+            trig["crash_after_s"] = wait_ns_crash(90)
+            trig["after"] = [l.strip() for l in svc_dump().splitlines() if re.search(r"ServiceRecord|isForeground|restartCount|crashCount", l)][:6]
+            trig["am_lines"] = [l[-220:] for l in sysam()][:12]
+            attempt(how, rep, trig, evidence(f"ns-{how}-{rep}", ev0), ns_match)
+            adb(f"am force-stop {PKG}"); time.sleep(2)
+
+    # boot: setting on, start on boot, VPN consent and VPN up, then a reboot
+    adb(f"appops set {PKG} ACTIVATE_VPN allow")
+    ok = ds_set_bools({"networkSpeedMonitor": True, "startOnBoot": True})
+    up = start_vpn()
+    rec = svc_dump()
+    trig = {"setting_written": ok, "vpn_up": up, "speed_service_running": "ServiceRecord" in rec}
+    if PKG in adb("dumpsys deviceidle whitelist"):
+        adb(f"dumpsys deviceidle whitelist -{PKG}")
+    adb("appops write-settings"); time.sleep(6)
+    db0 = {"t": time.time(), "db_crash": dropbox_count("data_app_crash"), "db_anr": dropbox_count("data_app_anr")}
+    bid = adb("cat /proc/sys/kernel/random/boot_id")
+    log(f"REBOOT {adb('su 0 svc power reboot', 30)}")
+    time.sleep(10)
+    trig["boot_s"] = wait_boot(bid)
+    if trig["boot_s"] is None:
+        attempt("boot", 1, trig, {"crashes": [], "am_crash": [], "am_anr": [], "dropbox_new": {}}, ns_match); return
+    prep_device()
+    ev0 = db0  # dropbox survives the reboot: entries after the pre-reboot count are new
+    time.sleep(150)
+    rec = svc_dump()
+    trig.update(vpn_after=bool(vpns()), speed_service_after="ServiceRecord" in rec,
+                after=[l.strip() for l in rec.splitlines() if re.search(r"ServiceRecord|isForeground|restartCount|crashCount", l)][:6],
+                am_lines=[l[-220:] for l in sysam()][:15],
+                athena_boot=[l[-220:] for l in adb("logcat -d -v threadtime", 60).splitlines() if re.search(r"boot|NetworkSpeed", l, re.I) and "Athena" in l][:15])
+    attempt("boot", 1, trig, evidence("ns-boot", ev0), ns_match)
+
+
+# ================= UI =================
+def ui_match(t):
+    return ("IllegalArgumentException" in t) and re.search(r"measure|Constraints|minIntrinsic", t, re.I) is not None
+
+
+def ui():
+    if not start_vpn():
+        log("VPN not started; the Home screen is still what the test needs")
+    m = re.search(r"Physical size: (\d+)x(\d+)", adb("wm size"))
+    W, H = (int(m.group(1)), int(m.group(2))) if m else (1080, 2400)
+    dens = re.search(r"(\d+)", adb("wm density"))
+    dpi = int(dens.group(1)) if dens else 420
+    INFO["ui"] = {"physical": [W, H], "dpi": dpi}
+    widths = [w for w in (W, 720, 600, 480, 420, 360, 320, 280, 240, 200, 160) if w <= W]
+    for rep in range(1, A.reps + 1):
+        res = []
+        crashed_at = None
+        for w in widths:
+            adb(f"wm size {w}x{H}"); time.sleep(2)
+            ev0 = evidence_begin()
+            adb(f"am start -W -n {PKG}/{ACT} -f 0x10008000", 60); time.sleep(7)
+            nodes = uidump()
+            search = any(re.search(r"search", (n.get("text") or "") + (n.get("content-desc") or ""), re.I) for n in nodes if n.get("package") == PKG)
+            ev = evidence(f"ui-r{rep}-w{w}", ev0)
+            r = {"width_px": w, "width_dp": round(w * 160 / dpi), "home_search_drawn": search, "focus": focus()[-100:],
+                 "crash": bool(ev["crashes"]), "match": any(ui_match("\n".join([c["exc"]] + c["causes"] + c["frames"])) for c in ev["crashes"])}
+            res.append(r)
+            log(f"UI rep{rep} {r}")
+            if ev["crashes"]:
+                crashed_at = r; attempt("narrow", rep, {"sweep": res}, ev, ui_match); break
+        if not crashed_at:
+            attempt("narrow", rep, {"sweep": res}, {"crashes": [], "am_crash": [], "am_anr": [], "dropbox_new": {}}, ui_match)
+        adb("wm size reset"); adb(f"am force-stop {PKG}"); time.sleep(2)
+
+
+# ================= FD =================
+def fdcount(p):
+    o = root(f"ls /proc/{p}/fd 2>/dev/null | wc -l")
+    return int(o) if o.strip().isdigit() else -1
+
+
+def fd_match(t):
+    return "DeadObjectException" in t or "Adding window failed" in t or "CursorWindowAllocationException" in t
+
+
+def jobs():
+    o = adb("dumpsys jobscheduler 2>/dev/null | grep -E 'JOB #' ", 60)
+    return sorted({int(m.group(1)) for m in re.finditer(rf"JOB #\S+/(\d+): \S+ {re.escape(PKG)}/", o)})
+
+
+def netoff(off):
+    if off:
+        adb("svc wifi disable; svc data disable")
+    else:
+        adb("svc wifi enable; svc data enable")
+    time.sleep(8)
+    o = adb("dumpsys connectivity | grep -E '^Active default network|^  NetworkAgentInfo' | cut -c1-220", 30)
+    return o
+
+
+def fd():
+    INFO["fd"] = {}
+    for rep in range(1, A.reps + 1):
+        netoff(False)
+        adb(f"am force-stop {PKG}"); time.sleep(2)
+        up = start_vpn()
+        time.sleep(5)
+        p = pid()
+        lim = root(f"grep -i 'open files' /proc/{p}/limits")
+        m = re.search(r"open files\s+(\d+)\s+(\d+)", lim)
+        soft = int(m.group(1)) if m else 32768
+        fd0 = fdcount(p)
+        trig = {"vpn_up": up, "pid": p, "limit": lim.strip()[-80:], "fd_start": fd0}
+        trig["mode"] = "offline"
+        trig["net_off"] = netoff(True)
+        trig["vpn_after_netoff"] = vpn_up()
+        trig["pid_after_netoff"] = pid()
+        if up and (not trig["vpn_after_netoff"] or pid() != p):
+            # the VPN did not survive the network loss: network back, VPN on, and only Athena's own upstream connects
+            # made to fail at once (a route rule for Athena's uid), which is what no network does to them
+            trig["mode"] = "uid-unreachable"
+            netoff(False)
+            up = start_vpn(); time.sleep(5); p = pid(); fd0 = fdcount(p)
+            trig.update(vpn_up2=up, pid2=p, fd_start2=fd0)
+            trig["ip_rule"] = root(f"ip rule add pref 5 uidrange {UID}-{UID} unreachable; ip -6 rule add pref 5 uidrange {UID}-{UID} unreachable; ip rule | head -3")
+        trig["route"] = adb("ip route get 45.1.2.3 2>&1 | head -1")
+        if not p or not up:
+            trig["invalid"] = "VPN not up"
+            attempt("fd", rep, trig, {"crashes": [], "am_crash": [], "am_anr": [], "dropbox_new": {}}, fd_match); continue
+        ev0 = evidence_begin()
+        fl = subprocess.Popen(["adb", "shell", f"{D}/synflood 400000 900 3500 {A.flood_secs} 443"], stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT, text=True, stdin=subprocess.DEVNULL)
+        out = []
+        th = threading.Thread(target=lambda: out.extend(fl.stdout), daemon=True); th.start()
+        series = []; t = time.time(); best = fd0; best_t = t
+        while time.time() - t < A.flood_secs + 30:
+            time.sleep(5)
+            c = fdcount(p)
+            alive = pid() == p
+            series.append((round(time.time() - t), c))
+            if c > best:
+                best, best_t = c, time.time()
+            if not alive or c >= soft - 8 or (time.time() - best_t > 90 and time.time() - t > 120) or fl.poll() is not None:
+                break
+        if fl.poll() is None:
+            adb("pkill -f synflood"); time.sleep(2); fl.kill()
+        th.join(5)
+        trig.update(fd_series=series[::max(1, len(series) // 40)], fd_max=best, soft_limit=soft,
+                    flood=[l.strip() for l in out if l.startswith(("START", "DONE"))] + [l.strip() for l in out if l.startswith("PROGRESS")][-2:],
+                    alive_after_flood=pid() == p)
+        log(f"FD rep{rep}: fd {fd0} -> {best} (limit {soft}) flood={trig['flood']}")
+        # triggers: WorkManager query (API <= 30 CursorWindow is an ashmem fd) and a new activity window
+        order = ["jobs", "activity"] if SDK <= 30 else ["activity", "jobs"]
+        trig["steps"] = []
+        for s in order:
+            if pid() != p:
+                break
+            if s == "jobs":
+                js = jobs()
+                for j in js:
+                    adb(f"cmd jobscheduler run -f {PKG} {j}", 20)
+                trig["steps"].append({"jobs": js}); time.sleep(20)
+            else:
+                trig["steps"].append({"activity": adb(f"am start -W -n {PKG}/{ACT} -f 0x10008000", 60)[-200:]}); time.sleep(12)
+            trig["steps"][-1]["alive"] = pid() == p
+            trig["steps"][-1]["fd"] = fdcount(p) if pid() == p else None
+        trig["athena_log"] = [l[-200:] for l in adb("logcat -d -v threadtime", 60).splitlines()
+                              if PKG in l or re.search(r"Too many open files|EMFILE|Could not make wake event fd|Adding window", l)][-20:]
+        attempt("fd", rep, trig, evidence(f"fd-{rep}", ev0), fd_match)
+        root(f"ip rule del pref 5 uidrange {UID}-{UID} unreachable; ip -6 rule del pref 5 uidrange {UID}-{UID} unreachable")
+        netoff(False)
+        adb(f"am force-stop {PKG}"); time.sleep(3)
+
+
+# ================= LOG =================
+def log_match(t):
+    return ("OutOfMemoryError" in t and re.search(r"CursorWindow|LogDao|getAllLogs|ArrayList", t) is not None) or "CursorWindowAllocationException" in t
+
+
+def fill_logs(rows):
+    adb(f"am force-stop {PKG}"); time.sleep(2)
+    dd = f"/data/data/{PKG}/databases"
+    root(f"am force-stop {PKG}; rm -rf {D}/db; mkdir -p {D}/db; for f in packages packages-wal packages-shm; do "
+         f"[ -f {dd}/$f ] && cp {dd}/$f {D}/db/; done; chmod 777 {D}/db; chmod 666 {D}/db/*")
+    local = os.path.join(OUT, "db")
+    for f in ("packages", "packages-wal", "packages-shm"):
+        adbx(["pull", f"{D}/db/{f}", os.path.join(local, f)], 120)
+    pth = os.path.join(local, "packages")
+    c = sqlite3.connect(pth)
+    cols = [r[1] for r in c.execute("PRAGMA table_info(logs)")]
+    log(f"logs columns {cols}")
+    c.execute("DELETE FROM logs"); c.execute("DELETE FROM sqlite_sequence WHERE name='logs'")
+    c.execute(f"""WITH RECURSIVE x(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM x WHERE n<{rows})
+INSERT INTO logs(packet_time,protocol,uid,source_ip,source_address,source_port,destination_ip,destination_port,packet_status)
+SELECT 1760000000000+n*2000, CASE WHEN n%5=0 THEN 'TCP' ELSE 'UDP' END, CASE WHEN n%2=0 THEN 1000 ELSE {UID} END,
+ '10.0.10.1', 'edge-'||(n%997)||'.cdn-'||(n%613)||'.example-host.net', ''||(32768+n%28000),
+ '142.'||(n%250)||'.'||((n*7)%250)||'.'||((n*13)%250), CASE WHEN n%5=0 THEN '443' ELSE '53' END,
+ CASE WHEN n%4=0 THEN 'DROP' ELSE 'ACCEPT' END FROM x""")
+    c.commit()
+    c.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    n = c.execute("SELECT count(*) FROM logs").fetchone()[0]
+    c.close()
+    for f in ("-wal", "-shm"):
+        if os.path.exists(pth + f):
+            os.remove(pth + f)
+    size = os.path.getsize(pth)
+    log(f"filled {n} rows, {size} bytes; push {adbx(['push', pth, f'{D}/db/packages.new'], 600)[-120:]}")
+    own = root(f"stat -c %u:%g {dd}").strip()
+    o = root(f"am force-stop {PKG}; cp {D}/db/packages.new {dd}/packages && rm -f {dd}/packages-wal {dd}/packages-shm && "
+             f"chown {own} {dd}/packages && chmod 660 {dd}/packages && restorecon {dd}/packages; am force-stop {PKG}; ls -lZ {dd}; rm -f {D}/db/packages.new", 120)
+    log(f"db swap: {o}")
+    os.remove(pth)
+    return n, size
+
+
+def open_logs():
+    """Home > menu (top-right button of the search bar) > Logs; returns a reason string if a step failed"""
+    nodes = home_ready()
+    if not nodes:
+        return "home not shown"
+    m = re.search(r"(\d+)x(\d+)", adb("wm size"))
+    W, H = (int(m.group(1)), int(m.group(2))) if m else (1080, 2400)
+    c = [n for n in nodes if n.get("clickable") == "true" and n.get("package") == PKG and n["b"][0] >= W * 0.6 and n["b"][3] <= H * 0.2]
+    c.sort(key=lambda n: -n["b"][0])
+    if not c:
+        return "no menu button"
+    tap(PKG, c[0], f"menu {c[0].get('bounds')}"); time.sleep(2)
+    nodes = uidump()
+    n, t = find(nodes, ["Logs"])
+    if not n:
+        return "no Logs item in the menu: " + str([x.get("text") for x in nodes if x.get("text")][:20])
+    if not tap(PKG, n, "Logs"):
+        return "focus lost"
+    return ""
+
+
+def logs():
+    adb(f"am force-stop {PKG}")
+    ok = ds_set_bools({"logs": True})
+    up = start_vpn()
+    hg = re.search(r"(\d+)", INFO["device"].get("heapgrowthlimit") or "192")
+    hgm = int(hg.group(1)) if hg else 192
+    rows = A.rows or min(3_500_000, max(1_000_000, int(1_000_000 * hgm / 192)))
+    n, size = fill_logs(rows)
+    INFO["log"] = {"setting_written": ok, "vpn_first": up, "rows": n, "db_bytes": size, "heapgrowthlimit_mb": hgm}
+    for rep in range(1, A.reps + 1):
+        adb(f"am force-stop {PKG}"); time.sleep(2)
+        up = start_vpn()
+        ev0 = evidence_begin()
+        adb(f"am start -W -n {PKG}/{ACT}", 60); time.sleep(4)
+        why = open_logs()
+        p = pid()
+        trig = {"vpn_up": up, "rows": n, "opened_logs": why == "", "why": why, "pid": p}
+        died = None; t = time.time()
+        if not why:
+            while time.time() - t < 150:
+                time.sleep(5)
+                if "FATAL EXCEPTION" in adb("logcat -d -b crash", 30) or pid() != p:
+                    died = round(time.time() - t, 1); time.sleep(3); break
+        trig["died_after_s"] = died
+        trig["art"] = [l[-220:] for l in adb("logcat -d -v threadtime", 60).splitlines() if re.search(r"OutOfMemory|growth limit|Throwing OutOfMemory|Clamp target", l)][:6]
+        if died is None and not why:
+            trig["meminfo"] = [l.strip() for l in adb(f"dumpsys meminfo {PKG}", 60).splitlines() if re.search(r"Java Heap|TOTAL PSS|Native Heap", l)][:4]
+        attempt("logs", rep, trig, evidence(f"log-{rep}", ev0), log_match)
+
+
+try:
+    {"NS": ns, "UI": ui, "FD": fd, "LOG": logs}[A.scenario]()
+    save("done")
+except Exception as e:
+    import traceback
+    log(f"ERROR {traceback.format_exc()}")
+    save(f"error: {e!r}")
+finally:
+    adbx(["logcat", "-d", "-v", "threadtime", "-b", "all"], 180, os.path.join(OUT, "logcat-end.txt"))
+    for k in ("data_app_crash", "data_app_anr"):
+        open(os.path.join(OUT, "crash", f"dropbox-all-{k}.txt"), "w").write(adb(f"dumpsys dropbox --print {k} 2>/dev/null | tail -c 200000", 120) + "\n")
+    adb("wm size reset")
