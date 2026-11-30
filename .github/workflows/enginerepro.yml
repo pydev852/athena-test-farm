@@ -19,6 +19,12 @@ on:
       reps:
         description: "Repetitions of each scenario in a job"
         default: "3"
+      cycles:
+        description: "Cycles of the stop5/stop4 scenarios"
+        default: "30"
+      widen:
+        description: "1 = page out libathena code before each stop (stop5/stop4), 0 = plain"
+        default: "1"
       max_parallel:
         description: "Maximum emulator jobs at once"
         default: "8"
@@ -88,6 +94,7 @@ jobs:
           gcc -O2 -static -o scripts/loadgen scripts/loadgen.c
           gcc -O2 -static -o scripts/pktinj scripts/pktinj.c
           gcc -O2 -static -o scripts/netprobe scripts/netprobe.c
+          gcc -O2 -static -o scripts/coldlib scripts/coldlib.c
           mkdir -p apk "$OUT"
           gh release download "$TAG" -R "$GITHUB_REPOSITORY" -p '*.apk' -D apk
           mv apk/*.apk apk/app.apk
@@ -106,7 +113,7 @@ jobs:
           emulator-boot-timeout: 900
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
           disable-animations: true
-          script: python3 -I scripts/enginerepro.py --apk apk/app.apk --build ${{ matrix.tag }} --out ${{ env.OUT }} --scenarios "${{ matrix.group }}" --reps ${{ inputs.reps }}
+          script: python3 -I scripts/enginerepro.py --apk apk/app.apk --build ${{ matrix.tag }} --out ${{ env.OUT }} --scenarios "${{ matrix.group }}" --reps ${{ inputs.reps }} --cycles ${{ inputs.cycles }} --widen ${{ inputs.widen }}
 
       - name: Upload results
         if: always()

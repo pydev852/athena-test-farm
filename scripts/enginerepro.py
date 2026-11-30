@@ -17,6 +17,10 @@ connection churn, UDP to an echo server and DNS bursts. Scenarios, each repeated
   rules      40 live rule changes for the shell uid (1.80: the server's ACTION_TOGGLE_*; main: the install
              notification receiver), ending allowed
   mixed      90 s of random stop/start, clears, Wi-Fi flaps and rule changes under load
+  stop5      #5 trigger from the backup's st5f.sh: per cycle a fresh process, VPN up, event thread idle in
+             epoll_wait, libathena code paged out (--widen), then ACTION_STOP_VPN on the server (--cycles)
+  stop4      #4 trigger from the backup's S20 run: fast server stop / client start under queued uploads, code paged
+             out every other cycle (--widen) (--cycles)
   malformed  crafted packets written into tun0 (scripts/pktinj.c, AF_PACKET as root) for each RFC-audit case; after
              each case a TCP probe checks that the engine still forwards; a dead engine is a HANG (thread stacks with
              debuggerd), then a clear is sent to see whether the main thread blocks (ANR), and the app is restarted
@@ -48,6 +52,8 @@ ap.add_argument("--out", required=True)
 ap.add_argument("--server", default="203.0.113.1")
 ap.add_argument("--scenarios", default="stress,toggle_am,toggle_ui,clear,wifi,rules,mixed,malformed")
 ap.add_argument("--reps", type=int, default=3)
+ap.add_argument("--cycles", type=int, default=30, help="cycles of stop5/stop4")
+ap.add_argument("--widen", type=int, default=1, help="page out libathena code before each stop (stop5/stop4)")
 A = ap.parse_args()
 
 OUT = os.path.abspath(A.out)
@@ -563,8 +569,90 @@ def sc_malformed(r):
     r["cases"] = cases
 
 
+
+def stop_server():
+    """firewall stop the way the UI's off and #5's field trigger do it: ACTION_STOP_VPN on the server (closeResources)"""
+    return root(f"am startservice -n {PKG}/{SERVER} -a {A_STOP}", 30)
+
+
+def tun_up():
+    return "LOWER_UP" in adb("ip link show tun0 2>/dev/null")
+
+
+def wait_tun(up, secs):
+    t = time.time()
+    while time.time() - t < secs:
+        if tun_up() == up:
+            return True
+        time.sleep(0.1)
+    return False
+
+
+def epoll_idle(pid):
+    """event threads (DefaultDispatch) parked in epoll_wait, as st5f.sh checks before the stop"""
+    o = root(f"for t in /proc/{pid}/task/*; do read n < $t/comm; case $n in DefaultDispatch*) read w < $t/wchan; echo $w;; esac; done", 30)
+    return sum(1 for l in o.splitlines() if "epoll" in l)
+
+
+def cold(pid):
+    return root(f"{D}/coldlib {pid}", 30) if A.widen else "off"
+
+
+def sc_stop5(r, cycles=None):
+    """#5 (handle_events SIGABRT, destroyed mutex): backup st5f.sh. Each cycle a fresh process with the app open, the VPN
+    up and the event thread idle in epoll_wait, then the server's stop. With --widen the libathena code is paged out
+    first, so the woken thread is slow to reach the lock that jni_done destroys."""
+    cycles = cycles or A.cycles
+    stops = idle = 0; cold_out = ""
+    for i in range(cycles):
+        adb(f"am force-stop {PKG}"); time.sleep(0.5)
+        adb(f"am start -n {PKG}/{ACT}"); time.sleep(2)
+        am_client(A_START)
+        if not wait_tun(True, 15):
+            log(f"stop5 cycle {i}: tun0 not up"); continue
+        time.sleep(5)
+        adb(f"am start -f 0x04000000 -n {PKG}/{ACT}"); time.sleep(1)
+        pid = adb(f"pidof {PKG}")
+        if epoll_idle(pid): idle += 1
+        cold_out = cold(pid)
+        stop_server()
+        if wait_tun(False, 4): stops += 1
+        time.sleep(0.6)
+    r.update(cycles=cycles, stops_seen=stops, epoll_idle=idle, cold=cold_out[-80:])
+
+
+def sc_stop4(r, cycles=None):
+    """#4 (handle_events SIGSEGV, freed session walked without the lock): the S20 trigger, fast firewall off/on under
+    queued uploads, done with the same server stop and client start the UI uses. Sessions are alive at every stop."""
+    cycles = cycles or A.cycles
+    p = load_start(cycles * 4 + 60, LOAD_UP)
+    time.sleep(3)
+    stops = ups = restarts = 0; cold_out = ""
+    for i in range(cycles):
+        if not tun_up():
+            am_client(A_START)
+            if wait_tun(True, 15): ups += 1
+        time.sleep(random.uniform(0.4, 2.0))
+        pid = adb(f"pidof {PKG}")
+        if pid and i % 2 == 0:
+            cold_out = cold(pid)
+        stop_server()
+        if wait_tun(False, 4): stops += 1
+        time.sleep(random.uniform(0.05, 0.8))
+        am_client(A_START)
+        if wait_tun(True, 5):
+            ups += 1
+        else:  # a build that ignores START_VPN after the server's stop: start it the way stop5 does
+            restarts += 1
+            adb(f"am force-stop {PKG}"); time.sleep(0.5)
+            adb(f"am start -n {PKG}/{ACT}"); time.sleep(1.5)
+            am_client(A_START)
+            if wait_tun(True, 15): ups += 1
+    r.update(cycles=cycles, stops_seen=stops, ups=ups, restarts=restarts, cold=cold_out[-80:])
+    r["load"] = load_end(p)
+
 SC = {"stress": sc_stress, "toggle_am": sc_toggle_am, "toggle_ui": sc_toggle_ui, "clear": sc_clear, "wifi": sc_wifi,
-      "rules": sc_rules, "mixed": sc_mixed, "malformed": sc_malformed}
+      "rules": sc_rules, "mixed": sc_mixed, "malformed": sc_malformed, "stop5": sc_stop5, "stop4": sc_stop4}
 
 # ================= main =================
 log(f"START {sys.argv}")
@@ -581,7 +669,7 @@ INFO["root"] = adb("su 0 id").startswith("uid=0")
 if not INFO["root"]:
     save("fail: no su on this image"); sys.exit(0)
 adb(f"mkdir -p {D} && chmod 777 {D}")
-for b in ("loadgen", "pktinj", "netprobe"):
+for b in ("loadgen", "pktinj", "netprobe", "coldlib"):
     log(f"push {b}: {adbx(['push', os.path.join(HERE, b), f'{D}/{b}'], 60)}")
     adb(f"chmod 755 {D}/{b}")
 o = adbx(["install", "-r", "-g", A.apk], 300)
