@@ -52,7 +52,7 @@ ap.add_argument("--au-wait", type=int, default=100)
 ap.add_argument("--cs-secs", type=int, default=240)
 ap.add_argument("--probe", default="203.0.113.1:9001")
 ap.add_argument("--extra", default="", help="PO knobs k=v,...: w workers, lp list profile (synNkM or a blocklist.py profile), "
-                "mask taskset mask, nice spinner nice, secs watch, mode bg|fg, gap launch-to-HOME s, memhigh, vpn 0|1")
+                "mask taskset mask, nice spinner nice, secs watch, mode bg|fg, gap launch-to-HOME s, memhigh, vpn 0|1, boot 0|1, nkey")
 A = ap.parse_args()
 
 OUT = os.path.abspath(A.out)
@@ -799,6 +799,8 @@ echo "$P $(ls /proc/$P/task | wc -l) $nd $nr $(grep -E '^(VmRSS|VmHWM|VmSwap)' /
             log(f"PO t={r['t']} pid={r['pid']} thr={r['thr']} dd={r['dd']} dd_run={r['dd_r']} rss={r['rss']}M hwm={r['hwm']}M swap={r['swap']}M")
         tk += 1
         k = tk % 5
+        if k == 4 and X.get("boot", "1") == "0":
+            k = 1  # no BOOT_COMPLETED (1.80 then starts the VPN service from the background: a crash on API < 34)
         if k == 1:
             adb("input keyevent KEYCODE_SLEEP"); time.sleep(2); adb("input keyevent KEYCODE_WAKEUP"); adb("wm dismiss-keyguard")
             TRIG.append("screen")
