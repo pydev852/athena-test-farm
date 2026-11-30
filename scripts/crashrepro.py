@@ -517,36 +517,46 @@ def ns():
             attempt(how, rep, trig, evidence(f"ns-{how}-{rep}", ev0), ns_match)
             adb(f"am force-stop {PKG}"); time.sleep(2)
 
-    # boot: setting on, start on boot, VPN consent and VPN up, then a reboot
-    adb(f"appops set {PKG} ACTIVATE_VPN allow")
-    ok = ds_set_bools({"networkSpeedMonitor": True, "startOnBoot": True})
-    up = start_vpn()
-    rec = svc_dump()
-    trig = {"setting_written": ok, "vpn_up": up, "speed_service_running": "ServiceRecord" in rec}
-    if PKG in adb("dumpsys deviceidle whitelist"):
-        adb(f"dumpsys deviceidle whitelist -{PKG}")
-    adb("appops write-settings"); time.sleep(6)
-    db0 = {"t": time.time(), "db_crash": dropbox_count("data_app_crash"), "db_anr": dropbox_count("data_app_anr")}
-    bid = adb("cat /proc/sys/kernel/random/boot_id")
-    log(f"REBOOT {adb('su 0 svc power reboot', 30)}")
-    time.sleep(10)
-    trig["boot_s"] = wait_boot(bid)
-    if trig["boot_s"] is None:
-        attempt("boot", 1, trig, {"crashes": [], "am_crash": [], "am_anr": [], "dropbox_new": {}}, ns_match); return
-    prep_device()
-    ev0 = db0  # dropbox survives the reboot: entries after the pre-reboot count are new
-    time.sleep(150)
-    rec = svc_dump()
-    trig.update(vpn_after=bool(vpns()), speed_service_after="ServiceRecord" in rec,
-                after=[l.strip() for l in rec.splitlines() if re.search(r"ServiceRecord|isForeground|restartCount|crashCount", l)][:6],
-                am_lines=[l[-220:] for l in sysam()][:15],
-                athena_boot=[l[-220:] for l in adb("logcat -d -v threadtime", 60).splitlines() if re.search(r"boot|NetworkSpeed", l, re.I) and "Athena" in l][:15])
-    attempt("boot", 1, trig, evidence("ns-boot", ev0), ns_match)
+    # boot: setting on, start on boot, then a reboot; once with VPN consent and the VPN up, once without consent
+    # (the state of a root-mode user or of one whose consent went to another VPN app)
+    for mode in ("consent", "noconsent"):
+        adb(f"appops set {PKG} ACTIVATE_VPN allow")
+        ok = ds_set_bools({"networkSpeedMonitor": True, "startOnBoot": True})
+        if mode == "consent":
+            up = start_vpn()
+        else:
+            adb(f"am start -W -n {PKG}/{ACT}", 60); time.sleep(8); adb("input keyevent KEYCODE_HOME"); up = False
+            adb(f"am force-stop {PKG}"); adb(f"appops set {PKG} ACTIVATE_VPN default")
+        rec = svc_dump()
+        trig = {"mode": mode, "setting_written": ok, "vpn_up": up, "speed_service_running": "ServiceRecord" in rec,
+                "appop": adb(f"appops get {PKG} ACTIVATE_VPN")}
+        if PKG in adb("dumpsys deviceidle whitelist"):
+            adb(f"dumpsys deviceidle whitelist -{PKG}")
+        adb("appops write-settings"); time.sleep(6)
+        db0 = {"t": time.time(), "db_crash": dropbox_count("data_app_crash"), "db_anr": dropbox_count("data_app_anr")}
+        bid = adb("cat /proc/sys/kernel/random/boot_id")
+        log(f"REBOOT {mode} {adb('su 0 svc power reboot', 30)}")
+        time.sleep(10)
+        trig["boot_s"] = wait_boot(bid)
+        if trig["boot_s"] is None:
+            attempt("boot-" + mode, 1, trig, {"crashes": [], "am_crash": [], "am_anr": [], "dropbox_new": {}}, ns_match); return
+        prep_device()
+        time.sleep(150)
+        rec = svc_dump()
+        trig.update(vpn_after=bool(vpns()), speed_service_after="ServiceRecord" in rec, appop_after=adb(f"appops get {PKG} ACTIVATE_VPN"),
+                    after=[l.strip() for l in rec.splitlines() if re.search(r"ServiceRecord|isForeground|restartCount|crashCount", l)][:6],
+                    am_lines=[l[-220:] for l in sysam()][:15],
+                    athena_boot=[l[-220:] for l in adb("logcat -d -v threadtime", 60).splitlines()
+                                 if re.search(r"boot|NetworkSpeed|ForegroundService", l, re.I) and (PKG in l or "Athena" in l)][:15])
+        # dropbox survives the reboot: entries after the pre-reboot count are new
+        attempt("boot-" + mode, 1, trig, evidence(f"ns-boot-{mode}", db0), ns_match)
+        adb(f"am force-stop {PKG}")
 
 
 # ================= UI =================
 def ui_match(t):
-    return ("IllegalArgumentException" in t) and re.search(r"measure|Constraints|minIntrinsic", t, re.I) is not None
+    # release frames are obfuscated: the Constraints() message identifies it ("maxWidth(-N) must be >= than minWidth(0)")
+    return ("IllegalArgumentException" in t) and re.search(r"maxWidth\(-\d+\)|minIntrinsic|NodeMeasuringIntrinsics", t) is not None
 
 
 def ui():
@@ -646,7 +656,7 @@ def fd():
             series.append((round(time.time() - t), c))
             if c > best:
                 best, best_t = c, time.time()
-            if not alive or c >= soft - 8 or (time.time() - best_t > 90 and time.time() - t > 120) or fl.poll() is not None:
+            if not alive or c >= soft or (time.time() - best_t > 90 and time.time() - t > 120) or fl.poll() is not None:
                 break
         if fl.poll() is None:
             adb("pkill -f synflood"); time.sleep(2); fl.kill()
