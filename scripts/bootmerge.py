@@ -48,13 +48,13 @@ for b in sorted({str(r.get("build")) for r in rows}):
 
 print("## Details\n")
 print("| job | status | VPN up s after boot_completed | reboot->boot_completed s | path | starter | [Boot] Received s | Worker s | always-on start s | "
-      "unhandled android.net.VpnService | bg-start denied | crash exceptions | traffic before/after/end | startOnBoot after boot | secure after boot | battery exempt |")
-print("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|")
+      "unhandled android.net.VpnService | bg-start denied | FGS deadline | ANR | crash exceptions | traffic before/after/end | startOnBoot after boot | secure after boot | battery exempt |")
+print("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|")
 for r in sorted(rows, key=lambda r: (str(r.get("build")), apif(r.get("api")), str(r.get("scenario")))):
     p = r.get("probes", {})
     pr = lambda x: (f"{x.get('ok')}/{x.get('ok', 0) + x.get('fail', 0)}" if x else "-")
     print(f"| {r['_dir']} | {r.get('status')} | {r.get('vpn_up_after_boot_completed_s')} | {r.get('times', {}).get('reboot_to_boot_completed_s')} | "
           f"{r.get('path')} | {r.get('starter')} | {r.get('boot_received_after_bc_s')} | {r.get('worker_after_bc_s')} | {r.get('always_on_start_after_bc_s')} | "
-          f"{r.get('unhandled_vpnservice')} | {r.get('bg_start_denied')} | {'; '.join(r.get('crash_exceptions', []))[:200] or '-'} | "
+          f"{r.get('unhandled_vpnservice')} | {r.get('bg_start_denied')} | {r.get('fgs_deadline', '-')} | {r.get('anr', '-')} | {'; '.join(r.get('crash_exceptions', []))[:200] or '-'} | "
           f"{pr(r.get('probe_vpn_before_reboot'))} / {pr(p.get('after_vpn_up') or p.get('mid_no_vpn'))} / {pr(p.get('end'))} | "
           f"{(r.get('datastore_after_boot') or {}).get('startOnBoot')} | {r.get('secure_after_boot')} | {r.get('battery_exempt_before_reboot')} |")

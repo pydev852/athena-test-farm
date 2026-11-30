@@ -588,6 +588,14 @@ else:
     log(f"adb back after {t_adb - t_reboot:.1f} s")
     th.start()
 
+REC = None
+try:  # video of the screen while Athena starts (screenrecord stops by itself after 175 s)
+    adb("input keyevent KEYCODE_WAKEUP; wm dismiss-keyguard", 10)
+    REC = subprocess.Popen(["adb", "shell", "screenrecord", "--time-limit", "175", "--bit-rate", "1500000", "/sdcard/athena-boot.mp4"],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
+except Exception as e:
+    log(f"screenrecord not started: {e}")
+
 samples = []
 t_vpn = K_TVPN
 PROBES = {}
@@ -635,10 +643,24 @@ PROBES["end"] = probe("end")
 mark("window_done")
 
 # ---- collect ----
+try:
+    adb("pkill -INT screenrecord", 10); time.sleep(3)
+    if REC: REC.wait(timeout=15)
+except Exception:
+    pass
+adbx(["pull", "/sdcard/athena-boot.mp4", os.path.join(OUT, "screen.mp4")], 60)
+adb("input keyevent KEYCODE_WAKEUP; wm dismiss-keyguard", 10)
+with open(os.path.join(OUT, "screen-end.png"), "wb") as fpng:
+    fpng.write(subprocess.run(["adb", "exec-out", "screencap", "-p"], capture_output=True, timeout=30).stdout)
+adb("cmd statusbar expand-notifications", 10); time.sleep(2)
+with open(os.path.join(OUT, "screen-notifications.png"), "wb") as fpng:
+    fpng.write(subprocess.run(["adb", "exec-out", "screencap", "-p"], capture_output=True, timeout=30).stdout)
+adb("cmd statusbar collapse", 10)
 snap("connectivity-end", "dumpsys connectivity")
 snap("services-end", f"dumpsys activity services {PKG}")
 snap("jobscheduler", f"dumpsys jobscheduler | grep -iE -A3 '{PKG}' | head -150")
 snap("dropbox-crash", "dumpsys dropbox --print data_app_crash 2>/dev/null | head -300")
+snap("dropbox-anr", "dumpsys dropbox --print data_app_anr 2>/dev/null | head -300")
 snap("deviceidle", "dumpsys deviceidle whitelist")
 snap("vpn-dumpsys", "dumpsys connectivity | grep -iE -A2 'vpn|always' | head -120")
 INFO["secure_after_boot"] = {k: adb(f"settings get secure {k}") for k in ("always_on_vpn_app", "always_on_vpn_lockdown")}
@@ -680,13 +702,15 @@ PAT = {
     "boot_info": r"Scheduled boot services via WorkManager|VPN permission not granted|Failed to load settings (on boot|for boot start)|Error in boot start worker|Network speed monitor started on boot",
     "workmanager": r"BootStartWorker|boot_start_work",
     "bg_start": r"ForegroundServiceStartNotAllowed|BackgroundServiceStartNotAllowed|Background start not allowed|Not allowed to start service|app is in background",
+    "fgs_deadline": r"did not then call Service\.startForeground|ForegroundServiceDidNotStartInTime|MissingForegroundServiceType|startForeground\(\) not called",
+    "anr": r"am_anr.*com\.kin\.athena|ANR in com\.kin\.athena",
     "vpn_start": r"\[Vpn\] (Client onStartCommand|VpnManager\.start|Client starting|Starting the server)|\[Fw\] startFirewall",
     "always_on_sys": r" [VDIWEF] (Vpn|VpnManagerService|LockdownVpnTracker)\s*:|[Aa]lways.?[Oo]n.*[Aa]thena|[Aa]thena.*[Aa]lways.?[Oo]n",
 }
 EVD = {k: [] for k in PAT}
 for l in boot_lines:
     for k, p in PAT.items():
-        if re.search(p, l) and (k != "bg_start" or PKG in l):
+        if re.search(p, l) and (k not in ("bg_start", "fgs_deadline") or PKG in l):
             EVD[k].append(l)
 # the AndroidRuntime crash block(s) for Athena
 crash_blocks = {}  # pid -> AndroidRuntime lines from FATAL EXCEPTION on (logcat -b all interleaves other tags)
@@ -753,12 +777,12 @@ summary = {
     "athena_pid_end": last["pid"], "crash": crashed, "crash_exceptions": exc, "crash_blocks": athena_crashes[:3],
     "path": path, "starter": starter, "boot_received_after_bc_s": rel(recv_t), "worker_after_bc_s": rel(worker_t),
     "always_on_start_after_bc_s": rel(aon_t), "unhandled_vpnservice": len(EVD["unhandled_vpnservice"]),
-    "bg_start_denied": len(EVD["bg_start"]), "probes": PROBES, "traffic_end": traffic_end,
+    "bg_start_denied": len(EVD["bg_start"]), "fgs_deadline": len(EVD["fgs_deadline"]), "anr": len(EVD["anr"]), "probes": PROBES, "traffic_end": traffic_end,
     "traffic_after_vpn_or_mid": "works" if pv.get("ok") else ("blocked" if pv.get("fail") else "?"),
     "evidence": {k: v[:25] for k, v in EVD.items()}, "samples": samples,
 }
 json.dump(summary, open(os.path.join(OUT, "summary.json"), "w"), indent=1)
 log(f"RESULT vpn_up={summary['vpn_up']} t={summary['vpn_up_after_boot_completed_s']} crash={crashed} {exc} path={path} "
-    f"unhandled={summary['unhandled_vpnservice']} bg_denied={summary['bg_start_denied']} traffic_end={traffic_end}")
+    f"unhandled={summary['unhandled_vpnservice']} bg_denied={summary['bg_start_denied']} fgs_deadline={summary['fgs_deadline']} anr={summary['anr']} traffic_end={traffic_end}")
 mark("done")
 finish("ok")
