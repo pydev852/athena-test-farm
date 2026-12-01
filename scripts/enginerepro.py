@@ -24,6 +24,7 @@ connection churn, UDP to an echo server and DNS bursts. Scenarios, each repeated
   leak       fd/thread census around fast stop/start (--cycles, default 60): A_STOP then A_START with 0-0.4 s gaps under
              load; Athena's fds (total, tun, pipe, socket, anon), threads and tun links every 10 cycles and at the end
   leakui     as leak through the UI (shield, Disable, shield; FirewallManager stop/start); leakuislow waits for tun0
+  L_<mix>    120 s of one load mix only, e.g. L_up8-many4 (kinds dl slow up many udp dns), then the TCP probe
   leakslow   as leak, but each stop waits for tun0 to go down and each start for tun0 up plus 3-5 s (no overlap)
   malformed  crafted packets written into tun0 (scripts/pktinj.c, AF_PACKET as root) for each RFC-audit case; after
              each case a TCP probe checks that the engine still forwards; a dead engine is a HANG (thread stacks with
@@ -731,6 +732,19 @@ def sc_leakui(r, cycles=None, slow=False):
     adb("input keyevent KEYCODE_HOME")
 
 
+def sc_load(r, name):
+    """L_<kind><n>[-<kind><n>...]: 120 s of only that load mix (e.g. L_up8-many4), to find which part of `stress` hurts"""
+    spec = " ".join(f"{m.group(1)}:{m.group(2)}" for m in re.finditer(r"([a-z]+)(\d+)", name[2:]))
+    r["spec"] = spec
+    p = load_start(120, spec)
+    t = time.time()
+    while time.time() - t < 125:
+        time.sleep(5)
+        if not adb(f"pidof {PKG}"):
+            log(f"athena process gone during {name}"); break
+    r["load"] = load_end(p)
+
+
 SC = {"stress": sc_stress, "toggle_am": sc_toggle_am, "toggle_ui": sc_toggle_ui, "clear": sc_clear, "wifi": sc_wifi,
       "rules": sc_rules, "mixed": sc_mixed, "malformed": sc_malformed, "stop5": sc_stop5, "stop4": sc_stop4, "leak": sc_leak, "leakslow": lambda r: sc_leak(r, slow=True),
       "leakui": sc_leakui, "leakuislow": lambda r: sc_leakui(r, slow=True)}
@@ -792,7 +806,7 @@ for rep in range(1, A.reps + 1):
         t = time.time()
         log(f"=== {label} (vpn {up}, pid {w.pid})")
         try:
-            SC[sc](r)
+            SC[sc](r) if sc in SC else sc_load(r, sc) if sc.startswith("L_") else SC[sc](r)
         except Exception as ex:  # keep going: a broken scenario must not hide the others
             r["error"] = repr(ex)
             log(f"scenario error {label}: {ex!r}")
