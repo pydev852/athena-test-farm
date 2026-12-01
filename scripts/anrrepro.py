@@ -933,7 +933,7 @@ echo "$P $(ls /proc/$P/task | wc -l) $nd $nr $(grep -E '^(VmRSS|VmHWM|VmSwap)' /
             adb(f"am start -n {PKG}/{ACT}", 30); time.sleep(2)
 
     def go_dns():
-        adb("settings put system user_rotation 0"); time.sleep(1.5)  # portrait for the taps (also one more re-creation)
+        adb("settings put system user_rotation 0; wm user-rotation lock 0 >/dev/null 2>&1"); time.sleep(1.5)  # portrait for the taps (also one more re-creation)
         ensure_front()
         nodes = uidump()
         n, _ = find(nodes, ["Filtering"])
@@ -972,7 +972,7 @@ echo "$P $(ls /proc/$P/task | wc -l) $nd $nr $(grep -E '^(VmRSS|VmHWM|VmSwap)' /
         cyc += 1
         ensure_front()
         rot ^= 1
-        adb(f"settings put system user_rotation {rot}"); TRIG["rotate"] += 1
+        adb(f"settings put system user_rotation {rot}; wm user-rotation lock {rot} >/dev/null 2>&1"); TRIG["rotate"] += 1  # API 34 ignores the setting alone
         if X["night"] != "0" and cyc % int(X["night"]) == 0:
             adb(f"cmd uimode night {'yes' if (cyc // int(X['night'])) % 2 else 'no'}"); TRIG["night"] += 1
         time.sleep(ROT)
@@ -992,7 +992,7 @@ echo "$P $(ls /proc/$P/task | wc -l) $nd $nr $(grep -E '^(VmRSS|VmHWM|VmSwap)' /
             log(f"TR work rows {work_rows()}")
             mi.append({"t": round(time.time() - T0, 1), "mem": adb(f"dumpsys meminfo {PKG} 2>/dev/null | grep -E '^ *(Java Heap|Native Heap|TOTAL PSS)' | head -3", 60)})
     KEYS["on"] = False
-    adb("settings put system user_rotation 0"); adb("cmd uimode night no")
+    adb("settings put system user_rotation 0; wm user-rotation lock 0 >/dev/null 2>&1"); adb("cmd uimode night no")
     time.sleep(20)
     work_rows()
     live = [x for x in S if x.get("pid")]
@@ -1012,6 +1012,7 @@ echo "$P $(ls /proc/$P/task | wc -l) $nd $nr $(grep -E '^(VmRSS|VmHWM|VmSwap)' /
     L_ = open(LOGF, errors="replace").read().splitlines()
     pids_ = set(RES["samples"]["pids"])
     mine = [l for l in L_ if len(l.split()) > 2 and l.split()[1] in pids_]
+    RES["tr_log_creates"] = sum(1 for l in L_ if "wm_on_create_called" in l and "MainActivity" in l)
     RES["tr_log"] = {"explicit_gc": sum(1 for l in mine if "Explicit concurrent" in l),
                      "rules_loaded": sum(1 for l in mine if "Domain rules loaded" in l),
                      "skip_covered": sum(1 for l in mine if "Skipping rebuild" in l),
