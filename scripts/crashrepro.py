@@ -74,6 +74,7 @@ ap.add_argument("--fd-limit", type=int, default=0, help="FD: lower Athena's open
 ap.add_argument("--fd-back", type=int, default=0, help="FD: 1 = destroy the activity (BACK) before the flood, so the relaunch's first new fd is the window's InputChannel (#10 path)")
 ap.add_argument("--fdl-variants", default="bg,ht", help="FDL: variants per rep (bg, ht)")
 ap.add_argument("--fdl-ht-steps", default="idle,jobs,screen,vpnrestart,net,activity", help="FDL ht: triggers after the table is full")
+ap.add_argument("--fdl-bg-start", default="auto", choices=["auto", "boot", "service"], help="FDL bg: UI-less VPN start (auto = boot on API <= 34)")
 ap.add_argument("--fdl-idle", type=int, default=60, help="FDL: s of the idle step")
 ap.add_argument("--fdl-census", type=int, default=1, help="FDL: 1 = once per job, threads and fd kinds around each trigger at normal fd counts")
 ap.add_argument("--cs-secs", type=int, default=300, help="CS: seconds of the clear-sessions loop per attempt")
@@ -1014,11 +1015,38 @@ def tdiff(a, b):
     return new
 
 
+BOOTRX = "com.kin.athena.data.service.BootReceiver"
+
+
+def start_vpn_boot():
+    """UI-less start as after a reboot: startOnBoot on, BOOT_COMPLETED to BootReceiver (root, foreground, stopped
+    package); on API <= 34 1.80 runs FirewallManager.startFirewall(), which also binds VpnConnectionServer"""
+    out = [f"startOnBoot written: {ds_set_bools({'startOnBoot': True})}"]
+    adb(f"am force-stop {PKG}"); time.sleep(2)
+    out.append(root(f"am broadcast -f 0x10000020 -a android.intent.action.BOOT_COMPLETED -n {PKG}/{BOOTRX}", 40)[-120:])
+    for i in range(15):
+        time.sleep(2)
+        if pid() and vpn_up():
+            time.sleep(6)
+            if pid() and vpn_up():
+                out.append(f"boot: up after {2 * i + 8} s")
+                return True, out
+    out.append("boot: VPN not up")
+    return False, out
+
+
 def start_vpn_bg():
     """the VPN client service started as 1.80's VpnManager does, no activity: the process has no RenderThread.
-    1.80 sometimes stops its server ~1 s after a cold START_VPN (client then says "VPN is already running"; always on
-    API 34 here), so: STOP_VPN + START_VPN in the same UI-less process, or a new cold start; up = still up 6 s later"""
+    1.80 stops its server right after a UI-less START_VPN when CONNECTIVITY_ACTION reaches its NetworkChangeReceiver
+    (ACTION_CLEAR_SESSIONS -> stopSelf with nothing bound; at once on API 34 here). --fdl-bg-start boot (default on API
+    <= 34) starts it as BootReceiver does (startFirewall binds the server); otherwise, or if that fails: START_VPN,
+    then STOP_VPN + START_VPN in the same UI-less process, or a new cold start; up = still up 6 s later"""
     out = []
+    if A.fdl_bg_start == "boot" or (A.fdl_bg_start == "auto" and SDK <= 34):
+        up, o = start_vpn_boot()
+        if up:
+            return True, o
+        out += o
     for k in range(6):
         out.append(adb(f"cmd deviceidle tempwhitelist -d 60000 {PKG}", 20)[-60:])
         if k % 2 == 1 and pid():
