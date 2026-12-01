@@ -27,6 +27,12 @@ Scenarios
       through the VPN (anrload udpflood to the runner's echo on --probe) while ACTION_CLEAR_SESSIONS is sent every 3 s
       (am startservice as root, the intent 1.80's CONNECTIVITY_ACTION receiver sends) and Wi-Fi is toggled every 30 s;
       Athena in the foreground with key events.
+  TR  #14 triggers left in main (research/bug14/code_analysis.md): big lists (--extra lp, default real) as DENY, low-end
+      heap (heap=128 -> dalvik.vm.heapgrowthlimit, framework restart), app pinned to mask, VPN on via the UI, then for secs:
+      a rotation every rot s (each MainActivity creation enqueues 1-2 non-unique refresh workers), uimode night every
+      night-th cycle, and every dnsn-th cycle Settings > Filtering (cancel + immediate re-enqueue of the periodic job) with
+      quick on/off toggles of Malware/Ad Protection (tog=1); key events focus-gated. Counts WorkManager rows of the update
+      worker (workrows.json), explicit GCs, rule loads (debug builds), OOM lines, GC waits, ANR traces.
 """
 import argparse, json, os, re, subprocess, sys, threading, time
 
@@ -41,7 +47,7 @@ IDLE_SYSCALLS = {"232", "281", "7", "271"}  # x86_64 epoll_wait, epoll_pwait, po
 ap = argparse.ArgumentParser()
 ap.add_argument("--apk", required=True)
 ap.add_argument("--build", required=True)
-ap.add_argument("--scenario", required=True, choices=["AU", "BL", "CS", "PO"])
+ap.add_argument("--scenario", required=True, choices=["AU", "BL", "CS", "PO", "TR"])
 ap.add_argument("--out", required=True)
 ap.add_argument("--lists")
 ap.add_argument("--profile", default="real")
@@ -833,6 +839,183 @@ echo "$P $(ls /proc/$P/task | wc -l) $nd $nr $(grep -E '^(VmRSS|VmHWM|VmSwap)' /
     json.dump(S, open(os.path.join(OUT, "samples.json"), "w"))
     RES["triggers"] = TRIG
     phase_end("pollonce", t0, {"keys": dict(KEYS), "samples": RES["samples"]})
+
+elif A.scenario == "TR":
+    # #14 remaining triggers in main (research/bug14/code_analysis.md): Activity re-creation (every MainActivity creation
+    # enqueues 1-2 non-unique full refresh workers), DNS screen visits (cancel + re-enqueue of the periodic job, which runs at
+    # once), quick blocklist toggles, big lists near a low-end heap limit; VPN on so every worker reloads the rules in-process
+    X = {"lp": "real", "mask": "1", "heap": "128", "secs": "420", "rot": "4", "dnsn": "3", "tog": "1", "night": "10"}
+    for kv in filter(None, A.extra.split(",")):
+        k, _, v = kv.partition("=")
+        X[k.strip()] = v.strip()
+    RES["tr"] = dict(X)
+    MASK, SECS, ROT = X["mask"], int(X["secs"]), float(X["rot"])
+    if X["heap"] not in ("", "0"):  # low-end heap: zygote reads heapgrowthlimit at start
+        h = int(X["heap"])
+        su(f"setprop dalvik.vm.heapgrowthlimit {h}m; setprop dalvik.vm.heapsize {2 * h}m; setprop sys.boot_completed 0; stop; sleep 2; start", 60)
+        t_b = time.time()
+        while time.time() - t_b < 600 and adb("getprop sys.boot_completed").strip() != "1":
+            time.sleep(3)
+        time.sleep(10)
+        for c in ("settings put system screen_off_timeout 2147483647", "svc power stayon true", "input keyevent KEYCODE_WAKEUP",
+                  "wm dismiss-keyguard"):
+            adb(c)
+        RES["heap_set"] = {"boot_s": round(time.time() - t_b, 1), "heapgrowthlimit": adb("getprop dalvik.vm.heapgrowthlimit")}
+        log(f"TR heap {RES['heap_set']}")
+    meta = json.load(open(os.path.join(A.lists, f"meta-{X['lp']}.json")))
+    RES["lists"] = [{"title": m["title"], "lines": m["lines"]} for m in meta]
+    cfg = {"hosts": {"enabled": True, "automaticRefresh": False,
+                     "items": [{"title": m["title"], "location": m["url"], "state": "DENY"} for m in meta], "exceptions": []}}
+    hj = os.path.join(OUT, "hosts.json"); json.dump(cfg, open(hj, "w"))
+    F = f"/data/data/{PKG}/files"
+    adbx(["push", hj, f"{D}/hosts.json"], 60)
+    for m in meta:
+        adbx(["push", os.path.join(A.lists, m["file"]), f"{D}/{m['file']}"], 300)
+    own = su(f"stat -c %u:%g /data/data/{PKG}")
+    cmd = f"mkdir -p {F} && cp {D}/hosts.json {F}/hosts.json"
+    for m in meta:
+        cmd += f" && cp {D}/{m['file']} {F}/{m['file']}"
+    cmd += f" && chown -R {own} {F} && chmod 700 {F} && chmod 600 {F}/* && restorecon -R {F}"
+    log(f"configure: {su(cmd, 120)[-300:]}")
+    SAMP = f"""P=$(pidof {PKG} | cut -d' ' -f1); [ -n "$P" ] || {{ echo none; exit 0; }}
+[ "{MASK}" != 0 ] && taskset -ap {MASK} $P >/dev/null 2>&1
+nd=0; nr=0; for t in /proc/$P/task/*; do read n < $t/comm; case "$n" in DefaultDispatch*) nd=$((nd+1)); read st < $t/stat; case "$st" in *") R "*) nr=$((nr+1));; esac;; esac; done
+echo "$P $(ls /proc/$P/task | wc -l) $nd $nr $(grep -E '^(VmRSS|VmHWM|VmSwap)' /proc/$P/status | tr -s ' \\t' ' ' | cut -d' ' -f2 | tr '\\n' ' ')$(cut -d' ' -f14,15 /proc/$P/stat)"
+"""
+    open(os.path.join(OUT, "samp.sh"), "w").write(SAMP)
+    adbx(["push", os.path.join(OUT, "samp.sh"), f"{D}/samp.sh"], 30)
+    S = []
+
+    def sample():
+        o = su(f"sh {D}/samp.sh", 20).split()
+        if len(o) >= 9:
+            try:
+                r = {"t": round(time.time() - T0, 1), "pid": o[0], "thr": int(o[1]), "dd": int(o[2]), "dd_r": int(o[3]), "rss": int(o[4]) // 1024,
+                     "hwm": int(o[5]) // 1024, "swap": int(o[6]) // 1024, "cpu": int(o[7]) + int(o[8])}
+                S.append(r); return r
+            except ValueError:
+                pass
+        S.append({"t": round(time.time() - T0, 1), "pid": None}); return None
+
+    import sqlite3
+    WDB = f"/data/data/{PKG}/no_backup/androidx.work.workdb"
+    wq = os.path.join(OUT, "workdb"); os.makedirs(wq, exist_ok=True)
+    WQ = []
+
+    def work_rows():
+        """RuleDatabaseUpdateWorker rows by WorkManager state (0 enqueued, 1 running, 2 succeeded, 3 failed, 4 blocked, 5 cancelled)"""
+        su(f"rm -rf {D}/wq; mkdir {D}/wq; for x in '' -wal; do [ -f {WDB}$x ] && cp {WDB}$x {D}/wq/; done; chmod -R 777 {D}/wq", 30)
+        for x in ("", "-wal"):
+            p = os.path.join(wq, f"androidx.work.workdb{x}")
+            if os.path.exists(p):
+                os.remove(p)
+            adbx(["pull", f"{D}/wq/androidx.work.workdb{x}", p], 60)
+        r = {"t": round(time.time() - T0, 1)}
+        try:
+            c = sqlite3.connect(os.path.join(wq, "androidx.work.workdb"))
+            for cls, iv, st, n in c.execute("select worker_class_name, interval_duration, state, count(*) from WorkSpec group by 1,2,3"):
+                if "RuleDatabase" in cls or "locklist" in cls:
+                    r[f"{'per' if iv else 'one'}{st}"] = n
+            c.close()
+        except Exception as e:
+            r["err"] = repr(e)[:120]
+        WQ.append(r)
+        return r
+
+    W_, H_ = 1080, 2400
+    m_ = re.search(r"(\d+)x(\d+)", adb("wm size"))
+    if m_:
+        W_, H_ = int(m_.group(1)), int(m_.group(2))
+    NAV = {"dns_ok": 0, "dns_fail": 0, "toggles": 0, "settings_btn_miss": 0}
+
+    def ensure_front():
+        if PKG not in focus():
+            adb(f"am start -n {PKG}/{ACT}", 30); time.sleep(2)
+
+    def go_dns():
+        ensure_front()
+        nodes = uidump()
+        n, _ = find(nodes, ["Filtering"])
+        if not n:
+            c = [x for x in nodes if x.get("clickable") == "true" and x.get("package") == PKG and x["b"][3] <= H_ * 0.16
+                 and x["b"][0] >= W_ * 0.7]
+            c.sort(key=lambda x: -x["b"][0])
+            if not c:
+                NAV["settings_btn_miss"] += 1; return False
+            tap(PKG, c[0], "settings button"); time.sleep(1.5)
+            nodes = uidump()
+            n, _ = find(nodes, ["Filtering"])
+        if not n:
+            NAV["dns_fail"] += 1; return False
+        tap(PKG, n, "Filtering (DNS screen)"); time.sleep(1.5)
+        NAV["dns_ok"] += 1
+        return True
+
+    def toggle_lists():
+        nodes = uidump()
+        for t in ("Malware Protection", "Ad Protection"):
+            n, _ = find(nodes, [t])
+            if n:
+                tap(PKG, n, f"toggle {t}"); time.sleep(0.6); tap(PKG, n, f"toggle back {t}"); NAV["toggles"] += 2
+                time.sleep(0.6)
+
+    adb("settings put system accelerometer_rotation 0")
+    t0 = time.time()
+    RES["vpn_started"] = start_vpn(PKG, UID)
+    work_rows()
+    KEYS["on"] = True
+    TRIG = {"rotate": 0, "night": 0, "dns": 0}
+    rot = 0; cyc = 0; last_wq = time.time(); mi = []
+    while time.time() - t0 < SECS:
+        cyc += 1
+        ensure_front()
+        rot ^= 1
+        adb(f"settings put system user_rotation {rot}"); TRIG["rotate"] += 1
+        if X["night"] != "0" and cyc % int(X["night"]) == 0:
+            adb(f"cmd uimode night {'yes' if (cyc // int(X['night'])) % 2 else 'no'}"); TRIG["night"] += 1
+        time.sleep(ROT)
+        if X["dnsn"] != "0" and cyc % int(X["dnsn"]) == 0:
+            if go_dns():
+                TRIG["dns"] += 1
+                if X["tog"] == "1":
+                    toggle_lists()
+                time.sleep(1)
+            adb("input keyevent KEYCODE_BACK"); time.sleep(0.8); adb("input keyevent KEYCODE_BACK"); time.sleep(0.5)
+        r = sample()
+        if r and cyc % 3 == 0:
+            log(f"TR t={r['t']} pid={r['pid']} thr={r['thr']} dd={r['dd']} dd_run={r['dd_r']} rss={r['rss']}M hwm={r['hwm']}M trig={TRIG}")
+        if time.time() - last_wq > 30:
+            last_wq = time.time()
+            log(f"TR work rows {work_rows()}")
+            mi.append({"t": round(time.time() - T0, 1), "mem": adb(f"dumpsys meminfo {PKG} 2>/dev/null | grep -E '^ *(Java Heap|Native Heap|TOTAL PSS)' | head -3", 60)})
+    KEYS["on"] = False
+    adb("settings put system user_rotation 0"); adb("cmd uimode night no")
+    time.sleep(20)
+    work_rows()
+    live = [x for x in S if x.get("pid")]
+    RES["samples"] = {"n": len(S), "alive": len(live), "pids": sorted({x["pid"] for x in live}),
+                      "dd_max": max((x["dd"] for x in live), default=0), "dd_running_max": max((x["dd_r"] for x in live), default=0),
+                      "rss_max_mb": max((x["rss"] for x in live), default=0), "hwm_max_mb": max((x["hwm"] for x in live), default=0),
+                      "busy_s": round(sum(max(0, b["cpu"] - a["cpu"]) for a, b in zip(live, live[1:]) if a["pid"] == b["pid"]) / 100, 1)}
+    json.dump(S, open(os.path.join(OUT, "samples.json"), "w"))
+    json.dump(WQ, open(os.path.join(OUT, "workrows.json"), "w"))
+    json.dump(mi, open(os.path.join(OUT, "meminfo.json"), "w"))
+    tot = WQ[-1] if WQ else {}
+    RES["work"] = {"final": tot, "pending_max": max((sum(v for k, v in w.items() if k[:3] in ("one", "per") and k[3:] in ("0", "1", "4")) for w in WQ), default=None),
+                   "one_time_total": sum(v for k, v in tot.items() if k.startswith("one"))}
+    RES["triggers"] = TRIG
+    RES["nav"] = NAV
+    phase_end("triggers", t0, {"keys": dict(KEYS), "samples": RES["samples"], "triggers": TRIG})
+    L_ = open(LOGF, errors="replace").read().splitlines()
+    pids_ = set(RES["samples"]["pids"])
+    mine = [l for l in L_ if len(l.split()) > 2 and l.split()[1] in pids_]
+    RES["tr_log"] = {"explicit_gc": sum(1 for l in mine if "Explicit concurrent" in l),
+                     "rules_loaded": sum(1 for l in mine if "Domain rules loaded" in l),
+                     "skip_covered": sum(1 for l in mine if "Skipping rebuild" in l),
+                     "update_started": sum(1 for l in mine if "DNS blocklist" in l and "started" in l),
+                     "oom_rules": sum(1 for l in mine if "Out of memory loading the domain rules" in l),
+                     "oom_any": sum(1 for l in mine if "OutOfMemoryError" in l)}
+    log(f"TR log {RES['tr_log']} work {RES['work']}")
 
 # ================= collect =================
 STOP.set()

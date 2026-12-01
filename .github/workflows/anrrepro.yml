@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       configs:
-        description: 'JSON list of "tag|scenario|api|ram_mb|cores|spin[|extra]" (scenario AU, BL, CS, PO; api 37 as 37.0; extra = PO knobs k=v,k=v)'
+        description: 'JSON list of "tag|scenario|api|ram_mb|cores|spin[|extra]" (scenario AU, BL, CS, PO, TR; api 37 as 37.0; extra = PO/TR knobs k=v,k=v)'
         default: '["old-180|AU|35|4096|3|0", "main-a996a4b-rel|AU|35|4096|3|0", "old-180|BL|35|3072|2|0", "main-a996a4b-rel|BL|35|3072|2|0", "old-180|CS|35|4096|2|0", "main-a996a4b-rel|CS|35|4096|2|0"]'
       repeat:
         description: "Repetitions of every config"
@@ -102,6 +102,10 @@ jobs:
           sha256sum apk/app.apk | tee "$OUT/apk.sha256"
           mkdir -p lists
           if [ "${{ matrix.scenario }}" = BL ]; then python3 -I scripts/blocklist.py --fetch lists --profile ${{ inputs.profile }}; fi
+          if [ "${{ matrix.scenario }}" = TR ]; then
+            LP=$(printf '%s' "$EXTRA" | tr ',' '\n' | sed -n 's/^lp=//p'); LP=${LP:-real}
+            python3 -I scripts/blocklist.py --fetch lists --profile "$LP"
+          fi
           if [ "${{ matrix.scenario }}" = PO ]; then
             LP=$(printf '%s' "$EXTRA" | tr ',' '\n' | sed -n 's/^lp=//p'); LP=${LP:-syn300k3}
             case "$LP" in syn*) ;; *) python3 -I scripts/blocklist.py --fetch lists --profile "$LP";; esac
