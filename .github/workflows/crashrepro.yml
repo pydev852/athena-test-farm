@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       configs:
-        description: 'JSON list of "tag|api|arch|scenario" (scenario NS, UI, FD or LOG)'
+        description: 'JSON list of "tag|api|arch|scenario" (scenario NS, UI, FD, LOG or CS)'
         default: '["old-180|35|x86_64|NS"]'
       reps:
         description: "Attempts per scenario variant in each job"
@@ -79,6 +79,7 @@ jobs:
           M=""
           if [ "${{ matrix.arch }}" = x86 ]; then sudo apt-get install -y -qq gcc-multilib >/dev/null; M=-m32; fi
           gcc $M -O2 -static -o scripts/synflood scripts/synflood.c
+          gcc $M -O2 -static -o scripts/cs/tcpload scripts/cs/tcpload.c
           mkdir -p apk "$OUT"
           gh release download "$TAG" -R "$GITHUB_REPOSITORY" -p '*.apk' -D apk
           mv apk/*.apk apk/app.apk

@@ -19,6 +19,9 @@ Scenarios
        2572ce27 CursorWindowAllocationException: VPN up, underlying network off, TCP SYN flood through the VPN (each
        failed upstream connect may leak an fd), Athena's fd count watched up to its limit, then WorkManager jobs forced
        and MainActivity re-created
+  CS   3c806825 (#11) / 27926cc2 (#7) SIGSEGV get_receive_window < check_tcp_socket < handle_events: the app made to run
+       uncompiled (cmd package compile -m verify, as right after an install, which gives #11's interpreted frames),
+       VPN on, uploads through tun0 while ACTION_CLEAR_SESSIONS is sent in a tight loop (scripts/cs/cl7.sh)
   LOG  1308a29c OutOfMemoryError in LogDao.getAllLogs: logs on, the logs table filled with N rows (scaled to the heap
        limit), VPN on, Home > menu > Logs
 """
@@ -31,13 +34,14 @@ D = "/data/local/tmp/cr"
 ap = argparse.ArgumentParser()
 ap.add_argument("--apk", required=True)
 ap.add_argument("--build", required=True)
-ap.add_argument("--scenario", required=True, choices=["NS", "UI", "FD", "LOG"])
+ap.add_argument("--scenario", required=True, choices=["NS", "UI", "FD", "LOG", "CS"])
 ap.add_argument("--out", required=True)
 ap.add_argument("--reps", type=int, default=3)
 ap.add_argument("--rows", type=int, default=0, help="LOG: rows (0 = scale 1,000,000 to the heap growth limit / 192 MB)")
 ap.add_argument("--flood-secs", type=int, default=420)
 ap.add_argument("--fd-limit", type=int, default=0, help="FD: lower Athena's open-files limit to N (both builds alike) so the leak reaches it sooner")
 ap.add_argument("--fd-back", type=int, default=0, help="FD: 1 = destroy the activity (BACK) before the flood, so the relaunch's first new fd is the window's InputChannel (#10 path)")
+ap.add_argument("--cs-secs", type=int, default=300, help="CS: seconds of the clear-sessions loop per attempt")
 A = ap.parse_args()
 
 OUT = os.path.abspath(A.out)
@@ -592,6 +596,53 @@ def ui():
 
 
 # ================= FD =================
+# ---------------- CS (get_receive_window, #7 / #11) ----------------
+def cs_match(t):
+    return "get_receive_window" in t and "check_tcp_socket" in t
+
+
+def cs():
+    T_ = "/data/local/tmp"
+    for f in ("cl7.sh", "route.sh", "unroute.sh", "tcpload"):
+        adbx(["push", os.path.join(HERE, "cs", f), f"{T_}/{f}"])
+    root(f"chmod 755 {T_}/cl7.sh {T_}/route.sh {T_}/unroute.sh {T_}/tcpload")
+    for rep in range(1, A.reps + 1):
+        adb(f"am force-stop {PKG}"); time.sleep(1)
+        comp = adb(f"cmd package compile -m verify -f {PKG}", 180).strip()
+        dex = adb(f"dumpsys package dexopt | grep -A3 {PKG} | grep -m1 -oE 'status=[a-z-]+'", 60).strip()
+        up = start_vpn()
+        trig = {"vpn_up": up, "compile": comp[-60:], "dexopt": dex, "pid": pid(), "secs": A.cs_secs}
+        if not up:
+            trig["invalid"] = "VPN not up"
+            attempt("cs", rep, trig, {"crashes": [], "am_crash": [], "am_anr": [], "dropbox_new": {}}, cs_match); continue
+        ev0 = evidence_begin()
+        lb = f"r{rep}"
+        root(f"rm -f {T_}/cl7.done; cd {T_} && sh cl7.sh {lb} {A.cs_secs} 30000 40 32 1000 >/dev/null 2>&1", A.cs_secs + 400)
+        summ = root(f"cat {T_}/r7-{lb}.txt", 30)
+        open(os.path.join(OUT, "crash", f"cs-{rep}-summary.txt"), "w").write(summ + "\n")
+        trig["summary"] = [l for l in summ.splitlines() if re.match(r"(start|CRASH|finished|signal|Abort|  #0[0-6])", l)][:60]
+        ev = evidence(f"cs-{rep}", ev0)
+        # the tombstones cl7.sh copied are the reliable record of native crashes
+        names = [n for n in root(f"ls {T_}/t7-{lb} 2>/dev/null").split() if n]
+        for n in names:
+            tb = root(f"cat {T_}/t7-{lb}/{n}", 60)
+            open(os.path.join(OUT, "crash", f"cs-{rep}-{n}.txt"), "w").write(tb + "\n")
+            head = tb.split("--- --- ---")[0]
+            sig = next((l.strip() for l in head.splitlines() if l.startswith("signal ")), "")
+            bt = []
+            on = False
+            for l in head.splitlines():
+                if l.startswith("backtrace:"):
+                    on = True; continue
+                if on:
+                    if not l.strip():
+                        break
+                    bt.append(re.sub(r" +\(BuildId.*", "", l.strip()))
+            ev["crashes"].append({"exc": sig[:300], "causes": [], "frames": bt[:12], "raw_head": [n]})
+        trig["tombstones"] = len(names)
+        trig["interpreted"] = sum(1 for c in ev["crashes"] if cs_match("\n".join(c["frames"])) and any("nterp" in f for f in c["frames"]))
+        attempt("cs", rep, trig, ev, cs_match)
+
 def fdcount(p):
     o = root(f"ls /proc/{p}/fd 2>/dev/null | wc -l")
     return int(o) if o.strip().isdigit() else -1
@@ -808,7 +859,7 @@ def logs():
 
 
 try:
-    {"NS": ns, "UI": ui, "FD": fd, "LOG": logs}[A.scenario]()
+    {"NS": ns, "UI": ui, "FD": fd, "LOG": logs, "CS": cs}[A.scenario]()
     save("done")
 except Exception as e:
     import traceback
