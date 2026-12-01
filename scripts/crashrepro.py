@@ -1023,6 +1023,8 @@ def start_vpn_boot():
     package); on API <= 34 1.80 runs FirewallManager.startFirewall(), which also binds VpnConnectionServer"""
     out = [f"startOnBoot written: {ds_set_bools({'startOnBoot': True})}"]
     adb(f"am force-stop {PKG}"); time.sleep(2)
+    # a real boot puts BOOT_COMPLETED receivers on the temp allowlist (service starts from the background allowed)
+    out.append(adb(f"cmd deviceidle tempwhitelist -d 60000 {PKG}", 20)[-60:])
     out.append(root(f"am broadcast -f 0x10000020 -a android.intent.action.BOOT_COMPLETED -n {PKG}/{BOOTRX}", 40)[-120:])
     for i in range(15):
         time.sleep(2)
