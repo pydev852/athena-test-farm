@@ -1015,16 +1015,25 @@ def tdiff(a, b):
 
 
 def start_vpn_bg():
-    """the VPN client service started as 1.80's VpnManager does, no activity: the process has no RenderThread"""
+    """the VPN client service started as 1.80's VpnManager does, no activity: the process has no RenderThread.
+    1.80 sometimes stops its server ~1 s after a cold START_VPN (client then says "VPN is already running"; always on
+    API 34 here), so: STOP_VPN + START_VPN in the same UI-less process, or a new cold start; up = still up 6 s later"""
     out = []
-    for k in range(3):
+    for k in range(6):
         out.append(adb(f"cmd deviceidle tempwhitelist -d 60000 {PKG}", 20)[-60:])
+        if k % 2 == 1 and pid():
+            out.append("stop+start " + root(f"am startservice -n {PKG}/{CLIENT} -a {A_STOP}", 30)[-60:]); time.sleep(4)
+        elif k > 0:
+            adb(f"am force-stop {PKG}"); time.sleep(2); out.append("cold")
         o = root(f"am startservice -n {PKG}/{CLIENT} -a {A_START}", 30)
         out.append(o[-160:])
-        for i in range(10):
+        for i in range(8):
             time.sleep(2)
             if pid() and vpn_up():
-                return True, out
+                time.sleep(6)
+                if pid() and vpn_up():
+                    out.append(f"up after try {k + 1}")
+                    return True, out
     return vpn_up(), out
 
 
