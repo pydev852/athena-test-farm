@@ -23,6 +23,7 @@ connection churn, UDP to an echo server and DNS bursts. Scenarios, each repeated
              out every other cycle (--widen) (--cycles)
   leak       fd/thread census around fast stop/start (--cycles, default 60): A_STOP then A_START with 0-0.4 s gaps under
              load; Athena's fds (total, tun, pipe, socket, anon), threads and tun links every 10 cycles and at the end
+  leakui     as leak through the UI (shield, Disable, shield; FirewallManager stop/start); leakuislow waits for tun0
   leakslow   as leak, but each stop waits for tun0 to go down and each start for tun0 up plus 3-5 s (no overlap)
   malformed  crafted packets written into tun0 (scripts/pktinj.c, AF_PACKET as root) for each RFC-audit case; after
              each case a TCP probe checks that the engine still forwards; a dead engine is a HANG (thread stacks with
@@ -697,8 +698,42 @@ def sc_leak(r, cycles=None, slow=False):
     r["load"] = load_end(p)
 
 
+def sc_leakui(r, cycles=None, slow=False):
+    """leak census around UI off/on (shield, Disable, shield), the user's own path (FirewallManager.stop/startFirewall)"""
+    cycles = A.cycles if cycles is None else cycles
+    if not learn_ui():
+        r["skipped"] = "UI coordinates not learned"; return
+    p = load_start(cycles * (10 if slow else 3) + 90)
+    sx, sy = UI_XY["shield"]; dx, dy = UI_XY["disable"]
+    adb(f"am start -W -n {PKG}/{ACT}", 60); time.sleep(3)
+    series = [fd_census()]
+    refused = 0
+    for i in range(cycles):
+        if PKG not in focus():
+            refused += 1
+            adb(f"am start -W -n {PKG}/{ACT}", 60); time.sleep(2)
+            continue
+        if slow:
+            adb(f"input tap {sx} {sy}; sleep 0.6; input tap {dx} {dy}")
+            wait_tun(False, 8); time.sleep(1.0)
+            adb(f"input tap {sx} {sy}")
+            wait_tun(True, 10); time.sleep(random.uniform(3.0, 5.0))
+        else:
+            adb(f"input tap {sx} {sy}; sleep 0.5; input tap {dx} {dy}; sleep {random.choice(['0.15', '0.25', '0.6'])}; input tap {sx} {sy}; sleep 0.45")
+        if i % 10 == 9:
+            time.sleep(3)
+            series.append(fd_census())
+            log(f"leakui census after {i + 1} cycles: {series[-1]}")
+    time.sleep(5)
+    series.append(fd_census())
+    r.update(cycles=cycles, slow=slow, refused=refused, fd_series=series, fd_before=series[0], fd_after=series[-1])
+    r["load"] = load_end(p)
+    adb("input keyevent KEYCODE_HOME")
+
+
 SC = {"stress": sc_stress, "toggle_am": sc_toggle_am, "toggle_ui": sc_toggle_ui, "clear": sc_clear, "wifi": sc_wifi,
-      "rules": sc_rules, "mixed": sc_mixed, "malformed": sc_malformed, "stop5": sc_stop5, "stop4": sc_stop4, "leak": sc_leak, "leakslow": lambda r: sc_leak(r, slow=True)}
+      "rules": sc_rules, "mixed": sc_mixed, "malformed": sc_malformed, "stop5": sc_stop5, "stop4": sc_stop4, "leak": sc_leak, "leakslow": lambda r: sc_leak(r, slow=True),
+      "leakui": sc_leakui, "leakuislow": lambda r: sc_leakui(r, slow=True)}
 
 # ================= main =================
 log(f"START {sys.argv}")
