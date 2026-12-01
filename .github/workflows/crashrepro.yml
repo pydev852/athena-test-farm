@@ -1,7 +1,7 @@
 name: crashrepro
 
 # Play Console crash reproduction on rooted emulators (scripts/crashrepro.py): NS network speed monitor service start,
-# UI Compose SearchBar at narrow widths, FD fd exhaustion through the VPN, LOG a big logs table on the Logs screen,
+# UI Compose SearchBar at narrow widths, FD fd exhaustion through the VPN, FDL fd exhaustion then a new Looper (#15), LOG a big logs table on the Logs screen,
 # SPL ANR #12 (no focused window behind the splash hold) with ~300 dummy apps installed, SPD natural trigger for #13 (speed
 # monitor FGS demoted by battery "Restricted", restriction lifted, background kill, sticky restart refused).
 # The emulator is started by scripts/emu.sh. Each config runs --reps attempts of its scenario on one emulator.
@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
     inputs:
       configs:
-        description: 'JSON list of "tag|api|arch|scenario" (scenario NS, UI, FD, LOG, CS, SPL or SPD)'
+        description: 'JSON list of "tag|api|arch|scenario" (scenario NS, UI, FD, FDL, LOG, CS, SPL or SPD)'
         default: '["old-180|35|x86_64|NS"]'
       reps:
         description: "Attempts per scenario variant in each job"

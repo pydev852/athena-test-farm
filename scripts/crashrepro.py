@@ -3,7 +3,7 @@
 old and a new build, and record for every attempt whether the crash came (logcat crash buffer, am_crash/am_anr events,
 dropbox data_app_crash/data_app_anr) plus the evidence that the trigger happened.
 
-usage: crashrepro.py --apk athena.apk --build TAG --scenario NS|UI|FD|LOG|CS|SPL|SPD --out DIR [--reps 3]
+usage: crashrepro.py --apk athena.apk --build TAG --scenario NS|UI|FD|FDL|LOG|CS|SPL|SPD --out DIR [--reps 3]
 
 Scenarios
   NS   7325d552 ForegroundServiceStartNotAllowedException in NetworkSpeedMonitorService.onCreate (startForeground)
@@ -19,6 +19,18 @@ Scenarios
        2572ce27 CursorWindowAllocationException: VPN up, underlying network off, TCP SYN flood through the VPN (each
        failed upstream connect may leak an fd), Athena's fd count watched up to its limit, then WorkManager jobs forced
        and MainActivity re-created
+  FDL  #15 libc abort `Could not make wake event fd` in android::Looper::Looper (fd table full when a new Looper is made;
+       Play: RenderThread creation in RenderProxy::preload <- handleLaunchActivity, or HandlerThread.run). Once per job a
+       census at normal fd counts: threads and fd kinds before/after each trigger (which triggers make a new Looper).
+       Per rep and variant (--fdl-variants): a 500-SYN probe offline (fd growth per connection, and 30 s later), then
+       the FD flood and single-SYN top-ups until the table is full, then triggers one by one (alive, fd, new threads):
+       bg  VPN started without UI (root am startservice START_VPN after the onboarding, so no RenderThread), then
+           MainActivity launched (RenderThread's Looper needs the first new fds), then forced jobs
+       ht  VPN from the UI (RenderThread exists), HOME, then --fdl-ht-steps (idle, forced jobs, screen off/on, VPN
+           stop/start through the client service, network back, MainActivity)
+       Hit (#15) = our crash with "Could not make wake event fd"; "Could not create epoll instance" / Looper::Looper =
+       #15-epoll (same constructor, one fd later); DeadObjectException / Adding window failed = #10; others = other.
+       Tombstones newer than the attempt start are copied to crash/.
   CS   3c806825 (#11) / 27926cc2 (#7) SIGSEGV get_receive_window < check_tcp_socket < handle_events: the app made to run
        uncompiled (cmd package compile -m verify, as right after an install, which gives #11's interpreted frames),
        VPN on, uploads through tun0 while ACTION_CLEAR_SESSIONS is sent in a tight loop (scripts/cs/cl7.sh)
@@ -51,7 +63,7 @@ D = "/data/local/tmp/cr"
 ap = argparse.ArgumentParser()
 ap.add_argument("--apk", required=True)
 ap.add_argument("--build", required=True)
-ap.add_argument("--scenario", required=True, choices=["NS", "UI", "FD", "LOG", "CS", "SPL", "SPD"])
+ap.add_argument("--scenario", required=True, choices=["NS", "UI", "FD", "FDL", "LOG", "CS", "SPL", "SPD"])
 ap.add_argument("--spd-variants", default="rs-bg,rs-top,rs-keep,ctl-free,ctl-consent,ctl-allowlist,ctl-nokill")
 ap.add_argument("--spd-loop", type=int, default=150, help="SPD: s to watch for the loop's 2nd crash (rep 1 of a hit)")
 ap.add_argument("--out", required=True)
@@ -60,6 +72,10 @@ ap.add_argument("--rows", type=int, default=0, help="LOG: rows (0 = scale 1,000,
 ap.add_argument("--flood-secs", type=int, default=420)
 ap.add_argument("--fd-limit", type=int, default=0, help="FD: lower Athena's open-files limit to N (both builds alike) so the leak reaches it sooner")
 ap.add_argument("--fd-back", type=int, default=0, help="FD: 1 = destroy the activity (BACK) before the flood, so the relaunch's first new fd is the window's InputChannel (#10 path)")
+ap.add_argument("--fdl-variants", default="bg,ht", help="FDL: variants per rep (bg, ht)")
+ap.add_argument("--fdl-ht-steps", default="idle,jobs,screen,vpnrestart,net,activity", help="FDL ht: triggers after the table is full")
+ap.add_argument("--fdl-idle", type=int, default=60, help="FDL: s of the idle step")
+ap.add_argument("--fdl-census", type=int, default=1, help="FDL: 1 = once per job, threads and fd kinds around each trigger at normal fd counts")
 ap.add_argument("--cs-secs", type=int, default=300, help="CS: seconds of the clear-sessions loop per attempt")
 ap.add_argument("--spl-dir", default="", help="SPL: directory of dummy APKs to install before Athena")
 ap.add_argument("--spl-apps", type=int, default=300, help="SPL: how many of them")
@@ -174,7 +190,10 @@ def evidence(tag, ev0):
         exc = next((l.strip() for l in lines if re.match(r"\s*[\w.$]+(Exception|Error)\b", l) or "Fatal signal" in l), "")
         causes = [l.strip() for l in lines if l.strip().startswith("Caused by")]
         frames = [l.strip() for l in lines if l.strip().startswith("at ")]
-        res.append({"exc": exc[:300], "causes": [c[:300] for c in causes], "frames": frames[:40], "raw_head": lines[:6]})
+        abort = next((l.split("Abort message:", 1)[1].strip() for l in lines if "Abort message:" in l), "")
+        bt = [re.sub(r"\s*\(BuildId: \w+\)", "", l.strip())[:200] for l in lines if re.match(r"\s*#\d+ pc ", l)][:30]
+        res.append({"exc": exc[:300], "causes": [c[:300] for c in causes], "frames": frames[:40], "raw_head": lines[:6],
+                    "abort": abort[:300], "bt": bt})
     out = {"crashes": res, "am_crash": [e[-260:] for e in evs if "am_crash" in e], "am_anr": [e[-260:] for e in evs if "am_anr" in e],
            "dropbox_new": new}
     if res or out["am_crash"] or out["am_anr"]:
@@ -185,8 +204,10 @@ def evidence(tag, ev0):
     return out
 
 
-def attempt(variant, rep, trigger, ev, match):
-    hit = any(match("\n".join([c["exc"]] + c["causes"] + c["frames"])) for c in ev["crashes"])
+def attempt(variant, rep, trigger, ev, match, native=False):
+    """native: the match also sees the abort message and the native backtrace"""
+    hit = any(match("\n".join([c["exc"]] + c["causes"] + c["frames"] + ([c.get("abort", "")] + c.get("bt", []) if native else [])))
+              for c in ev["crashes"])
     a = {"variant": variant, "rep": rep, "t": round(time.time() - T0, 1), "trigger": trigger, "crash": bool(ev["crashes"] or ev["am_crash"]),
          "match": hit, "evidence": ev}
     INFO["attempts"].append(a)
@@ -944,6 +965,275 @@ def fd():
         adb(f"am force-stop {PKG}"); time.sleep(3)
 
 
+# ================= FDL (bug #15: Looper wake eventfd abort at fd exhaustion) =================
+CLIENT = "com.kin.athena.service.vpn.service.VpnConnectionClient"
+A_START = "com.kin.athena.START_VPN"
+A_STOP = "com.kin.athena.vpn.controller.ACTION_STOP_VPN"
+
+
+def fdl_match(t):
+    return "Could not make wake event fd" in t
+
+
+def fdl_class(c):
+    t = "\n".join([c["exc"]] + c["causes"] + c["frames"] + [c.get("abort", "")] + c.get("bt", []))
+    if "Could not make wake event fd" in t:
+        return "#15"
+    if "Could not create epoll instance" in t or "Looper::Looper" in t:
+        return "#15-epoll"
+    if fd_match(t):
+        return "#10"
+    return "other"
+
+
+def threads(p):
+    return [l.strip() for l in root(f"cat /proc/{p}/task/*/comm 2>/dev/null", 30).splitlines() if l.strip()]
+
+
+def fdkinds(p):
+    k = {}
+    for l in root(f"ls -l /proc/{p}/fd 2>/dev/null", 90).splitlines():
+        if "->" not in l:
+            continue
+        t = l.split("->", 1)[1].strip()
+        t = ("eventfd" if "eventfd" in t else "epoll" if "eventpoll" in t else "socket" if t.startswith("socket:") else
+             "pipe" if t.startswith("pipe:") else "anon:" + t[11:].strip("[]")[:20] if t.startswith("anon_inode:") else
+             "dev" if t.startswith("/dev/") else "file")
+        k[t] = k.get(t, 0) + 1
+    return k
+
+
+def tdiff(a, b):
+    """thread names in b that are not in a (multiset)"""
+    left = list(a); new = []
+    for x in b:
+        if x in left:
+            left.remove(x)
+        else:
+            new.append(x)
+    return new
+
+
+def start_vpn_bg():
+    """the VPN client service started as 1.80's VpnManager does, no activity: the process has no RenderThread"""
+    out = []
+    for k in range(3):
+        out.append(adb(f"cmd deviceidle tempwhitelist -d 60000 {PKG}", 20)[-60:])
+        o = root(f"am startservice -n {PKG}/{CLIENT} -a {A_START}", 30)
+        out.append(o[-160:])
+        for i in range(10):
+            time.sleep(2)
+            if pid() and vpn_up():
+                return True, out
+    return vpn_up(), out
+
+
+def fd_fill(p, soft, fd0, trig):
+    """the FD flood, then single SYNs until the table is full; fd series kept in trig"""
+    fl = subprocess.Popen(["adb", "shell", f"{D}/synflood 400000 900 3500 {A.flood_secs} 443"], stdout=subprocess.PIPE,
+                          stderr=subprocess.STDOUT, text=True, stdin=subprocess.DEVNULL)
+    out = []
+    th = threading.Thread(target=lambda: out.extend(fl.stdout), daemon=True); th.start()
+    series = []; t = time.time(); best = fd0; best_t = t
+    while time.time() - t < A.flood_secs + 30:
+        time.sleep(5)
+        c = fdcount(p)
+        alive = pid() == p
+        series.append((round(time.time() - t), c))
+        if c > best:
+            best, best_t = c, time.time()
+        if not alive or c >= soft - 1500 or (time.time() - best_t > 90 and time.time() - t > 120) or fl.poll() is not None:
+            break
+    if fl.poll() is None:
+        adb("pkill -f synflood"); time.sleep(2); fl.kill()
+    th.join(5)
+    topups = []
+    for k in range(12):
+        c = fdcount(p)
+        if pid() != p or c < 0 or c >= soft or c < soft - 3000:  # no top-up when the flood did not leak
+            break
+        n = soft - c if soft - c < 400 else int((soft - c) * 0.9)
+        adb(f"{D}/synflood {n} 1 0 120 443", 180)
+        time.sleep(4)
+        topups.append((n, fdcount(p)))
+        series.append((round(time.time() - t), topups[-1][1]))
+    best = max(best, fdcount(p))
+    trig.update(topups=topups, fd_series=series[::max(1, len(series) // 60)], fd_max=best, soft_limit=soft,
+                flood=[l.strip() for l in out if l.startswith(("START", "DONE"))] + [l.strip() for l in out if l.startswith("PROGRESS")][-2:],
+                alive_after_flood=pid() == p, fd_before_trigger=fdcount(p) if pid() == p else None)
+    return best
+
+
+def tombstones():
+    """text tombstones written after the attempt's mark"""
+    return [x.rsplit("/", 1)[1] for x in root(f"find /data/tombstones -type f -newer {D}/tbmark 2>/dev/null", 20).split()
+            if "/tombstone_" in x and not x.endswith(".pb")]
+
+
+def fdl_step(name, p):
+    if name == "idle":
+        time.sleep(A.fdl_idle); return f"idle {A.fdl_idle}s"
+    if name == "jobs":
+        js = jobs()
+        for j in js:
+            adb(f"cmd jobscheduler run -f {PKG} {j}", 20)
+        time.sleep(20); return f"jobs {js}"
+    if name == "screen":
+        adb("input keyevent KEYCODE_SLEEP"); time.sleep(5); adb("input keyevent KEYCODE_WAKEUP"); adb("wm dismiss-keyguard"); time.sleep(8)
+        return "screen off/on"
+    if name == "vpnrestart":
+        o = root(f"am startservice -n {PKG}/{CLIENT} -a {A_STOP}", 30)[-100:]; time.sleep(5)
+        o += " | " + root(f"am startservice -n {PKG}/{CLIENT} -a {A_START}", 30)[-100:]; time.sleep(15)
+        return o
+    if name == "net":
+        o = netoff(False); time.sleep(10); return "network on: " + o[-120:]
+    if name == "activity":
+        o = adb(f"am start -W -n {PKG}/{ACT}", 60)[-160:]; time.sleep(12); return o
+    return "unknown step"
+
+
+def fdl_census():
+    """normal fd counts: which trigger makes new threads / eventfds (a new Looper)"""
+    netoff(False)
+    adb(f"am force-stop {PKG}"); time.sleep(2)
+    res = {}
+    start_vpn(); time.sleep(5)
+    adb(f"am force-stop {PKG}"); time.sleep(2)
+    up, how = start_vpn_bg(); time.sleep(5); p = pid()
+    th = threads(p)
+    res["bg_start"] = {"vpn_up": up, "how": how, "pid": p, "threads": sorted(set(th)), "render_thread": "RenderThread" in th,
+                       "fd": fdcount(p), "kinds": fdkinds(p)}
+    log(f"FDL census bg start: {json.dumps(res['bg_start'])[:800]}")
+    for s in ["activity", "idle", "jobs", "screen", "vpnrestart", "net"]:
+        if pid() != p:
+            res[s] = {"dead": True}; break
+        t0, k0 = threads(p), fdkinds(p)
+        if s == "idle":
+            time.sleep(20); r = "idle 20s"
+        elif s == "net":
+            netoff(True); r = "off/on " + fdl_step("net", p)[-80:]
+        else:
+            r = fdl_step(s, p)
+        if s == "activity":
+            adb("input keyevent KEYCODE_HOME"); time.sleep(3)
+        t1, k1 = threads(p), fdkinds(p)
+        res[s] = {"out": r[-160:], "alive": pid() == p, "new_threads": tdiff(t0, t1), "gone_threads": tdiff(t1, t0),
+                  "fd_delta": {k: k1.get(k, 0) - k0.get(k, 0) for k in set(k0) | set(k1) if k1.get(k, 0) != k0.get(k, 0)}}
+        log(f"FDL census {s}: {json.dumps(res[s])[:600]}")
+    INFO["fdl_census"] = res
+    save("running")
+
+
+def fdl_attempt(v, rep):
+    netoff(False)
+    adb(f"am force-stop {PKG}"); time.sleep(2)
+    trig = {"variant": v}
+    if v == "bg":
+        start_vpn(); time.sleep(3)  # onboarding and consent through the UI, then a new process without UI
+        adb(f"am force-stop {PKG}"); time.sleep(2)
+        up, trig["bg_start"] = start_vpn_bg()
+    else:
+        up = start_vpn()
+    time.sleep(5)
+    p = pid()
+    lim = adb(f"su 0 grep -i \"open files\" /proc/{p}/limits")
+    m = re.search(r"open files\s+(\d+)\s+(\d+)", lim)
+    soft = int(m.group(1)) if m else 32768
+    th0 = threads(p)
+    trig.update(vpn_up=up, pid=p, limit=lim.strip()[-80:], fd_start=fdcount(p), render_thread="RenderThread" in th0, n_threads=len(th0))
+    trig["mode"] = "offline"
+    trig["net_off"] = netoff(True)[-200:]
+    trig["vpn_after_netoff"] = vpn_up()
+    if up and (not trig["vpn_after_netoff"] or pid() != p):
+        trig["mode"] = "uid-unreachable"
+        netoff(False)
+        if v == "bg":
+            adb(f"am force-stop {PKG}"); time.sleep(2); up, _ = start_vpn_bg()
+        else:
+            up = start_vpn()
+        time.sleep(5); p = pid()
+        trig.update(vpn_up2=up, pid2=p, fd_start2=fdcount(p), render_thread2="RenderThread" in threads(p))
+        trig["ip_rule"] = root(f"ip rule add pref 5 uidrange {UID}-{UID} unreachable; ip -6 rule add pref 5 uidrange {UID}-{UID} unreachable; ip rule | head -3")
+    if not p or not up:
+        trig["invalid"] = "VPN not up"
+        attempt(f"fdl-{v}", rep, trig, {"crashes": [], "am_crash": [], "am_anr": [], "dropbox_new": {}}, fdl_match, True)
+        netoff(False); return
+    if A.fd_limit:
+        trig["fd_limit_set"] = root(f"prlimit --pid {p} --nofile={A.fd_limit}:{A.fd_limit} 2>&1 || toybox ulimit -P {p} -n {A.fd_limit} 2>&1; grep -i 'open files' /proc/{p}/limits")[-120:]
+        soft = A.fd_limit
+    ev0 = evidence_begin()
+    root(f"touch {D}/tbmark"); time.sleep(1)
+    # fd growth per connection: 500 single SYNs (one socket each, closed at once), counted now and 30 s later
+    a0 = fdcount(p); t_ = time.time()
+    adb(f"{D}/synflood 500 1 0 120 443", 180); time.sleep(4)
+    a1 = fdcount(p); time.sleep(30); a2 = fdcount(p)
+    trig["probe"] = {"syns": 500, "fd_before": a0, "fd_after": a1, "fd_after_30s": a2, "per_syn": round((a1 - a0) / 500, 3),
+                     "secs": round(time.time() - t_, 1), "kinds": fdkinds(p)}
+    log(f"FDL {v} rep{rep}: probe {trig['probe']}")
+    best = fd_fill(p, soft, a2, trig)
+    if pid() == p:
+        trig["kinds_full"] = fdkinds(p)
+    log(f"FDL {v} rep{rep}: fd {trig['fd_start']} -> {best} (limit {soft}) alive={pid() == p} flood={trig['flood']}")
+    steps = ["activity", "jobs"] if v == "bg" else A.fdl_ht_steps.split(",")
+    trig["steps"] = []
+    thp = threads(p)
+    for s in steps:
+        if pid() != p:
+            break
+        fb = fdcount(p); t1 = time.time()
+        r = fdl_step(s, p)
+        alive = pid() == p
+        th1 = threads(p) if alive else []
+        trig["steps"].append({"step": s, "out": r[-200:], "fd_before": fb, "alive": alive, "fd": fdcount(p) if alive else None,
+                              "new_threads": tdiff(thp, th1) if alive else None, "secs": round(time.time() - t1, 1)})
+        thp = th1 or thp
+        log(f"FDL {v} rep{rep} step {trig['steps'][-1]}")
+    trig["died_in_step"] = next((x["step"] for x in trig["steps"] if not x["alive"]), None)
+    trig["died_before_steps"] = pid() != p and not trig["steps"]
+    time.sleep(5)
+    trig["athena_log"] = [l[-220:] for l in adb("logcat -d -v threadtime", 60).splitlines()
+                          if re.search(r"Too many open files|EMFILE|Could not make wake event fd|Could not create epoll|Adding window", l)][-20:]
+    new_tb = tombstones()[:3]
+    trig["tombstones"] = []
+    for x in new_tb:
+        txt = root(f"head -c 60000 /data/tombstones/{x}", 60)
+        open(os.path.join(OUT, "crash", f"fdl-{v}-{rep}-{x}.txt"), "w").write(txt + "\n")
+        hd = {}
+        for k in ("Cmdline", "Abort message"):
+            mm = re.search(rf"{k}: (.*)", txt)
+            hd[k] = mm.group(1)[:200] if mm else ""
+        mm = re.search(r"pid: \d+, tid: \d+, name: (\S+)", txt)
+        hd["thread"] = mm.group(1) if mm else ""
+        hd["looper"] = "Looper::Looper" in txt
+        hd["path"] = ("RenderThread" if "RenderProxy::preload" in txt or "RenderThread::RenderThread" in txt else
+                      "HandlerThread" if "HandlerThread.run" in txt else "")
+        trig["tombstones"].append({"name": x, **hd})
+    ev = evidence(f"fdl-{v}-{rep}", ev0)
+    a = attempt(f"fdl-{v}", rep, trig, ev, fdl_match, True)
+    a["class"] = [fdl_class(c) for c in ev["crashes"]]
+    tbs = [t for t in trig["tombstones"] if PKG in t.get("Cmdline", "")]
+    if not a["class"] and tbs:
+        a["class"] = ["#15" if "wake event fd" in t["Abort message"] else "#15-epoll" if t["looper"] else "other" for t in tbs]
+        a["match"] = a["match"] or "#15" in a["class"]
+        a["crash"] = True
+    log(f"FDL {v} rep{rep}: class={a['class']} died_in={trig['died_in_step']} tombstones={trig['tombstones']}")
+    save("running")
+    root(f"ip rule del pref 5 uidrange {UID}-{UID} unreachable; ip -6 rule del pref 5 uidrange {UID}-{UID} unreachable")
+    netoff(False)
+    adb(f"am force-stop {PKG}"); time.sleep(3)
+
+
+def fdl():
+    if A.fdl_census:
+        try:
+            fdl_census()
+        except Exception as e:
+            log(f"FDL census failed: {e!r}")
+    for rep in range(1, A.reps + 1):
+        for v in A.fdl_variants.split(","):
+            fdl_attempt(v, rep)
+
+
 # ================= LOG =================
 def log_match(t):
     return ("OutOfMemoryError" in t and re.search(r"CursorWindow|LogDao|getAllLogs|ArrayList", t) is not None) or "CursorWindowAllocationException" in t
@@ -1275,7 +1565,7 @@ def spl():
 
 
 try:
-    {"NS": ns, "UI": ui, "FD": fd, "LOG": logs, "CS": cs, "SPL": spl, "SPD": spd}[A.scenario]()
+    {"NS": ns, "UI": ui, "FD": fd, "FDL": fdl, "LOG": logs, "CS": cs, "SPL": spl, "SPD": spd}[A.scenario]()
     save("done")
 except Exception as e:
     import traceback
