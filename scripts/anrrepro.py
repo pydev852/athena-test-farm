@@ -933,12 +933,14 @@ echo "$P $(ls /proc/$P/task | wc -l) $nd $nr $(grep -E '^(VmRSS|VmHWM|VmSwap)' /
             adb(f"am start -n {PKG}/{ACT}", 30); time.sleep(2)
 
     def go_dns():
+        adb("settings put system user_rotation 0"); time.sleep(1.5)  # portrait for the taps (also one more re-creation)
         ensure_front()
         nodes = uidump()
         n, _ = find(nodes, ["Filtering"])
         if not n:
-            c = [x for x in nodes if x.get("clickable") == "true" and x.get("package") == PKG and x["b"][3] <= H_ * 0.16
-                 and x["b"][0] >= W_ * 0.7]
+            w = max([x["b"][2] for x in nodes] or [W_]); h = max([x["b"][3] for x in nodes] or [H_])
+            c = [x for x in nodes if x.get("clickable") == "true" and x.get("package") == PKG and x["b"][3] <= h * 0.16
+                 and x["b"][0] >= w * 0.7]
             c.sort(key=lambda x: -x["b"][0])
             if not c:
                 NAV["settings_btn_miss"] += 1; return False
@@ -975,6 +977,7 @@ echo "$P $(ls /proc/$P/task | wc -l) $nd $nr $(grep -E '^(VmRSS|VmHWM|VmSwap)' /
             adb(f"cmd uimode night {'yes' if (cyc // int(X['night'])) % 2 else 'no'}"); TRIG["night"] += 1
         time.sleep(ROT)
         if X["dnsn"] != "0" and cyc % int(X["dnsn"]) == 0:
+            rot = 0
             if go_dns():
                 TRIG["dns"] += 1
                 if X["tog"] == "1":
