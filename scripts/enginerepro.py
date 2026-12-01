@@ -23,6 +23,7 @@ connection churn, UDP to an echo server and DNS bursts. Scenarios, each repeated
              out every other cycle (--widen) (--cycles)
   leak       fd/thread census around fast stop/start (--cycles, default 60): A_STOP then A_START with 0-0.4 s gaps under
              load; Athena's fds (total, tun, pipe, socket, anon), threads and tun links every 10 cycles and at the end
+  leakslow   as leak, but each stop waits for tun0 to go down and each start for tun0 up plus 3-5 s (no overlap)
   malformed  crafted packets written into tun0 (scripts/pktinj.c, AF_PACKET as root) for each RFC-audit case; after
              each case a TCP probe checks that the engine still forwards; a dead engine is a HANG (thread stacks with
              debuggerd), then a clear is sent to see whether the main thread blocks (ANR), and the app is restarted
@@ -667,16 +668,22 @@ def fd_census():
     return c
 
 
-def sc_leak(r, cycles=None):
+def sc_leak(r, cycles=None, slow=False):
     cycles = A.cycles if cycles is None else cycles
     p = load_start(cycles * 2 + 90)
     time.sleep(3)
     series = [fd_census()]
     for i in range(cycles):
         am_client(A_STOP)
-        time.sleep(random.uniform(0.0, 0.4))
+        if slow:  # the VPN fully down, then fully up and settled, before the next stop
+            wait_tun(False, 8); time.sleep(1.0)
+        else:
+            time.sleep(random.uniform(0.0, 0.4))
         am_client(A_START)
-        time.sleep(random.uniform(0.2, 1.2))
+        if slow:
+            wait_tun(True, 10); time.sleep(random.uniform(3.0, 5.0))
+        else:
+            time.sleep(random.uniform(0.2, 1.2))
         if i % 10 == 9:
             time.sleep(3)
             ensure_vpn(f"leak cycle {i}")
@@ -686,12 +693,12 @@ def sc_leak(r, cycles=None):
     ensure_vpn("leak end")
     time.sleep(3)
     series.append(fd_census())
-    r.update(cycles=cycles, fd_series=series, fd_before=series[0], fd_after=series[-1])
+    r.update(cycles=cycles, slow=slow, fd_series=series, fd_before=series[0], fd_after=series[-1])
     r["load"] = load_end(p)
 
 
 SC = {"stress": sc_stress, "toggle_am": sc_toggle_am, "toggle_ui": sc_toggle_ui, "clear": sc_clear, "wifi": sc_wifi,
-      "rules": sc_rules, "mixed": sc_mixed, "malformed": sc_malformed, "stop5": sc_stop5, "stop4": sc_stop4, "leak": sc_leak}
+      "rules": sc_rules, "mixed": sc_mixed, "malformed": sc_malformed, "stop5": sc_stop5, "stop4": sc_stop4, "leak": sc_leak, "leakslow": lambda r: sc_leak(r, slow=True)}
 
 # ================= main =================
 log(f"START {sys.argv}")
