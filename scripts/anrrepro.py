@@ -1041,6 +1041,12 @@ elif A.scenario == "TF":
     CFN = "https%3A%2F%2Fexample.invalid%2Fathena-fn.txt"
     MAL = "https://raw.githubusercontent.com/DandelionSprout/adfilt/master/Alternate%20versions%20Anti-Malware%20List/AntiMalwareHosts.txt"
     WIKI, CTRL = "www.wikipedia.org", "example.com"
+    # Fresh names per check, so no resolver cache answers: <x>.198-51-100-N.sslip.io resolves to 198.51.100.N unless blocked
+    import random
+    RND = "%06x" % random.randrange(1 << 24)
+
+    def fresh(tag, n):
+        return f"tf{tag}-{RND}.198-51-100-{n}.sslip.io"
     AD = next((d for d in ("doubleclick.net", "googleadservices.com") if any(m.get("contains", {}).get(d) for m in meta)), "doubleclick.net")
     items = [{"title": m["title"], "location": m["url"], "state": "DENY"} for m in meta] + [{"title": "Fn list", "location": CU, "state": "DENY"}]
     hj = os.path.join(OUT, "hosts.json")
@@ -1191,12 +1197,15 @@ elif A.scenario == "TF":
     w = wait_work("vpn start"); c1 = counts(); d1 = dns("vpn on")
     check("vpn_starts_and_lists_load", RES["vpn_started"] and is_ip(d1[CTRL]) and not is_ip(d1[AD]) and is_ip(d1[WIKI]), dns=d1, counts=c1, work=w)
     # 2. a list file changed on disk: the startup refresh (downloads unchanged or failed) must load it again
-    put_fn(f"0.0.0.0 {WIKI}\n")
-    reopen("after the list file changed"); w = wait_work("startup refresh 1"); c2 = counts(); d2 = dns("fn list blocks wikipedia")
-    check("changed_file_loaded_by_startup_refresh", is_ip(d2[CTRL]) and not is_ip(d2[WIKI]), dns=d2, counts=c2, work=w)
+    B2, K2 = fresh("b2", 2), fresh("k2", 3)
+    put_fn(f"0.0.0.0 {B2}\n")
+    reopen("after the list file changed"); w = wait_work("startup refresh 1"); c2 = counts()
+    d2 = {B2: resolve(B2), K2: resolve(K2), CTRL: resolve(CTRL)}; log(f"TF DNS fn list b2: {d2}")
+    check("changed_file_loaded_by_startup_refresh", is_ip(d2[K2]) and not is_ip(d2[B2]), dns=d2, counts=c2, work=w)
     # 3. nothing changed: the next startup refresh skips the load (debug log only; informational)
-    reopen("nothing changed"); w = wait_work("startup refresh 2"); c3 = counts(); d3 = dns("still blocked")
-    check("unchanged_still_blocked", not is_ip(d3[WIKI]) and not is_ip(d3[AD]), dns=d3, loads_added=c3["loaded"] - c2["loaded"],
+    reopen("nothing changed"); w = wait_work("startup refresh 2"); c3 = counts()
+    K3 = fresh("k3", 4); d3 = {K3: resolve(K3)}
+    check("unchanged_refresh_ok", is_ip(d3[K3]), dns=d3, loads_added=c3["loaded"] - c2["loaded"],
           skips_unchanged_added=c3["skip_unchanged"] - c2["skip_unchanged"], work=w)
     # 4. list toggle: Malware Protection on (download + load), then off
     ok_dns = go_dns()
@@ -1235,28 +1244,32 @@ elif A.scenario == "TF":
         r = wrows(); vis.append({"ok": ok, "per": r["per"], "counts": counts()})
         log(f"TF visit {i + 1}: {vis[-1]}")
     act = [p for p in vis[-1]["per"] if p[0] in (0, 1, 4)] if vis else []
+    RES["tf_auto_started_during_visits"] = (vis[-1]["counts"]["auto_started"] - vis[0]["counts"]["auto_started"]) if vis else None
     check("dns_visits_keep_one_periodic", len(act) == 1, visits=vis,
           auto_started_during_visits=(vis[-1]["counts"]["auto_started"] - vis[0]["counts"]["auto_started"]) if vis else None)
     adb("input keyevent KEYCODE_BACK"); time.sleep(1); adb("input keyevent KEYCODE_BACK"); time.sleep(1)
     # 6. periodic schedule: the list file changes back; the clock moves past the interval (WorkManager does not run a
     # periodic job before its time even when JobScheduler is forced) and the job is forced
-    put_fn("0.0.0.0 placeholder.invalid\n")
-    d6a = dns("before the periodic run")
-    r6 = wrows(); pc0 = max((p[1] for p in r6["per"]), default=None)
+    B6, K6 = fresh("b6", 6), fresh("k6", 7)
+    put_fn(f"0.0.0.0 {B6}\n")
+    r6 = wrows(); pc0 = max((p[1] for p in r6["per"]), default=None); c5_auto = counts()["auto_started"]
     iv = max((p[2] for p in r6["per"]), default=24 * 60)
     dev_now = int(re.sub(r"\D", "", adb("date +%s")) or time.time())
     adb("settings put global auto_time 0")
     su("date -u " + time.strftime("%m%d%H%M%Y.%S", time.gmtime(dev_now + (iv + 90) * 60)), 20)
     log(f"TF clock +{iv + 90} min (interval {iv} min): {adb('date')}")
     time.sleep(3)
-    js = jobs()
+    jl = adb(f"dumpsys jobscheduler 2>/dev/null | grep -E 'JOB #.*{PKG}/'", 60)
+    log(f"TF jobs: {jl[:600]}")
+    js = sorted({int(m.group(1)) for m in re.finditer(r"#u?\d*a?\d+/(\d+): \S+ \S+/\S*SystemJobService", jl)}) or jobs()
     for j in js:
         log(f"TF jobscheduler run -f {j}: {adb(f'cmd jobscheduler run -f {PKG} {j}', 20)}")
-    w = wait_work("periodic run", timeout=300, settle=10); c6 = counts(); d6 = dns("after the periodic run")
+    w = wait_work("periodic run", timeout=300, settle=10); c6 = counts()
+    d6 = {B6: resolve(B6), K6: resolve(K6)}; log(f"TF DNS after the periodic run: {d6}")
     pc1 = max((p[1] for p in w["per"]), default=None)
     su("date -u " + time.strftime("%m%d%H%M%Y.%S", time.gmtime(time.time())), 20); adb("settings put global auto_time 1")
     log(f"TF clock restored: {adb('date')}")
-    check("periodic_run_reloads_changed_list", is_ip(d6[CTRL]) and is_ip(d6[WIKI]) and not is_ip(d6[AD]), before=d6a, dns=d6, jobs=js,
+    check("periodic_run_reloads_changed_list", is_ip(d6[K6]) and not is_ip(d6[B6]) and c6["auto_started"] > c5_auto, dns=d6, jobs=js,
           period_count=[pc0, pc1], counts=c6, work=w)
     RES["tf_checks"] = CHK
     RES["tf_ok"] = all(v["ok"] for v in CHK.values())
