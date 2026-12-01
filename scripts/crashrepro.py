@@ -3,7 +3,7 @@
 old and a new build, and record for every attempt whether the crash came (logcat crash buffer, am_crash/am_anr events,
 dropbox data_app_crash/data_app_anr) plus the evidence that the trigger happened.
 
-usage: crashrepro.py --apk athena.apk --build TAG --scenario NS|UI|FD|LOG --out DIR [--reps 3]
+usage: crashrepro.py --apk athena.apk --build TAG --scenario NS|UI|FD|LOG|CS|SPL|SPD --out DIR [--reps 3]
 
 Scenarios
   NS   7325d552 ForegroundServiceStartNotAllowedException in NetworkSpeedMonitorService.onCreate (startForeground)
@@ -24,6 +24,12 @@ Scenarios
        VPN on, uploads through tun0 while ACTION_CLEAR_SESSIONS is sent in a tight loop (scripts/cs/cl7.sh)
   LOG  1308a29c OutOfMemoryError in LogDao.getAllLogs: logs on, the logs table filled with N rows (scaled to the heap
        limit), VPN on, Home > menu > Logs
+  SPD  7325d552 (#13) natural trigger: speed monitor on, firewall off, no VPN consent; the app's own FGS start; battery
+       "Restricted" (appops RUN_ANY_IN_BACKGROUND ignore, what Settings writes) demotes the FGS when the app is in the
+       background; restriction lifted ("Optimized"); `am kill` (background kill, cannot kill an FGS process); the sticky
+       restart runs onCreate -> startForeground with the allow state reset. Variants rs-bg, rs-top, rs-keep and controls
+       ctl-free (no restriction), ctl-consent (ACTIVATE_VPN allow), ctl-allowlist (battery exemption before the kill),
+       ctl-nokill (no kill: idle stop). No root in the trigger; root only writes the networkSpeedMonitor setting.
   SPL  ANR #12 "Input dispatching timed out ... No focused window": MainActivity keeps the splash
        (setKeepOnScreenCondition) until the installed-app list is loaded, and on Android 12+ a window gets input focus
        only after its first frame. --spl-dir dummy APKs (scripts/dummyapks.py, a phone-like app count) are installed
@@ -45,7 +51,9 @@ D = "/data/local/tmp/cr"
 ap = argparse.ArgumentParser()
 ap.add_argument("--apk", required=True)
 ap.add_argument("--build", required=True)
-ap.add_argument("--scenario", required=True, choices=["NS", "UI", "FD", "LOG", "CS", "SPL"])
+ap.add_argument("--scenario", required=True, choices=["NS", "UI", "FD", "LOG", "CS", "SPL", "SPD"])
+ap.add_argument("--spd-variants", default="rs-bg,rs-top,rs-keep,ctl-free,ctl-consent,ctl-allowlist,ctl-nokill")
+ap.add_argument("--spd-loop", type=int, default=150, help="SPD: s to watch for the loop's 2nd crash (rep 1 of a hit)")
 ap.add_argument("--out", required=True)
 ap.add_argument("--reps", type=int, default=3)
 ap.add_argument("--rows", type=int, default=0, help="LOG: rows (0 = scale 1,000,000 to the heap growth limit / 192 MB)")
@@ -598,6 +606,137 @@ def ns():
         adb(f"am force-stop {PKG}")
 
 
+# ================= SPD (bug #13, natural trigger) =================
+RUNANY = "RUN_ANY_IN_BACKGROUND"
+SPD_RESTRICT = {"rs-bg", "rs-top", "rs-keep", "ctl-consent", "ctl-allowlist", "ctl-nokill"}
+
+
+def spd_match(t):
+    return ns_match(t) and "startForeground" in t and "onCreate" in t
+
+
+def spd_state():
+    """the speed service's ServiceRecord fields; {} when there is no record (isForeground is printed only when true or
+    foregroundId != 0, so a missing key means false)"""
+    o = svc_dump()
+    if "ServiceRecord{" not in o:
+        return {}
+    def g(k):
+        m = re.search(rf"(?:^|\s){k}=(\S+)", o, re.M)
+        return m.group(1) if m else None
+    return {"isForeground": g("isForeground") or "false", "startRequested": g("startRequested"),
+            "startForegroundCount": g("startForegroundCount"), "crashCount": g("crashCount"),
+            "restartCount": g("restartCount"), "app": (g("app") or "")[:60],
+            "allow": [l.strip()[:170] for l in o.splitlines() if re.search(r"[Aa]llowStart|infoAllowStartForeground", l)][:5]}
+
+
+def spd_sys():
+    pat = (r"NetworkSpeedMonitorService|Background started FGS|not allowed due to bg restriction|Stopping service due to app idle"
+           r"|Scheduling restart|bg-restricted app|Service crashed")
+    return [l[-240:] for l in adb("logcat -d -b system -v threadtime", 60).splitlines()
+            if re.search(pat, l) and (PKG in l or "NetworkSpeed" in l)][:25]
+
+
+def spd_fatals():
+    return len(re.findall(r"Unable to create service \S*NetworkSpeedMonitorService", adb("logcat -d -b crash", 30)))
+
+
+def spd_wait(secs, n=1, until_restart=False):
+    """s until n FATALs of the service are in the crash buffer (or, with until_restart, until its process restarted)"""
+    t = time.time()
+    while time.time() - t < secs:
+        time.sleep(3)
+        if spd_fatals() >= n:
+            time.sleep(2); return round(time.time() - t, 1)
+        if until_restart and any(re.search(r"Start proc .*NetworkSpeedMonitorService", l) for l in spd_sys()):
+            time.sleep(5); return round(time.time() - t, 1)
+    return None
+
+
+def spd_kill(trig, key):
+    p = pid()
+    trig[key + "_cmd"] = adb(f"am kill {PKG}")[-120:]
+    time.sleep(2)
+    trig[key] = bool(p) and pid() != p
+    return trig[key]
+
+
+def spd_attempt(variant, rep):
+    consent = variant == "ctl-consent"
+    adb(f"am force-stop {PKG}")
+    adb(f"appops set {PKG} {RUNANY} allow"); adb(f"dumpsys deviceidle whitelist -{PKG}")
+    adb(f"appops set {PKG} ACTIVATE_VPN {'allow' if consent else 'default'}")
+    time.sleep(2)
+    ev0 = evidence_begin()
+    trig = {"fas_enabled": adb("settings get global forced_app_standby_enabled"),
+            "appop_vpn": adb(f"appops get {PKG} ACTIVATE_VPN")[-60:]}
+
+    def give_up(why):
+        trig["invalid"] = why
+        return attempt(variant, rep, trig, evidence(f"spd-{variant}-{rep}", ev0), spd_match)
+
+    adb(f"am start -W -n {PKG}/{ACT}", 60); time.sleep(10)
+    trig["after_launch"] = s = spd_state(); trig["vpn_up"] = bool(vpns())
+    if not s or s["isForeground"] != "true" or trig["vpn_up"]:
+        return give_up("precondition: speed FGS not up after launch, or a VPN is up")
+    if variant == "rs-top":
+        adb(f"appops set {PKG} {RUNANY} ignore"); time.sleep(2)        # Battery > Restricted while Athena is on top
+    adb("input keyevent KEYCODE_HOME"); time.sleep(8)                  # past the 5 s visibility grace
+    trig["focus"] = focus()[-100:]
+    if variant in SPD_RESTRICT and variant != "rs-top":
+        adb(f"appops set {PKG} {RUNANY} ignore"); time.sleep(4)        # Battery > Restricted from Settings, Athena in bg
+    trig["after_restrict"] = s = spd_state()
+    if variant in SPD_RESTRICT and (not s or s["isForeground"] == "true"):
+        return give_up("not demoted (record gone or still foreground)")
+    if variant != "rs-keep" and variant in SPD_RESTRICT:
+        adb(f"appops set {PKG} {RUNANY} allow")                        # back to Optimized
+    if variant == "ctl-allowlist":
+        adb(f"dumpsys deviceidle whitelist +{PKG}")                    # Unrestricted
+    time.sleep(2)
+    trig["runany"] = adb(f"appops get {PKG} {RUNANY}")[-60:]
+
+    if variant == "ctl-nokill":
+        trig["crash_after_s"] = spd_wait(100)
+    elif variant == "rs-keep":
+        # phase 1: killed while still Restricted; the restart's startForeground should be silently ignored
+        if not spd_kill(trig, "killed1"):
+            return give_up("am kill did not kill the demoted process")
+        trig["phase1_s"] = spd_wait(45, until_restart=True)
+        trig["phase1_fatals"] = spd_fatals(); trig["phase1_state"] = spd_state(); trig["phase1_sys"] = spd_sys()
+        adb(f"appops set {PKG} {RUNANY} allow"); time.sleep(3)         # phase 2: Optimized, then the next kill
+        if not spd_kill(trig, "killed"):
+            return give_up("phase 2: no process to kill (service gone after phase 1)")
+        trig["crash_after_s"] = spd_wait(90, n=trig["phase1_fatals"] + 1)
+    else:
+        killed = spd_kill(trig, "killed")
+        if not killed and variant != "ctl-free":
+            return give_up("am kill did not kill the process")
+        trig["crash_after_s"] = spd_wait(90)
+    if trig.get("crash_after_s") and rep == 1 and A.spd_loop:
+        trig["second_crash_after_s"] = spd_wait(A.spd_loop, n=spd_fatals() + 1)
+    trig["end_state"] = spd_state()
+    trig["sys"] = spd_sys()
+    trig["athena"] = [l[-200:] for l in adb("logcat -d -b main -v threadtime", 60).splitlines()
+                      if re.search(r"NetworkSpeedMonitorService|not allowed to start in foreground", l)][:10]
+    trig["proc_events"] = [l[-160:] for l in adb("logcat -d -b events -v threadtime", 60).splitlines()
+                           if PKG in l and re.search(r"am_proc_start|am_kill|am_crash|am_stop_idle_service", l)][:12]
+    a = attempt(variant, rep, trig, evidence(f"spd-{variant}-{rep}", ev0), spd_match)
+    adb(f"am force-stop {PKG}"); adb(f"appops set {PKG} {RUNANY} allow"); adb(f"dumpsys deviceidle whitelist -{PKG}")
+    return a
+
+
+def spd():
+    ok = ds_set_bools({"networkSpeedMonitor": True, "startOnBoot": False})
+    INFO["spd"] = {"setting_written": ok, "sdk": SDK}
+    if not ok:
+        save("fail: networkSpeedMonitor not written"); return
+    for v in [x.strip() for x in A.spd_variants.split(",") if x.strip()]:
+        for rep in range(1, A.reps + 1):
+            spd_attempt(v, rep)
+            time.sleep(3)
+    adb(f"appops set {PKG} ACTIVATE_VPN allow")
+
+
 # ================= UI =================
 def ui_match(t):
     # release frames are obfuscated: the Constraints() message identifies it ("maxWidth(-N) must be >= than minWidth(0)")
@@ -1136,7 +1275,7 @@ def spl():
 
 
 try:
-    {"NS": ns, "UI": ui, "FD": fd, "LOG": logs, "CS": cs, "SPL": spl}[A.scenario]()
+    {"NS": ns, "UI": ui, "FD": fd, "LOG": logs, "CS": cs, "SPL": spl, "SPD": spd}[A.scenario]()
     save("done")
 except Exception as e:
     import traceback
