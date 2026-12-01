@@ -30,7 +30,7 @@ Scenarios
        before Athena. Per rep (variants in --spl-variants): ctl = Settings launched the same way (environment baseline),
        first = pm clear + launch, cold = kill -9 + launch, BACK at --spl-offs s after `am start` (ungated, as a user);
        cold-w = `am start -W`, then BACK (negative control); *-gated = one BACK once `dumpsys input` FocusedWindows shows
-       MainActivity (negative control). Each attempt is one device script (scripts/spl/spl.sh, device times); timings
+       MainActivity (negative control); cold-p = as cold with a plain `am start -n`. Each attempt is one device script (scripts/spl/spl.sh, device times); timings
        from logcat -b all: START, am_proc_start, wm_on_create/resume, viewroot_draw_event "Canceling draw", Displayed,
        input_focus "Focus request"/"Focus entering". E = launch -> Focus entering; W_i = focus - key_i; predicted ANR
        when a W_i >= 5 s x ro.hw_timeout_multiplier. Hit = am_anr for Athena with "No focused window" / "does not have a
@@ -57,7 +57,7 @@ ap.add_argument("--spl-dir", default="", help="SPL: directory of dummy APKs to i
 ap.add_argument("--spl-apps", type=int, default=300, help="SPL: how many of them")
 ap.add_argument("--spl-spin", type=int, default=0, help="SPL: busy shell loops during the attempts (a slower phone)")
 ap.add_argument("--spl-offs", default="1 3 5 7 9 11", help="SPL: BACK offsets (s) after am start, ungated variants")
-ap.add_argument("--spl-variants", default="ctl,first,first-gated,cold,cold-w,cold-gated")
+ap.add_argument("--spl-variants", default="ctl,first,first-gated,cold,cold-p,cold-w,cold-gated")
 ap.add_argument("--spl-tmax", type=int, default=45, help="SPL: s to wait for Displayed after the launch")
 A = ap.parse_args()
 
@@ -967,7 +967,7 @@ def spl_parse(lines, tl, target):
                 m["draw_after_cancel"] = ts
         elif "Displayed " in l and tp in l and m["displayed"] is None:
             m["displayed"] = ts
-            d = re.search(r": \+(?:(\d+)m)?(?:(\d+)s)?(?:(\d+)ms)?", l)
+            d = re.search(r": \+(?:(\d+)m(?!s))?(?:(\d+)s)?(?:(\d+)ms)?", l)
             if d:
                 m["displayed_ms"] = int(d.group(1) or 0) * 60000 + int(d.group(2) or 0) * 1000 + int(d.group(3) or 0)
         elif "Waiting because no window has focus" in l:
@@ -995,9 +995,9 @@ def spl_parse(lines, tl, target):
 
 def spl_attempt(variant, rep, T, seen):
     target = "settings" if variant == "ctl" else "athena"
-    mode = "gated" if variant.endswith("-gated") else "waitw" if variant.endswith("-w") else "keys"
+    mode = "gated" if variant.endswith("-gated") else "waitw" if variant.endswith("-w") else "plain" if variant.endswith("-p") else "keys"
     offs = "0" if mode == "waitw" else A.spl_offs
-    snap = 1 if rep == 1 and mode == "keys" else 0
+    snap = 1 if rep == 1 and mode != "gated" else 0
     pre = {}
     # state
     adb("input keyevent KEYCODE_HOME"); time.sleep(1)
@@ -1070,7 +1070,8 @@ def spl_attempt(variant, rep, T, seen):
            "anr": [dict(a, t=round(a["t"] - t0, 3)) for a in m["anr"]], "anr_in": [(round(a - t0, 3), b) for a, b in m["anr_in"]][:4],
            "anr_in_mainactivity": mainact, "cls": cls, "noise": len(noise), "loadpackages_called": m["loadpackages"],
            "athena_lines": m["athena_lines"][:12], "skipped_frames": m["skipped"][:8], "traces": tr,
-           "snap": [l[5:] for l in out.splitlines() if l.startswith("SNAP")][:20], "gate": [l for l in out.splitlines() if "gate-" in l]}
+           "snap": [l[5:] for l in out.splitlines() if l.startswith("SNAP")][:24],
+           "diag": [l[5:] for l in out.splitlines() if l.startswith("DIAG")][:100], "gate": [l for l in out.splitlines() if "gate-" in l]}
     if rec["E"] is None and m["displayed"]:
         rec["E_src"] = "no input_focus event"
     open(os.path.join(OUT, "crash", f"{tag}-keylines.txt"), "w").write("\n".join(
@@ -1095,7 +1096,7 @@ def spl_prime():
     adb(f"am start -n {PKG}/{ACT}", 60)
     t = time.time(); ok = False
     while time.time() - t < A.spl_tmax:
-        if re.search(re.escape(PKG) + r"/.*MainActivity", adb("dumpsys input 2>/dev/null | grep -A3 FocusedWindows", 30)):
+        if re.search(r"name='.*" + re.escape(PKG) + r"/.*MainActivity", adb("dumpsys input 2>/dev/null | grep -m1 -A1 'FocusedWindows:'", 30)):
             ok = True; break
         time.sleep(1)
     time.sleep(10)
