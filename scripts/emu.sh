@@ -3,6 +3,7 @@
 # Installs the system image (and optionally an older emulator build), creates an AVD and boots it headless. Writes
 # <outdir>/boot.json, and on a boot timeout also the device's logcat, getprop and dmesg (adb works before boot
 # completes), so images that never finish booting can be diagnosed. Exit 0 = booted, 3 = no boot.
+# FARM_EMU_CORES / FARM_EMU_RAM (MB) override the AVD's 3 cores / 4096 MB.
 set -u
 API=$1 ARCH=$2 TGT=$3 GPU=$4 EB=$5 BT=$6 OUT=$7
 mkdir -p "$OUT"
@@ -33,7 +34,7 @@ echo "avdmanager rc=$?"; tr "\r" "\n" < "$OUT/avdmanager.log" | grep -v "%" | ta
 ls -la "$ANDROID_AVD_HOME"
 CFG=$ANDROID_AVD_HOME/t.avd/config.ini
 sed -i -E '/^(hw.ramSize|hw.cpu.ncore|disk.dataPartition.size|hw.keyboard)=/d' "$CFG"
-printf 'hw.ramSize=4096\nhw.cpu.ncore=3\ndisk.dataPartition.size=6G\nhw.keyboard=yes\n' >> "$CFG"
+printf 'hw.ramSize=%s\nhw.cpu.ncore=%s\ndisk.dataPartition.size=6G\nhw.keyboard=yes\n' "${FARM_EMU_RAM:-4096}" "${FARM_EMU_CORES:-3}" >> "$CFG"
 cp "$CFG" "$OUT/avd-config.ini"
 adb start-server >/dev/null 2>&1
 nohup "$SDK/emulator/emulator" -avd t -no-window -gpu "$GPU" -no-snapshot -noaudio -no-boot-anim -accel on \

@@ -24,6 +24,17 @@ Scenarios
        VPN on, uploads through tun0 while ACTION_CLEAR_SESSIONS is sent in a tight loop (scripts/cs/cl7.sh)
   LOG  1308a29c OutOfMemoryError in LogDao.getAllLogs: logs on, the logs table filled with N rows (scaled to the heap
        limit), VPN on, Home > menu > Logs
+  SPL  ANR #12 "Input dispatching timed out ... No focused window": MainActivity keeps the splash
+       (setKeepOnScreenCondition) until the installed-app list is loaded, and on Android 12+ a window gets input focus
+       only after its first frame. --spl-dir dummy APKs (scripts/dummyapks.py, a phone-like app count) are installed
+       before Athena. Per rep (variants in --spl-variants): ctl = Settings launched the same way (environment baseline),
+       first = pm clear + launch, cold = kill -9 + launch, BACK at --spl-offs s after `am start` (ungated, as a user);
+       cold-w = `am start -W`, then BACK (negative control); *-gated = one BACK once `dumpsys input` FocusedWindows shows
+       MainActivity (negative control). Each attempt is one device script (scripts/spl/spl.sh, device times); timings
+       from logcat -b all: START, am_proc_start, wm_on_create/resume, viewroot_draw_event "Canceling draw", Displayed,
+       input_focus "Focus request"/"Focus entering". E = launch -> Focus entering; W_i = focus - key_i; predicted ANR
+       when a W_i >= 5 s x ro.hw_timeout_multiplier. Hit = am_anr for Athena with "No focused window" / "does not have a
+       focused window"; no-focus ANRs of other packages in the attempt = noise.
 """
 import argparse, json, os, re, sqlite3, subprocess, sys, threading, time
 
@@ -34,7 +45,7 @@ D = "/data/local/tmp/cr"
 ap = argparse.ArgumentParser()
 ap.add_argument("--apk", required=True)
 ap.add_argument("--build", required=True)
-ap.add_argument("--scenario", required=True, choices=["NS", "UI", "FD", "LOG", "CS"])
+ap.add_argument("--scenario", required=True, choices=["NS", "UI", "FD", "LOG", "CS", "SPL"])
 ap.add_argument("--out", required=True)
 ap.add_argument("--reps", type=int, default=3)
 ap.add_argument("--rows", type=int, default=0, help="LOG: rows (0 = scale 1,000,000 to the heap growth limit / 192 MB)")
@@ -42,6 +53,12 @@ ap.add_argument("--flood-secs", type=int, default=420)
 ap.add_argument("--fd-limit", type=int, default=0, help="FD: lower Athena's open-files limit to N (both builds alike) so the leak reaches it sooner")
 ap.add_argument("--fd-back", type=int, default=0, help="FD: 1 = destroy the activity (BACK) before the flood, so the relaunch's first new fd is the window's InputChannel (#10 path)")
 ap.add_argument("--cs-secs", type=int, default=300, help="CS: seconds of the clear-sessions loop per attempt")
+ap.add_argument("--spl-dir", default="", help="SPL: directory of dummy APKs to install before Athena")
+ap.add_argument("--spl-apps", type=int, default=300, help="SPL: how many of them")
+ap.add_argument("--spl-spin", type=int, default=0, help="SPL: busy shell loops during the attempts (a slower phone)")
+ap.add_argument("--spl-offs", default="1 3 5 7 9 11", help="SPL: BACK offsets (s) after am start, ungated variants")
+ap.add_argument("--spl-variants", default="ctl,first,first-gated,cold,cold-w,cold-gated")
+ap.add_argument("--spl-tmax", type=int, default=45, help="SPL: s to wait for Displayed after the launch")
 A = ap.parse_args()
 
 OUT = os.path.abspath(A.out)
@@ -417,6 +434,26 @@ def prep_device():
         adb(c)
 
 
+def spl_install_dummies():
+    """before Athena is installed, so its package receivers see none of it"""
+    fs = sorted(f for f in os.listdir(A.spl_dir) if f.endswith(".apk"))[:A.spl_apps] if A.spl_dir and os.path.isdir(A.spl_dir) else []
+    t = time.time()
+    before = len(adb("pm list packages -3", 60).splitlines())
+    if fs:
+        adb("rm -rf /data/local/tmp/spl && mkdir -p /data/local/tmp/spl")
+        for f in fs:
+            adbx(["push", os.path.join(A.spl_dir, f), "/data/local/tmp/spl/"], 60)
+        o = adb("n=0; f=0; for a in /data/local/tmp/spl/*.apk; do if pm install -r -t \"$a\" >/dev/null 2>&1; then n=$((n+1)); "
+                "else f=$((f+1)); fi; done; echo ok=$n fail=$f; rm -rf /data/local/tmp/spl", 2400)
+    else:
+        o = "no dummy APKs"
+    after = len(adb("pm list packages -3", 60).splitlines())
+    INFO["spl_dummies"] = {"files": len(fs), "install": o[-80:], "user_pkgs_before": before, "user_pkgs_after": after,
+                           "all_pkgs": len(adb("pm list packages", 60).splitlines()), "secs": round(time.time() - t, 1)}
+    log(f"SPL dummies: {INFO['spl_dummies']}")
+    log(f"broadcast idle: {adb('am wait-for-broadcast-idle', 300)[-120:]}")
+
+
 log(f"START {sys.argv}")
 adbx(["wait-for-device"], 120)
 prep_device()
@@ -431,6 +468,8 @@ adb(f"mkdir -p {D} && chmod 777 {D}")
 if os.path.exists(os.path.join(HERE, "synflood")):
     log(f"push synflood: {adbx(['push', os.path.join(HERE, 'synflood'), f'{D}/synflood'], 60)}")
     adb(f"chmod 755 {D}/synflood")
+if A.scenario == "SPL":
+    spl_install_dummies()
 log(f"install: {adbx(['install', '-r', '-g', A.apk], 300)[-200:]}")
 pk = re.findall(r"package:(\S+)", adb("pm list packages com.kin.athena"))
 mm = [(p, pkg_uid(p)) for p in pk if pkg_uid(p)]
@@ -858,8 +897,245 @@ def logs():
         attempt("logs", rep, trig, evidence(f"log-{rep}", ev0), log_match)
 
 
+# ================= SPL (ANR #12, no focused window behind the splash hold) =================
+NOFOCUS = re.compile(r"(does not have a focused window|No focused window)", re.I)
+TSRE = re.compile(r"^\s*(\d{9,}\.\d+)\s+(\d+)\s+(\d+)\s+")
+
+
+def spl_anr_traces(seen, base):
+    got = []
+    for fn in root("ls /data/anr 2>/dev/null", 20).split():
+        if fn in seen:
+            continue
+        seen.add(fn)
+        x = root(f"cat /data/anr/{fn}", 60)
+        subj = (re.search(r"^Subject: (.*)$", x, re.M) or [None, ""])[1]
+        if f"Cmd line: {PKG}" not in x:
+            got.append({"file": fn, "subject": subj[:300], "athena": False}); continue
+        open(f"{base}-{fn}.txt", "w").write(x + "\n")
+        sec = x[x.find(f"Cmd line: {PKG}"):]
+        sec = sec[:sec.find("----- end")] if "----- end" in sec else sec
+        blocks = re.split(r'\n(?=")', sec)
+        main = next((b for b in blocks if b.startswith('"main"')), "")
+        mf = [l.strip() for l in main.splitlines() if l.strip().startswith(("at ", "native:", "#"))][:16]
+        kin = []
+        for b in blocks:
+            if b.startswith('"') and "com.kin.athena" in b and not b.startswith('"main"'):
+                fr = [l.strip()[3:] for l in b.splitlines() if l.strip().startswith("at com.kin")][:2]
+                kin.append(f"{b.strip().splitlines()[0][:60]} | {' < '.join(fr)[:200]}")
+        got.append({"file": fn, "subject": subj[:300], "athena": True, "main_state": main.splitlines()[0][:120] if main else "",
+                    "main": mf, "kin_threads": kin[:10]})
+    return got
+
+
+def spl_parse(lines, tl, target):
+    """timings of one attempt from logcat -b all -v epoch; tl = device time of `am start`"""
+    if target == "settings":
+        tp, wpat = "com.android.settings", re.compile(r"com\.android\.settings")
+    else:
+        tp, wpat = PKG, re.compile(r"com\.kin\.athena.*MainActivity|VRI\[MainActivity\]")
+    m = {"start": None, "proc_start": None, "pid": None, "on_create": None, "on_resume": None, "focus_req": None, "focus_in": None,
+         "displayed": None, "displayed_ms": None, "cancel_n": 0, "cancel_first": None, "cancel_last": None, "draw_after_cancel": None,
+         "waits": [], "drops": 0, "launch_timeout": False, "anr": [], "anr_in": [], "loadpackages": 0, "athena_lines": [], "skipped": []}
+    for l in lines:
+        t = TSRE.match(l)
+        if not t:
+            continue
+        ts = float(t.group(1)); pid_ = t.group(2)
+        if ts < tl - 3:
+            continue
+        if m["start"] is None and "START u0" in l and tp in l:
+            m["start"] = ts
+        elif m["proc_start"] is None and target != "settings" and (("am_proc_start" in l and f",{PKG}," in l) or f":{PKG}/" in l and "Start proc" in l):
+            m["proc_start"] = ts
+            p = re.search(r"am_proc_start: \[\d+,(\d+),", l) or re.search(r"Start proc (\d+):", l)
+            m["pid"] = p.group(1) if p else None
+        if "wm_on_create_called" in l and wpat.search(l) and m["on_create"] is None:
+            m["on_create"] = ts
+        elif "wm_on_resume_called" in l and wpat.search(l) and m["on_resume"] is None:
+            m["on_resume"] = ts
+        elif "input_focus" in l and wpat.search(l):
+            if "Focus request" in l and m["focus_req"] is None:
+                m["focus_req"] = ts
+            elif "Focus entering" in l and m["focus_in"] is None:
+                m["focus_in"] = ts
+        elif "viewroot_draw_event" in l and wpat.search(l):
+            if "Canceling draw" in l and m["draw_after_cancel"] is None and m["displayed"] is None:  # first instance only
+                m["cancel_n"] += 1; m["cancel_last"] = ts
+                m["cancel_first"] = m["cancel_first"] or ts
+            elif "after cancel" in l and m["draw_after_cancel"] is None:
+                m["draw_after_cancel"] = ts
+        elif "Displayed " in l and tp in l and m["displayed"] is None:
+            m["displayed"] = ts
+            d = re.search(r": \+(?:(\d+)m)?(?:(\d+)s)?(?:(\d+)ms)?", l)
+            if d:
+                m["displayed_ms"] = int(d.group(1) or 0) * 60000 + int(d.group(2) or 0) * 1000 + int(d.group(3) or 0)
+        elif "Waiting because no window has focus" in l:
+            m["waits"].append((ts, l[t.end():][-200:]))
+        elif "Dropping KEY event because there is no focused window" in l:
+            m["drops"] += 1
+        elif "Launch timeout has expired" in l and tp in l:
+            m["launch_timeout"] = True
+        if "am_anr" in l:
+            a = re.search(r"am_anr\s*:?\s*\[\d+,(\d+),([^,]+),\d+,(.*)\]", l)
+            if a:
+                m["anr"].append({"t": ts, "pid": a.group(1), "pkg": a.group(2), "reason": a.group(3)[:240]})
+        elif re.search(r"\bANR in \S+", l):
+            m["anr_in"].append((ts, l[t.end():][-200:]))
+        if "loadPackages() called" in l:
+            m["loadpackages"] += 1
+        if re.search(r"PackageLoader: (Found|Inserting|Updating display names)|Loaded \d+ apps|ApplicationListState", l):
+            m["athena_lines"].append(f"{ts - tl:+.3f} {l[t.end():][-160:]}")
+        if m["pid"] and pid_ == m["pid"] and "Skipped" in l and "frames" in l:
+            n = re.search(r"Skipped (\d+) frames", l)
+            if n:
+                m["skipped"].append(int(n.group(1)))
+    return m
+
+
+def spl_attempt(variant, rep, T, seen):
+    target = "settings" if variant == "ctl" else "athena"
+    mode = "gated" if variant.endswith("-gated") else "waitw" if variant.endswith("-w") else "keys"
+    offs = "0" if mode == "waitw" else A.spl_offs
+    snap = 1 if rep == 1 and mode == "keys" else 0
+    pre = {}
+    # state
+    adb("input keyevent KEYCODE_HOME"); time.sleep(1)
+    if variant == "ctl":
+        adb("am force-stop com.android.settings")
+    elif variant.startswith("first"):
+        adb(f"am force-stop {PKG}")
+        pre["pm_clear"] = adb(f"pm clear {PKG}", 60)
+        adb(f"pm grant {PKG} android.permission.POST_NOTIFICATIONS"); adb(f"appops set {PKG} ACTIVATE_VPN allow")
+    else:
+        p = pid()
+        pre["killed"] = p
+        if p:
+            root(f"kill -9 {p}")
+    time.sleep(6)
+    pre["loadavg"] = adb("cat /proc/loadavg")
+    pre["pid_before"] = pid()
+    ev0 = evidence_begin()
+    adb("logcat -c", 30)
+    tag = f"spl-{variant}-r{rep}"
+    out = adb(f"sh {D}/spl.sh {target} {mode} '{offs}' {A.spl_tmax} {snap} {PKG} {ACT}", A.spl_tmax + 90)
+    T_ = {}
+    keys = []
+    for l in out.splitlines():
+        x = re.match(r"T (\d+\.\d+) (\S+)(?: (\S+))?", l)
+        if x:
+            if x.group(2).startswith("key") and x.group(3) == "send":
+                keys.append(float(x.group(1)))
+            else:
+                T_.setdefault(x.group(2), float(x.group(1)))
+    tl = T_.get("launch") or time.time()
+    last_key = max(keys) if keys else tl
+    # wait for the first frame (or tmax), then the no-focus timeout of the last key, then the ANR dump
+    t = time.time()
+    while time.time() - t < A.spl_tmax:
+        c = "com.android.settings" if target == "settings" else PKG
+        if f"Displayed {c}" in adb(f"logcat -d -b system 2>/dev/null | grep -m1 'Displayed {c}'", 20):
+            break
+        time.sleep(2)
+    dev_now = float(adb("date +%s.%N | cut -c1-14") or 0) or tl
+    rest = last_key + T + 6 - dev_now
+    if rest > 0:
+        time.sleep(min(rest, 40))
+    time.sleep(4)
+    lc = os.path.join(OUT, "crash", f"{tag}-logcat.txt")
+    adbx(["logcat", "-d", "-v", "epoch", "-b", "all"], 120, lc)
+    lines = open(lc, errors="replace").read().splitlines()
+    m = spl_parse(lines, tl, target)
+    tr = spl_anr_traces(seen, os.path.join(OUT, "crash", tag))
+    ev = evidence(tag, ev0)
+    t0 = m["start"] or tl
+    focus = m["focus_in"]
+    rel = lambda v: round(v - t0, 3) if v else None
+    W = [round(focus - k, 3) if focus else None for k in keys]
+    pred = any(w is not None and w >= T for w in W) or (focus is None and bool(keys))
+    mine = [a for a in m["anr"] if a["pkg"] == (PKG if target == "athena" else "com.android.settings")]
+    hit = any(NOFOCUS.search(a["reason"]) for a in mine)
+    noise = [a for a in m["anr"] if a not in mine and NOFOCUS.search(a["reason"])]
+    mainact = any(re.search(re.escape(PKG) + r"/(com\.kin\.athena)?\.presentation\.MainActivity", x[1]) for x in m["anr_in"])
+    cls = "hit" if hit else "other" if mine else "noise" if noise else "none"
+    rec = {"target": target, "mode": mode, "pre": pre, "script": {k: round(v - t0, 3) for k, v in T_.items()},
+           "keys": [round(k - t0, 3) for k in keys], "W": W, "T": T, "pred_hit": pred,
+           "E": rel(focus), "E_src": "input_focus" if focus else None,
+           "phases": {"proc_start": rel(m["proc_start"]), "on_create": rel(m["on_create"]), "on_resume": rel(m["on_resume"]),
+                      "focus_req": rel(m["focus_req"]), "cancel_first": rel(m["cancel_first"]), "cancel_last": rel(m["cancel_last"]),
+                      "draw_after_cancel": rel(m["draw_after_cancel"]), "displayed": rel(m["displayed"]), "focus_in": rel(focus)},
+           "displayed_ms": m["displayed_ms"], "cancel_draws": m["cancel_n"],
+           "hold_s": round((m["draw_after_cancel"] or m["cancel_last"]) - m["cancel_first"], 3) if m["cancel_first"] else None,
+           "nofocus_waits": [(round(a - t0, 3), b) for a, b in m["waits"]][:6], "key_drops": m["drops"], "launch_timeout": m["launch_timeout"],
+           "anr": [dict(a, t=round(a["t"] - t0, 3)) for a in m["anr"]], "anr_in": [(round(a - t0, 3), b) for a, b in m["anr_in"]][:4],
+           "anr_in_mainactivity": mainact, "cls": cls, "noise": len(noise), "loadpackages_called": m["loadpackages"],
+           "athena_lines": m["athena_lines"][:12], "skipped_frames": m["skipped"][:8], "traces": tr,
+           "snap": [l[5:] for l in out.splitlines() if l.startswith("SNAP")][:20], "gate": [l for l in out.splitlines() if "gate-" in l]}
+    if rec["E"] is None and m["displayed"]:
+        rec["E_src"] = "no input_focus event"
+    open(os.path.join(OUT, "crash", f"{tag}-keylines.txt"), "w").write("\n".join(
+        l for l in lines if re.search(r"START u0|am_proc_start|wm_on_(create|resume)_called|input_focus|viewroot_draw_event|Displayed |"
+                                      r"Waiting because no window|Dropping KEY|am_anr|ANR in |Launch timeout|loadPackages|PackageLoader|"
+                                      r"Loaded \d+ apps|Reason: Input|Subject:", l)) + "\n" + out + "\n")
+    a = {"variant": variant, "rep": rep, "t": round(time.time() - T0, 1), "trigger": rec, "crash": bool(mine), "match": hit, "evidence": ev}
+    INFO["attempts"].append(a)
+    log(f"ATTEMPT {variant} rep{rep}: cls={cls} pred={pred} E={rec['E']} displayed_ms={m['displayed_ms']} hold={rec['hold_s']} "
+        f"cancels={m['cancel_n']} keys={rec['keys']} W={W} anr={[x['pkg'] + ': ' + x['reason'][:90] for x in m['anr']]} "
+        f"loadPackages={m['loadpackages']} phases={rec['phases']}")
+    save("running")
+    # leave: HOME, Athena's process killed with kill -9 (no stopped state; an ANR dialog goes with it)
+    adb("input keyevent KEYCODE_HOME"); time.sleep(1)
+    if target == "athena" and pid():
+        root(f"kill -9 {pid()}")
+    return a
+
+
+def spl_prime():
+    """one full launch so the list is in the DB before cold starts"""
+    adb(f"am start -n {PKG}/{ACT}", 60)
+    t = time.time(); ok = False
+    while time.time() - t < A.spl_tmax:
+        if re.search(re.escape(PKG) + r"/.*MainActivity", adb("dumpsys input 2>/dev/null | grep -A3 FocusedWindows", 30)):
+            ok = True; break
+        time.sleep(1)
+    time.sleep(10)
+    adb("input keyevent KEYCODE_HOME"); time.sleep(2)
+    if pid():
+        root(f"kill -9 {pid()}")
+    log(f"SPL prime: focused={ok} after {round(time.time() - t, 1)} s")
+    return ok
+
+
+def spl():
+    adbx(["push", os.path.join(HERE, "spl", "spl.sh"), f"{D}/spl.sh"], 30)
+    mult = adb("getprop ro.hw_timeout_multiplier").strip()
+    T = 5.0 * (float(mult) if re.match(r"^\d+(\.\d+)?$", mult) else 1.0)
+    INFO["spl"] = {"hw_timeout_multiplier": mult, "T": T, "cpus": adb("nproc"), "spin": A.spl_spin, "offs": A.spl_offs,
+                   "variants": A.spl_variants, "dexopt": adb(f"dumpsys package dexopt | grep -A3 {PKG} | grep -m1 -oE 'status=[a-z-]+'", 60).strip()}
+    root("rm -f /data/anr/* 2>/dev/null")
+    seen = set()
+    if A.spl_spin:
+        for i in range(A.spl_spin):
+            root(f"setsid nohup sh -c \"while :; do :; done\" >/dev/null 2>&1 < /dev/null & echo $! >> {D}/spin.pids", 10)
+        log(f"SPIN {A.spl_spin}: {adb(f'cat {D}/spin.pids')}")
+    log(f"SPL {INFO['spl']}")
+    vs = [v.strip() for v in A.spl_variants.split(",") if v.strip()]
+    try:
+        for rep in range(1, A.reps + 1):
+            primed = False
+            for v in vs:
+                if v.startswith("cold") and not primed:
+                    spl_prime(); primed = True
+                spl_attempt(v, rep, T, seen)
+                if v.startswith("first"):
+                    primed = False
+    finally:
+        if A.spl_spin:
+            root(f"kill -9 $(cat {D}/spin.pids) 2>/dev/null; rm -f {D}/spin.pids", 10)
+
+
 try:
-    {"NS": ns, "UI": ui, "FD": fd, "LOG": logs, "CS": cs}[A.scenario]()
+    {"NS": ns, "UI": ui, "FD": fd, "LOG": logs, "CS": cs, "SPL": spl}[A.scenario]()
     save("done")
 except Exception as e:
     import traceback

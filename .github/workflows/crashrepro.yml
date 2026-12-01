@@ -1,14 +1,15 @@
 name: crashrepro
 
 # Play Console crash reproduction on rooted emulators (scripts/crashrepro.py): NS network speed monitor service start,
-# UI Compose SearchBar at narrow widths, FD fd exhaustion through the VPN, LOG a big logs table on the Logs screen.
+# UI Compose SearchBar at narrow widths, FD fd exhaustion through the VPN, LOG a big logs table on the Logs screen,
+# SPL ANR #12 (no focused window behind the splash hold) with ~300 dummy apps installed.
 # The emulator is started by scripts/emu.sh. Each config runs --reps attempts of its scenario on one emulator.
 
 on:
   workflow_dispatch:
     inputs:
       configs:
-        description: 'JSON list of "tag|api|arch|scenario" (scenario NS, UI, FD, LOG or CS)'
+        description: 'JSON list of "tag|api|arch|scenario" (scenario NS, UI, FD, LOG, CS or SPL)'
         default: '["old-180|35|x86_64|NS"]'
       reps:
         description: "Attempts per scenario variant in each job"
@@ -22,6 +23,12 @@ on:
       extra:
         description: "Extra crashrepro.py arguments"
         default: ""
+      emu_cores:
+        description: "Emulator CPU cores"
+        default: "3"
+      emu_ram:
+        description: "Emulator RAM (MB)"
+        default: "4096"
 
 permissions:
   contents: read
@@ -60,6 +67,8 @@ jobs:
       OUT: out/${{ matrix.id }}
       FARM_API: ${{ matrix.api }}
       FARM_CFG: ${{ matrix.id }}
+      FARM_EMU_CORES: ${{ inputs.emu_cores }}
+      FARM_EMU_RAM: ${{ inputs.emu_ram }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -84,6 +93,7 @@ jobs:
           gh release download "$TAG" -R "$GITHUB_REPOSITORY" -p '*.apk' -D apk
           mv apk/*.apk apk/app.apk
           sha256sum apk/app.apk | tee "$OUT/apk.sha256"
+          if [ "${{ matrix.scenario }}" = SPL ]; then python3 -I scripts/dummyapks.py --out "$RUNNER_TEMP/dummies" --n 300; fi
 
       - name: Boot emulator
         id: boot
@@ -94,7 +104,7 @@ jobs:
         if: steps.boot.outputs.booted == '1'
         timeout-minutes: 60
         run: |
-          python3 -I scripts/crashrepro.py --apk apk/app.apk --build ${{ matrix.tag }} --scenario ${{ matrix.scenario }} --reps ${{ inputs.reps }} --out "$OUT" ${{ inputs.extra }}
+          python3 -I scripts/crashrepro.py --apk apk/app.apk --build ${{ matrix.tag }} --scenario ${{ matrix.scenario }} --reps ${{ inputs.reps }} --out "$OUT" --spl-dir "$RUNNER_TEMP/dummies" ${{ inputs.extra }}
 
       - name: Stop emulator
         if: always()
