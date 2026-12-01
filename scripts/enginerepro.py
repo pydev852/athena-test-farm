@@ -21,6 +21,8 @@ connection churn, UDP to an echo server and DNS bursts. Scenarios, each repeated
              epoll_wait, libathena code paged out (--widen), then ACTION_STOP_VPN on the server (--cycles)
   stop4      #4 trigger from the backup's S20 run: fast server stop / client start under queued uploads, code paged
              out every other cycle (--widen) (--cycles)
+  leak       fd/thread census around fast stop/start (--cycles, default 60): A_STOP then A_START with 0-0.4 s gaps under
+             load; Athena's fds (total, tun, pipe, socket, anon), threads and tun links every 10 cycles and at the end
   malformed  crafted packets written into tun0 (scripts/pktinj.c, AF_PACKET as root) for each RFC-audit case; after
              each case a TCP probe checks that the engine still forwards; a dead engine is a HANG (thread stacks with
              debuggerd), then a clear is sent to see whether the main thread blocks (ANR), and the app is restarted
@@ -651,8 +653,45 @@ def sc_stop4(r, cycles=None):
     r.update(cycles=cycles, stops_seen=stops, ups=ups, restarts=restarts, cold=cold_out[-80:])
     r["load"] = load_end(p)
 
+def fd_census():
+    pid = (adb(f"pidof {PKG}").split() or [""])[0]
+    c = {"pid": pid, "t": round(time.time() - T0, 1)}
+    if not pid:
+        return c
+    fds = root(f"ls -l /proc/{pid}/fd 2>/dev/null").splitlines()
+    c["fds"] = sum(1 for l in fds if "->" in l)
+    for k, pat in (("tun", "/dev/tun"), ("pipe", "pipe:"), ("socket", "socket:"), ("anon", "anon_inode:")):
+        c[k] = sum(1 for l in fds if pat in l)
+    c["threads"] = len(root(f"ls /proc/{pid}/task 2>/dev/null").split())
+    c["tun_links"] = sum(1 for l in adb("ip -o link show 2>/dev/null").splitlines() if " tun" in l)
+    return c
+
+
+def sc_leak(r, cycles=None):
+    cycles = A.cycles if cycles is None else cycles
+    p = load_start(cycles * 2 + 90)
+    time.sleep(3)
+    series = [fd_census()]
+    for i in range(cycles):
+        am_client(A_STOP)
+        time.sleep(random.uniform(0.0, 0.4))
+        am_client(A_START)
+        time.sleep(random.uniform(0.2, 1.2))
+        if i % 10 == 9:
+            time.sleep(3)
+            ensure_vpn(f"leak cycle {i}")
+            series.append(fd_census())
+            log(f"leak census after {i + 1} cycles: {series[-1]}")
+    time.sleep(5)
+    ensure_vpn("leak end")
+    time.sleep(3)
+    series.append(fd_census())
+    r.update(cycles=cycles, fd_series=series, fd_before=series[0], fd_after=series[-1])
+    r["load"] = load_end(p)
+
+
 SC = {"stress": sc_stress, "toggle_am": sc_toggle_am, "toggle_ui": sc_toggle_ui, "clear": sc_clear, "wifi": sc_wifi,
-      "rules": sc_rules, "mixed": sc_mixed, "malformed": sc_malformed, "stop5": sc_stop5, "stop4": sc_stop4}
+      "rules": sc_rules, "mixed": sc_mixed, "malformed": sc_malformed, "stop5": sc_stop5, "stop4": sc_stop4, "leak": sc_leak}
 
 # ================= main =================
 log(f"START {sys.argv}")
