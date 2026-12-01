@@ -33,6 +33,10 @@ Scenarios
       night-th cycle, and every dnsn-th cycle Settings > Filtering (cancel + immediate re-enqueue of the periodic job) with
       quick on/off toggles of Malware/Ad Protection (tog=1); key events focus-gated. Counts WorkManager rows of the update
       worker (workrows.json), explicit GCs, rule loads (debug builds), OOM lines, GC waits, ANR traces.
+  TF  functional check of the blocklist update paths (--extra lp, default builtin, plus a list file only this script changes):
+      VPN start loads the lists, the startup refresh loads a list file changed on disk, a Malware Protection toggle downloads
+      and loads its list (and off unloads it), DNS screen visits keep one periodic job, a forced periodic run (jobscheduler
+      run -f) loads the changed list again. DNS through the VPN as shell uid; results in tf_checks / tf_ok.
 """
 import argparse, json, os, re, subprocess, sys, threading, time
 
@@ -47,7 +51,7 @@ IDLE_SYSCALLS = {"232", "281", "7", "271"}  # x86_64 epoll_wait, epoll_pwait, po
 ap = argparse.ArgumentParser()
 ap.add_argument("--apk", required=True)
 ap.add_argument("--build", required=True)
-ap.add_argument("--scenario", required=True, choices=["AU", "BL", "CS", "PO", "TR"])
+ap.add_argument("--scenario", required=True, choices=["AU", "BL", "CS", "PO", "TR", "TF"])
 ap.add_argument("--out", required=True)
 ap.add_argument("--lists")
 ap.add_argument("--profile", default="real")
@@ -1020,6 +1024,244 @@ echo "$P $(ls /proc/$P/task | wc -l) $nd $nr $(grep -E '^(VmRSS|VmHWM|VmSwap)' /
                      "oom_rules": sum(1 for l in mine if "Out of memory loading the domain rules" in l),
                      "oom_any": sum(1 for l in mine if "OutOfMemoryError" in l)}
     log(f"TR log {RES['tr_log']} work {RES['work']}")
+
+elif A.scenario == "TF":
+    # Functional check of the blocklist update paths (bug14 fixes): the VPN start loads the lists; the startup refresh loads
+    # a list file that changed on disk although no download changed; a skip when nothing changed (debug log); a list
+    # toggle downloads and loads its list and turns the switch on/off; DNS screen visits keep exactly one periodic job;
+    # a forced run of the periodic job loads a changed list again. DNS answers through the VPN (ping as shell uid).
+    X = {"lp": "builtin", "visits": "3"}
+    for kv in filter(None, A.extra.split(",")):
+        k, _, v = kv.partition("=")
+        X[k.strip()] = v.strip()
+    RES["tf"] = dict(X)
+    meta = json.load(open(os.path.join(A.lists, f"meta-{X['lp']}.json")))
+    RES["lists"] = [{"title": m["title"], "lines": m["lines"]} for m in meta]
+    CU = "https://example.invalid/athena-fn.txt"  # never downloads: its file is changed only by this script
+    CFN = "https%3A%2F%2Fexample.invalid%2Fathena-fn.txt"
+    MAL = "https://raw.githubusercontent.com/DandelionSprout/adfilt/master/Alternate%20versions%20Anti-Malware%20List/AntiMalwareHosts.txt"
+    WIKI, CTRL = "www.wikipedia.org", "example.com"
+    AD = next((d for d in ("doubleclick.net", "googleadservices.com") if any(m.get("contains", {}).get(d) for m in meta)), "doubleclick.net")
+    items = [{"title": m["title"], "location": m["url"], "state": "DENY"} for m in meta] + [{"title": "Fn list", "location": CU, "state": "DENY"}]
+    hj = os.path.join(OUT, "hosts.json")
+    json.dump({"hosts": {"enabled": True, "automaticRefresh": False, "items": items, "exceptions": []}}, open(hj, "w"))
+    open(os.path.join(OUT, CFN), "w").write("0.0.0.0 placeholder.invalid\n")
+    F = f"/data/data/{PKG}/files"
+    adbx(["push", hj, f"{D}/hosts.json"], 60)
+    adbx(["push", os.path.join(OUT, CFN), f"{D}/{CFN}"], 60)
+    for m in meta:
+        adbx(["push", os.path.join(A.lists, m["file"]), f"{D}/{m['file']}"], 300)
+    own = su(f"stat -c %u:%g /data/data/{PKG}")
+    cmd = f"mkdir -p {F} && cp {D}/hosts.json {F}/hosts.json && cp {D}/{CFN} {F}/{CFN}"
+    for m in meta:
+        cmd += f" && cp {D}/{m['file']} {F}/{m['file']}"
+    cmd += f" && chown -R {own} {F} && chmod 700 {F} && chmod 600 {F}/* && restorecon -R {F}"
+    log(f"configure: {su(cmd, 120)[-300:]}")
+    import sqlite3
+    WDB = f"/data/data/{PKG}/no_backup/androidx.work.workdb"
+    wq = os.path.join(OUT, "workdb"); os.makedirs(wq, exist_ok=True)
+    CHK = {}
+
+    def check(name, ok, **detail):
+        CHK[name] = {"ok": bool(ok), **detail}
+        log(f"TF CHECK {name}: {'OK' if ok else 'FAIL'} {json.dumps(detail)[:400]}")
+
+    def wrows():
+        """update-worker rows: one-time counts by state, periodic rows (state, period_count, interval min)"""
+        su(f"rm -rf {D}/wq; mkdir {D}/wq; for x in '' -wal; do [ -f {WDB}$x ] && cp {WDB}$x {D}/wq/; done; chmod -R 777 {D}/wq", 30)
+        for x in ("", "-wal"):
+            p = os.path.join(wq, f"androidx.work.workdb{x}")
+            if os.path.exists(p):
+                os.remove(p)
+            adbx(["pull", f"{D}/wq/androidx.work.workdb{x}", p], 60)
+        r = {"t": round(time.time() - T0, 1), "one": {}, "per": []}
+        try:
+            c = sqlite3.connect(os.path.join(wq, "androidx.work.workdb"))
+            for cls, iv, st, pc in c.execute("select worker_class_name, interval_duration, state, period_count from WorkSpec"):
+                if "RuleDatabase" not in cls:
+                    continue
+                if iv:
+                    r["per"].append([st, pc, iv // 60000])
+                else:
+                    r["one"][str(st)] = r["one"].get(str(st), 0) + 1
+            c.close()
+        except Exception as e:
+            r["err"] = repr(e)[:120]
+        return r
+
+    def busy(r):
+        return sum(v for k, v in r["one"].items() if k in ("0", "1", "4")) + sum(1 for p in r["per"] if p[0] == 1)
+
+    def wait_work(label, timeout=300, settle=8):
+        t1 = time.time(); time.sleep(6); r = wrows()
+        while busy(r) and time.time() - t1 < timeout:
+            time.sleep(5); r = wrows()
+        time.sleep(settle)
+        log(f"TF work {label} after {time.time() - t1:.0f}s: {r}")
+        return r
+
+    def resolve(d):
+        for n in athena_vpn(UID):
+            adb(f"su 0 ndc resolver flushnet {n}", 15)
+        o = adb(f"ping -c 1 -W 2 {d} 2>&1 | head -3", 20)
+        m = re.search(r"PING \S+ \(([^)]+)\)", o)
+        return m.group(1) if m else ("unknown host" if "unknown host" in o else o[:60])
+
+    def is_ip(v):
+        return bool(re.match(r"^\d+\.\d+\.\d+\.\d+$", v)) and v not in ("0.0.0.0", "127.0.0.1")
+
+    def dns(label):
+        r = {d: resolve(d) for d in (CTRL, WIKI, AD)}
+        log(f"TF DNS {label}: {r}")
+        return r
+
+    def mylog():
+        """Athena's own log lines of the app pids seen so far (debug builds log the rule loads)"""
+        L_ = open(LOGF, errors="replace").read().splitlines()
+        pids_ = set(re.findall(rf"Start proc (\d+):{re.escape(PKG)}/", "\n".join(L_))) | {adb(f"pidof {PKG}").strip()}
+        return [l for l in L_ if len(l.split()) > 2 and l.split()[1] in pids_ and " Athena" in l]
+
+    def counts():
+        ml = mylog()
+        tot = [int(m.group(1)) for l in ml for m in [re.search(r"Domain rules loaded: (\d+) total", l)] if m]
+        return {"loaded": sum(1 for l in ml if "Domain rules loaded:" in l), "skip": sum(1 for l in ml if "Skipping rebuild" in l),
+                "skip_unchanged": sum(1 for l in ml if "no list file or exception changed" in l),
+                "auto_started": sum(1 for l in ml if "auto-update started" in l), "manual_started": sum(1 for l in ml if "manual update started" in l),
+                "oom": sum(1 for l in ml if "Out of memory loading the domain rules" in l), "last_total": tot[-1] if tot else None}
+
+    def put_fn(body, mtime_now=True):
+        open(os.path.join(OUT, CFN), "w").write(body)
+        adbx(["push", os.path.join(OUT, CFN), f"{D}/{CFN}"], 60)
+        log(f"TF fn list <- {body.strip()}: " + su(f"cp {D}/{CFN} {F}/{CFN}.new && chown {own} {F}/{CFN}.new && chmod 600 {F}/{CFN}.new && "
+                                                    f"mv {F}/{CFN}.new {F}/{CFN} && restorecon {F}/{CFN} && ls -la {F}/{CFN}", 30))
+
+    def reopen(label):
+        # a new MainActivity without saved state, as when the app is opened again
+        adb(f"am start -W -n {PKG}/{ACT} -f 0x10008000", 60); time.sleep(3)
+        log(f"TF reopen {label}: focus={focus()}")
+
+    def go_dns():
+        adb("settings put system user_rotation 0"); time.sleep(1)
+        if PKG not in focus():
+            adb(f"am start -n {PKG}/{ACT}", 30); time.sleep(2)
+        nodes = uidump()
+        n, _ = find(nodes, ["Filtering"])
+        if not n:
+            w = max([x["b"][2] for x in nodes] or [1080]); h = max([x["b"][3] for x in nodes] or [2400])
+            c = [x for x in nodes if x.get("clickable") == "true" and x.get("package") == PKG and x["b"][3] <= h * 0.16 and x["b"][0] >= w * 0.7]
+            c.sort(key=lambda x: -x["b"][0])
+            if not c:
+                return False
+            tap(PKG, c[0], "settings button"); time.sleep(2)
+            nodes = uidump()
+            n, _ = find(nodes, ["Filtering"])
+        if not n:
+            return False
+        tap(PKG, n, "Filtering (DNS screen)"); time.sleep(2.5)
+        return True
+
+    def switch_of(title):
+        """(title node, checked) of the switch in the same row as the title"""
+        nodes = uidump()
+        n, _ = find(nodes, [title])
+        if not n:
+            return None, None
+        cy = (n["b"][1] + n["b"][3]) // 2
+        sw = [x for x in nodes if x.get("checkable") == "true" and x["b"][1] - 80 <= cy <= x["b"][3] + 80]
+        return n, (sw[0].get("checked") == "true") if sw else None
+
+    def scroll_to(title):
+        for _ in range(4):
+            n, st = switch_of(title)
+            if n:
+                return n, st
+            adb("input swipe 540 1700 540 900 400"); time.sleep(1)
+        return None, None
+
+    adb("settings put system accelerometer_rotation 0")
+    t0 = time.time()
+    for i in range(4):
+        b0 = {d: resolve(d) for d in (CTRL, WIKI)}
+        if is_ip(b0[CTRL]):
+            break
+        time.sleep(10)
+    RES["dns_baseline"] = b0; log(f"TF DNS baseline (no VPN): {b0}")
+    # 1. VPN start loads the lists
+    RES["vpn_started"] = start_vpn(PKG, UID)
+    w = wait_work("vpn start"); c1 = counts(); d1 = dns("vpn on")
+    check("vpn_starts_and_lists_load", RES["vpn_started"] and is_ip(d1[CTRL]) and not is_ip(d1[AD]) and is_ip(d1[WIKI]), dns=d1, counts=c1, work=w)
+    # 2. a list file changed on disk: the startup refresh (downloads unchanged or failed) must load it again
+    put_fn(f"0.0.0.0 {WIKI}\n")
+    reopen("after the list file changed"); w = wait_work("startup refresh 1"); c2 = counts(); d2 = dns("fn list blocks wikipedia")
+    check("changed_file_loaded_by_startup_refresh", is_ip(d2[CTRL]) and not is_ip(d2[WIKI]), dns=d2, counts=c2, work=w)
+    # 3. nothing changed: the next startup refresh skips the load (debug log only; informational)
+    reopen("nothing changed"); w = wait_work("startup refresh 2"); c3 = counts(); d3 = dns("still blocked")
+    check("unchanged_still_blocked", not is_ip(d3[WIKI]) and not is_ip(d3[AD]), dns=d3, loads_added=c3["loaded"] - c2["loaded"],
+          skips_unchanged_added=c3["skip_unchanged"] - c2["skip_unchanged"], work=w)
+    # 4. list toggle: Malware Protection on (download + load), then off
+    ok_dns = go_dns()
+    n, st = scroll_to("Malware Protection")
+    files0 = su(f"ls -la {F}", 20)
+    tog = {"dns_screen": ok_dns, "found": bool(n), "before": st}
+    if n and st is False:
+        tap(PKG, n, "toggle Malware Protection on"); time.sleep(3)
+        w = wait_work("toggle on", timeout=300, settle=10)
+        nodes = uidump()
+        tog["dialog"] = [x.get("text") for x in nodes if x.get("text")][:12]
+        b, _ = find(nodes, ["OK", "Done", "Close", "Continue"])  # the download dialog, if it is still open
+        if b:
+            tap(PKG, b, "close the download dialog"); time.sleep(1.5)
+        if not switch_of("Malware Protection")[0]:
+            adb("input keyevent KEYCODE_BACK"); time.sleep(1.5)
+            if not switch_of("Malware Protection")[0]:
+                go_dns()
+        n2, st2 = scroll_to("Malware Protection"); c4 = counts()
+        mf = su(f"ls -la {F}/" + "https%3A%2F%2Fraw.githubusercontent.com%2FDandelionSprout%2Fadfilt%2Fmaster%2FAlternate%2520versions%2520Anti-Malware%2520List%2FAntiMalwareHosts.txt", 20)
+        tog.update({"after_on": st2, "file": mf[-160:], "counts": c4, "work": w})
+        check("toggle_on_downloads_and_loads", st2 is True and "No such file" not in mf and (c4["last_total"] is None or c4["last_total"] > (c3["last_total"] or 0)),
+              **tog)
+        if n2:
+            tap(PKG, n2, "toggle Malware Protection off"); time.sleep(12)
+            n3, st3 = scroll_to("Malware Protection"); c5 = counts()
+            check("toggle_off_unloads", st3 is False and (c5["last_total"] is None or c5["last_total"] < (c4["last_total"] or 1 << 40)),
+                  after_off=st3, counts=c5)
+    else:
+        check("toggle_on_downloads_and_loads", False, **tog, files=files0[-300:])
+    # 5. DNS screen visits: one periodic job stays, no restart per visit
+    vis = []
+    for i in range(int(X["visits"])):
+        adb("input keyevent KEYCODE_BACK"); time.sleep(1.5)
+        ok = go_dns(); time.sleep(4)
+        r = wrows(); vis.append({"ok": ok, "per": r["per"], "counts": counts()})
+        log(f"TF visit {i + 1}: {vis[-1]}")
+    act = [p for p in vis[-1]["per"] if p[0] in (0, 1, 4)] if vis else []
+    check("dns_visits_keep_one_periodic", len(act) == 1, visits=vis,
+          auto_started_during_visits=(vis[-1]["counts"]["auto_started"] - vis[0]["counts"]["auto_started"]) if vis else None)
+    adb("input keyevent KEYCODE_BACK"); time.sleep(1); adb("input keyevent KEYCODE_BACK"); time.sleep(1)
+    # 6. periodic schedule: the list file changes back; the clock moves past the interval (WorkManager does not run a
+    # periodic job before its time even when JobScheduler is forced) and the job is forced
+    put_fn("0.0.0.0 placeholder.invalid\n")
+    d6a = dns("before the periodic run")
+    r6 = wrows(); pc0 = max((p[1] for p in r6["per"]), default=None)
+    iv = max((p[2] for p in r6["per"]), default=24 * 60)
+    dev_now = int(re.sub(r"\D", "", adb("date +%s")) or time.time())
+    adb("settings put global auto_time 0")
+    su("date -u " + time.strftime("%m%d%H%M%Y.%S", time.gmtime(dev_now + (iv + 90) * 60)), 20)
+    log(f"TF clock +{iv + 90} min (interval {iv} min): {adb('date')}")
+    time.sleep(3)
+    js = jobs()
+    for j in js:
+        log(f"TF jobscheduler run -f {j}: {adb(f'cmd jobscheduler run -f {PKG} {j}', 20)}")
+    w = wait_work("periodic run", timeout=300, settle=10); c6 = counts(); d6 = dns("after the periodic run")
+    pc1 = max((p[1] for p in w["per"]), default=None)
+    su("date -u " + time.strftime("%m%d%H%M%Y.%S", time.gmtime(time.time())), 20); adb("settings put global auto_time 1")
+    log(f"TF clock restored: {adb('date')}")
+    check("periodic_run_reloads_changed_list", is_ip(d6[CTRL]) and is_ip(d6[WIKI]) and not is_ip(d6[AD]), before=d6a, dns=d6, jobs=js,
+          period_count=[pc0, pc1], counts=c6, work=w)
+    RES["tf_checks"] = CHK
+    RES["tf_ok"] = all(v["ok"] for v in CHK.values())
+    RES["tf_counts_end"] = counts()
+    phase_end("functional", t0, {"checks": {k: v["ok"] for k, v in CHK.items()}})
 
 # ================= collect =================
 STOP.set()
