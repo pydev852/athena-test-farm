@@ -757,6 +757,16 @@ def sc_load(r, name):
     log(f"{name}: system_server fds {r['sysfd_before']} -> {r['sysfd_after']}, athena {r['athena_fd']}")
 
 
+def sc_cell_load(r, name):
+    """C_<kind><n>[-...]: like L_<mix>, but with Wi-Fi off, so the load runs on the emulator's cellular network"""
+    adb("svc wifi disable"); time.sleep(8)
+    r["net_during"] = adb("dumpsys connectivity | grep -m1 -E 'Active default network|NetworkAgentInfo.*CELLULAR' | head -c 200")
+    try:
+        sc_load(r, "L_" + name[2:])
+    finally:
+        adb("svc wifi enable"); time.sleep(10)
+
+
 def sc_monkey(r, events=6000):
     """UI fuzzing: `monkey -p <pkg>` (touches, motions, navigation, rotations off, no system keys) with light load; crashes
     and ANRs of Athena are caught by Watch like in every scenario; monkey itself keeps going after a crash"""
@@ -1011,7 +1021,7 @@ for rep in range(1, A.reps + 1):
         t = time.time()
         log(f"=== {label} (vpn {up}, pid {w.pid})")
         try:
-            SC[sc](r) if sc in SC else sc_load(r, sc) if sc.startswith("L_") else SC[sc](r)
+            SC[sc](r) if sc in SC else sc_load(r, sc) if sc.startswith("L_") else sc_cell_load(r, sc) if sc.startswith("C_") else SC[sc](r)
         except Exception as ex:  # keep going: a broken scenario must not hide the others
             r["error"] = repr(ex)
             log(f"scenario error {label}: {ex!r}")
