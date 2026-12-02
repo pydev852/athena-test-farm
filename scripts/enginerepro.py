@@ -32,6 +32,10 @@ connection churn, UDP to an echo server and DNS bursts. Scenarios, each repeated
              dialogs, Manage IPs search, Filtering dialogs), with prefilled, typed, cleared and just-changed text
   L_<mix>    120 s of one load mix only, e.g. L_up8-many4 (kinds dl slow up many udp dns), then the TCP probe
   leakslow   as leak, but each stop waits for tun0 to go down and each start for tun0 up plus 3-5 s (no overlap)
+  P_call     phone calls (emulator gsm call: ring, answer, hold, hang up; outgoing; on a 2G data RAT; with data
+             'searching'; with mobile data off) and a VoIP audio session (MODE_IN_COMMUNICATION), on Wi-Fi and on cellular
+             only, under paced call-like UDP and a long TCP download; VPN/cellular state, notifications, windows, toasts,
+             audio mode sampled ~3/s (P_cell / P_wifi: one half only)
   malformed  crafted packets written into tun0 (scripts/pktinj.c, AF_PACKET as root) for each RFC-audit case; after
              each case a TCP probe checks that the engine still forwards; a dead engine is a HANG (thread stacks with
              debuggerd), then a clear is sent to see whether the main thread blocks (ANR), and the app is restarted
@@ -934,6 +938,397 @@ def sc_call(r, cycles=3, away=30, back=30):
         f"vpn_down_events={r['vpn_down_events']} vpn_agents={r['vpn_agents_registered']} notif={notif}")
 
 
+# ---------------- P_call: phone calls and VoIP audio under the VPN (user report: a "VPN disconnect" popup on calls) ----
+PCALL_NUM = "5551%03d"
+# Device-side sampler (root): every ~0.3 s the NetworkAgentInfo lines (VPN/cellular/Wi-Fi state and capabilities) and the
+# call/data state; every 3rd round also the window list (dialogs, toasts), all notifications and the audio mode lines.
+PMON = r'''D=/data/local/tmp/er
+NET=networks
+[ -n "$(dumpsys connectivity networks 2>/dev/null | grep -m1 NetworkAgentInfo)" ] || NET=
+echo "NETARG [$NET]"
+i=0
+while [ -f $D/pmon.run ]; do
+  echo "@ $($D/voipgen now)"
+  dumpsys connectivity $NET 2>/dev/null | grep NetworkAgentInfo | sed "s/^ */N /"
+  dumpsys telephony.registry 2>/dev/null | grep -m6 -E "mCallState=|mDataConnectionState=|mDataConnectionNetworkType=" | sed "s/^ */Y /"
+  if [ $((i % 3)) = 0 ]; then
+    dumpsys window windows 2>/dev/null | grep -E "Window #[0-9]+ Window[{]|mCurrentFocus=" | sed "s/^ */W /"
+    dumpsys notification --noredact 2>/dev/null | grep -E "NotificationRecord[(]|android[.]title=|android[.]text=|ToastRecord" | sed "s/^ */O /"
+    dumpsys audio 2>/dev/null | grep -m6 -iE "^ *(audio )?mode( owner)?[:=]|mMode|mode owner|setMode[(]" | sed "s/^ */A /"
+  fi
+  i=$((i + 1))
+  sleep 0.2
+done
+echo END
+'''
+AUDIOMODE = None
+
+
+def audiomode():
+    """scripts/AudioMode.java -> dex (javac + d8 of the runner's SDK), pushed on first use; '' when it cannot be built"""
+    global AUDIOMODE
+    if AUDIOMODE is None:
+        AUDIOMODE = ""
+        dex = os.path.join(HERE, "audiomode-dex", "classes.dex")
+        try:
+            if not os.path.exists(dex):
+                tmp = os.path.join(HERE, "audiomode-dex"); os.makedirs(tmp, exist_ok=True)
+                subprocess.run(["javac", "--release", "8", "-d", tmp, os.path.join(HERE, "AudioMode.java")], check=True,
+                               capture_output=True, timeout=120)
+                sdk = os.environ.get("ANDROID_HOME") or os.environ.get("ANDROID_SDK_ROOT") or ""
+                bts = sorted(os.listdir(os.path.join(sdk, "build-tools"))) if sdk and os.path.isdir(os.path.join(sdk, "build-tools")) else []
+                d8 = next((os.path.join(sdk, "build-tools", b, "d8") for b in reversed(bts) if os.path.exists(os.path.join(sdk, "build-tools", b, "d8"))), "d8")
+                subprocess.run([d8, "--min-api", "26", "--output", tmp, os.path.join(tmp, "AudioMode.class")], check=True,
+                               capture_output=True, timeout=180)
+            log(f"push audiomode: {adbx(['push', dex, f'{D}/audiomode.dex'], 60)}")
+            AUDIOMODE = f"{D}/audiomode.dex"
+        except Exception as ex:
+            log(f"audiomode tool not available: {ex!r}")
+    return AUDIOMODE
+
+
+SLOWREAD = None
+
+
+def slowread_bin():
+    global SLOWREAD
+    if SLOWREAD is None:
+        b = os.path.join(HERE, "slowread")
+        if not os.path.exists(b):
+            subprocess.run(["gcc", "-O2", "-static", "-o", b, os.path.join(HERE, "slowread.c")], check=True)
+        log(f"push slowread: {adbx(['push', b, f'{D}/slowread'], 60)}")
+        adb(f"chmod 755 {D}/slowread")
+        SLOWREAD = f"{D}/slowread"
+    return SLOWREAD
+
+
+def emu(cmd):
+    o = adbx(["emu"] + cmd.split(), 30)
+    o = " ".join(o.split())[-160:]
+    log(f"emu {cmd}: {o}")
+    return o
+
+
+def tel_test(**kw):
+    """TelephonyTester (debuggable images): override the service state, e.g. data_rat=16 (GSM, no voice+data concurrency,
+    so a call suspends mobile data as on 2G) or action='reset'"""
+    ex = " ".join(f"--es {k} {v}" if isinstance(v, str) else f"--ei {k} {v}" for k, v in kw.items())
+    o = root(f"am broadcast -a com.android.internal.telephony.TestServiceState {ex}", 30)
+    log(f"TestServiceState {kw}: {' '.join(o.split())[-160:]}")
+    return o
+
+
+def pcall_nai(line):
+    g = lambda rx: (lambda m: m.group(1) if m else None)(re.search(rx, line))
+    caps = (g(r"Capabilities: ([A-Z_&]+)") or "").split("&")
+    return {"id": g(r"network\{(\d+)\}"), "tr": g(r"Transports: ([A-Z_|]+)") or "", "caps": caps,
+            "owner": g(r"(?:OwnerUid|EstablishingAppUid): (\d+)"),
+            "st": g(r"ni\{.{0,80}?\b(CONNECTED|SUSPENDED|CONNECTING|DISCONNECTING|DISCONNECTED|BLOCKED|IDLE)\b"),
+            "und": g(r"[Uu]nderlying ?[Nn]etworks: ?(\[[^\]]*\]|null)")}
+
+
+def pcall_state(sample):
+    """compact state strings per kind from one sampler round"""
+    out = {"vpn": "none", "cell": "none", "wifi": "none", "ims": 0}
+    for l in sample["N"]:
+        n = pcall_nai(l)
+        c = n["caps"]
+        s = f"{n['id']} {n['st']} {'' if 'NOT_SUSPENDED' in c else 'SUSPENDED-CAP '}{'VALIDATED' if 'VALIDATED' in c else 'not-validated'}"
+        if "VPN" in n["tr"]:
+            if n["owner"] in (UID, None):
+                out["vpn"] = f"{s} tr={n['tr']} und={n['und']}" + ("" if "INTERNET" in c else " no-INTERNET")
+        elif "CELLULAR" in n["tr"]:
+            if "INTERNET" in c:
+                out["cell"] = s
+            elif "IMS" in c:
+                out["ims"] += 1
+        elif "WIFI" in n["tr"]:
+            out["wifi"] = s
+    tel = {}
+    for l in sample["Y"]:
+        m = re.match(r"(mCallState|mDataConnectionState|mDataConnectionNetworkType)=(\S+)", l)
+        if m and m.group(1) not in tel:
+            tel[m.group(1)] = m.group(2)
+    out["tel"] = f"call={tel.get('mCallState')} data={tel.get('mDataConnectionState')} rat={tel.get('mDataConnectionNetworkType')}"
+    return out
+
+
+def pcall_notifs(lines):
+    cur, d = None, {}
+    for l in lines:
+        m = re.search(r"NotificationRecord\(\S+ pkg=(\S+) .*?id=(-?\d+) tag=(\S+)", l)
+        if m:
+            cur = f"{m.group(1)}|{m.group(2)}|{m.group(3)}"; d.setdefault(cur, ["", ""]); continue
+        m = re.match(r"android\.(title|text)=\S+ \((.*)\)$", l)
+        if m and cur:
+            d[cur][0 if m.group(1) == "title" else 1] = m.group(2)[:120]
+        elif "ToastRecord" in l:
+            d["TOAST " + l[:150]] = ["toast", ""]
+    return d
+
+
+def pcall_analyze(path, phases, t_end):
+    """state transitions, notification / window / toast / audio-mode changes, each with its phase"""
+    S, cur = [], None
+    for l in open(path, errors="replace"):
+        l = l.rstrip("\n")
+        if l.startswith("@ "):
+            try:
+                cur = {"t": float(l[2:]), "N": [], "Y": [], "W": None, "O": None, "A": None}; S.append(cur)
+            except ValueError:
+                cur = None
+        elif cur is not None and len(l) > 2 and l[1] == " " and l[0] in "NYWOA":
+            if cur[l[0]] is None:
+                cur[l[0]] = []
+            cur[l[0]].append(l[2:])
+    ph = lambda t: ([p for p, t0 in phases if t0 is not None and t0 <= t] or ["pre"])[-1]
+    tr, notif, wins, audio = [], [], [], []
+    prev, pn, pw, pa, pf = None, None, None, None, None
+    athena_text_updates = 0
+    gaps = [b["t"] - a["t"] for a, b in zip(S, S[1:])]
+    for s in S:
+        st = pcall_state(s)
+        if prev:
+            for k in ("vpn", "cell", "wifi", "ims", "tel"):
+                if st[k] != prev[k]:
+                    tr.append({"t": round(s["t"]), "phase": ph(s["t"]), "kind": k, "from": prev[k], "to": st[k]})
+        prev = st
+        if s["O"] is not None:
+            n = pcall_notifs(s["O"])
+            if pn is not None:
+                for k in n.keys() - pn.keys():
+                    notif.append({"t": round(s["t"]), "phase": ph(s["t"]), "ev": "add", "key": k, "title": n[k][0], "text": n[k][1]})
+                for k in pn.keys() - n.keys():
+                    notif.append({"t": round(s["t"]), "phase": ph(s["t"]), "ev": "remove", "key": k, "title": pn[k][0], "text": pn[k][1]})
+                for k in n.keys() & pn.keys():
+                    if n[k] != pn[k]:
+                        if PKG in k and n[k][0] == pn[k][0] and re.search(r"\d", n[k][1]):
+                            athena_text_updates += 1
+                        else:
+                            notif.append({"t": round(s["t"]), "phase": ph(s["t"]), "ev": "change", "key": k,
+                                          "title": n[k][0], "text": n[k][1], "was": pn[k]})
+            pn = n
+        if s["W"] is not None:
+            w = set(m.group(1) for m in (re.search(r"Window\{\w+ u\d+ (.*?)\}:?\s*$", x) for x in s["W"] if "Window #" in x) if m)
+            f = next((x for x in s["W"] if "mCurrentFocus=" in x), "")
+            f = re.sub(r"Window\{\w+ u\d+ ", "", f.split("mCurrentFocus=", 1)[-1]).rstrip("}")
+            if pw is not None:
+                for x in w - pw:
+                    wins.append({"t": round(s["t"]), "phase": ph(s["t"]), "ev": "window+", "w": x})
+                for x in pw - w:
+                    wins.append({"t": round(s["t"]), "phase": ph(s["t"]), "ev": "window-", "w": x})
+                if f != pf:
+                    wins.append({"t": round(s["t"]), "phase": ph(s["t"]), "ev": "focus", "w": f})
+            pw, pf = w, f
+        if s["A"] is not None:
+            a = " | ".join(s["A"])[:300]
+            if a != pa:
+                audio.append({"t": round(s["t"]), "phase": ph(s["t"]), "audio": a})
+            pa = a
+    return {"samples": len(S), "sample_gap_ms_p50": round(sorted(gaps)[len(gaps) // 2]) if gaps else None,
+            "sample_gap_ms_max": round(max(gaps)) if gaps else None, "transitions": tr, "notif": notif,
+            "athena_notif_text_updates": athena_text_updates, "windows": wins, "audio": audio}
+
+
+PCALL_LOG = [("athena_conn", r"Athena\s*:.*\[(Conn|Vpn)\]"), ("athena_revoke", r"Athena\s*:.*(onRevoke|revoked|Firewall was stopped)"),
+             ("athena_report", r"reportNetworkConnectivity|Forcing reevaluation for UID"),
+             ("vpn_sys", r"\b(Vpn|VpnManagerService|LegacyVpnRunner|VpnService)\s*:|vpndialogs"),
+             ("suspend", r"[Ss]uspend"), ("toast", r"[Tt]oast"),
+             ("vpn_agent", r"registerNetworkAgent.*VPN|NetworkAgentInfo.*VPN.*(DISCONNECT|SUSPEND)|unregisterNetworkAgent|disconnect.*VPN")]
+
+
+def pcall_logcat(path, off_ms, phases):
+    """counts of interesting logcat lines per phase (epoch -> device monotonic via off_ms), and the lines themselves"""
+    ph = lambda t: ([p for p, t0 in phases if t0 is not None and t0 <= t] or ["pre"])[-1]
+    cnt, keep = {}, []
+    for l in open(path, errors="replace"):
+        m = re.match(r"\s*(\d+\.\d+)\s", l)
+        if not m:
+            continue
+        for cat, rx in PCALL_LOG:
+            if re.search(rx, l):
+                p = ph(float(m.group(1)) * 1000 - off_ms)
+                cnt.setdefault(cat, {}); cnt[cat][p] = cnt[cat].get(p, 0) + 1
+                if len(keep) < 4000:
+                    keep.append(f"{p}\t{cat}\t{l.rstrip()[:400]}")
+    return cnt, keep
+
+
+def sc_pcall(r, name):
+    """P_call: what a phone call and a VoIP app's audio do while Athena's VPN runs, with paced call-like UDP (voipgen)
+    and a long TCP download (slowread, like a websocket) through the VPN. On Wi-Fi (cellular up behind it) and with
+    Wi-Fi off (cellular only, the OnePlus report's likely case), each: idle, an incoming call (ring, answer, hold,
+    resume, hang up), an outgoing call, a call on a 2G data RAT (TelephonyTester: no voice+data concurrency, so the
+    call suspends mobile data), a call while data registration is 'searching' (suspended data), a call with mobile data
+    switched off, a VoIP audio session (MODE_IN_COMMUNICATION held by AudioMode for 20 s), Wi-Fi calling on/off.
+    Sampled ~3/s (device-side): VPN/cellular/Wi-Fi NetworkAgentInfo state and caps (SUSPENDED, VALIDATED, underlying),
+    call/data state; ~1/s windows (dialogs, toasts), all notifications, audio mode. Logcat streamed and counted per
+    phase. P_cell = only the cellular half, P_wifi = only the Wi-Fi half."""
+    vg = voipgen(); sr = slowread_bin(); am = audiomode()
+    adb("svc wifi enable"); adb("svc data enable"); time.sleep(3)
+    if r["rep"] == 1:
+        probe = []
+        for c in ("help", "help gsm", "help network", "help cdma", "help modem", "gsm list", "gsm status", "network status"):
+            probe.append(f"### adb emu {c}\n{adbx(['emu'] + c.split(), 30)}")
+        for c in ("cmd phone help 2>&1 | head -150", "dumpsys telephony.registry | head -80", "dumpsys audio | head -120",
+                  "settings list global | grep -iE 'wfc|ims|volte|mobile_data'", "getprop ro.build.type",
+                  "dumpsys connectivity networks | head -20", "cmd audio help 2>&1 | head -60", "pm list packages | grep -iE 'dialer|telecom|phone'"):
+            probe.append(f"### {c}\n{adb(c, 60)}")
+        open(os.path.join(OUT, "logs", "pcall-probe.txt"), "w").write("\n".join(probe) + "\n")
+    halves = {"P_cell": ["cell"], "P_wifi": ["wifi"]}.get(name, ["wifi", "cell"])
+    n = [0]
+
+    def num():
+        n[0] += 1
+        return PCALL_NUM % n[0]
+
+    def call_in():
+        k = num(); emu(f"gsm call {k}")
+        time.sleep(3); adb("input keyevent KEYCODE_CALL"); time.sleep(1); emu(f"gsm accept {k}")
+        return k
+    st = {}
+    steps = []
+    for half in halves:
+        if half == "cell":
+            steps.append(("cell_wifi_off", lambda: adb("svc wifi disable"), 12))
+        steps += [
+            (f"{half}_idle", None, 10),
+            (f"{half}_in_ring", lambda: st.update(k=num()) or emu(f"gsm call {st['k']}"), 6),
+            (f"{half}_in_answer", lambda: (adb("input keyevent KEYCODE_CALL"), time.sleep(1), emu(f"gsm accept {st['k']}")), 15),
+            (f"{half}_in_hold", lambda: emu(f"gsm hold {st['k']}"), 6),
+            (f"{half}_in_resume", lambda: emu(f"gsm accept {st['k']}"), 6),
+            (f"{half}_in_hangup", lambda: emu(f"gsm cancel {st['k']}"), 10),
+            (f"{half}_out_dial", lambda: st.update(k=num()) or root(f"am start -a android.intent.action.CALL -d tel:{st['k']}"), 5),
+            (f"{half}_out_active", lambda: emu(f"gsm accept {st['k']}"), 15),
+            (f"{half}_out_hangup", lambda: (adb("input keyevent KEYCODE_ENDCALL"), emu(f"gsm cancel {st['k']}")), 10),
+            (f"{half}_2g_idle", lambda: tel_test(data_rat=16, voice_rat=16), 8),
+            (f"{half}_2g_call", lambda: st.update(k=call_in()), 18),
+            (f"{half}_2g_hangup", lambda: emu(f"gsm cancel {st['k']}"), 10),
+            (f"{half}_2g_reset", lambda: tel_test(action="reset"), 8),
+            (f"{half}_srch_call", lambda: st.update(k=call_in()), 6),
+            (f"{half}_srch_on", lambda: emu("gsm data searching"), 10),
+            (f"{half}_srch_off", lambda: emu("gsm data home"), 8),
+            (f"{half}_srch_hangup", lambda: emu(f"gsm cancel {st['k']}"), 8),
+            (f"{half}_dataoff_call", lambda: st.update(k=call_in()), 6),
+            (f"{half}_dataoff_on", lambda: adb("svc data disable"), 10),
+            (f"{half}_dataoff_off", lambda: adb("svc data enable"), 10),
+            (f"{half}_dataoff_hangup", lambda: emu(f"gsm cancel {st['k']}"), 8),
+            (f"{half}_voip_mode", lambda: st.update(am=subprocess.Popen(
+                ["adb", "shell", f"CLASSPATH={am} app_process /system/bin AudioMode 3 20"], stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT, text=True)) if am else log("no AudioMode tool"), 22),
+            (f"{half}_voip_end", lambda: st.setdefault("am_out", []).append(
+                " ".join((st.pop("am").communicate(timeout=30)[0] if st.get("am") else "").split())[-300:]), 8),
+            (f"{half}_wfc_on", lambda: (adb("settings put global wfc_ims_enabled 1"), adb("settings put global wfc_ims_mode 2")), 8),
+            (f"{half}_wfc_off", lambda: adb("settings put global wfc_ims_enabled 0"), 8)]
+        if half == "cell":
+            steps.append(("cell_wifi_on", lambda: adb("svc wifi enable"), 15))
+    secs = int(sum(s[2] for s in steps) + 2.5 * len(steps) + 15)
+    dstart = adb("date +%s")
+    tm = adb(f"date +%s.%N; {vg} now").split()
+    try:
+        off_ms = float(tm[0]) * 1000 - float(tm[1])
+    except (ValueError, IndexError):
+        try:  # no %N in this date: whole seconds
+            off_ms = float(tm[0].split(".")[0]) * 1000 + 500 - float(tm[1])
+        except (ValueError, IndexError):
+            off_ms = None
+    r["clock_offset"] = " ".join(tm)
+    adb(f"rm -f {D}/voip.txt {D}/pmon.txt; touch {D}/pmon.run")
+    open(os.path.join(OUT, "pmon.sh"), "w").write(PMON)
+    adbx(["push", os.path.join(OUT, "pmon.sh"), f"{D}/pmon.sh"], 30)
+    pm = subprocess.Popen(["adb", "shell", f"su 0 sh {D}/pmon.sh > {D}/pmon.txt 2>&1"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    lcf = os.path.join(OUT, "logs", f"pcall-logcat-{r['label']}.txt")
+    lc = subprocess.Popen(["adb", "logcat", "-v", "epoch", "-b", "main,system,radio,events,crash", "-T", f"{dstart}.000"],
+                          stdout=open(lcf, "w"), stderr=subprocess.DEVNULL)
+    p = subprocess.Popen(["adb", "shell", f"{vg} {secs} {A.server} 9001 {D}/voip.txt"], stdout=subprocess.PIPE,
+                         stderr=subprocess.STDOUT, text=True)
+    # Long TCP download (a call app's signalling/websocket): restarted when it ends; each end is an event with its time
+    tcp_ev, stop = [], threading.Event()
+
+    def tcp():
+        while not stop.is_set():
+            t0 = dev_ms() or 0
+            q = subprocess.Popen(["adb", "shell", f"TOTAL=200000000 STALL_S=15 {sr} {A.server} 8080 {A.server} /blob.bin rate 30000"],
+                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+            last = ""
+            for line in q.stdout:
+                if stop.is_set():
+                    break
+                if re.search(r"STALL|recv error|EOF|connect:", line):
+                    tcp_ev.append({"t": dev_ms(), "line": line.strip()[:200], "since": t0})
+                last = line
+            q.kill(); q.wait()
+            adb("pkill -f slowread")
+            if not stop.is_set():
+                tcp_ev.append({"t": dev_ms(), "line": "ended: " + last.strip()[:160], "since": t0})
+                stop.wait(2)
+    th = threading.Thread(target=tcp, daemon=True); th.start()
+    time.sleep(3)
+    phases = [("start", dev_ms())]
+    for label, fn, wait in steps:
+        phases.append((label, dev_ms()))
+        log(f"P_call phase {label}")
+        try:
+            if fn:
+                fn()
+        except Exception as ex:
+            log(f"P_call phase {label} error {ex!r}")
+        if label.endswith("_in_answer") or label.endswith("_voip_mode"):
+            time.sleep(min(5, wait))
+            adbx(["shell", "dumpsys audio"], 60, os.path.join(OUT, "logs", f"pcall-audio-{r['label']}-{label}.txt"))
+            wait -= min(5, wait)
+        time.sleep(wait)
+    phases.append(("end", dev_ms()))
+    try:
+        p.communicate(timeout=secs + 120)
+    except subprocess.TimeoutExpired:
+        p.kill(); adb("pkill -f voipgen")
+    t_end = dev_ms()
+    stop.set(); adb("pkill -f slowread"); th.join(10)
+    adb(f"rm -f {D}/pmon.run"); time.sleep(2)
+    try:
+        pm.wait(timeout=30)
+    except subprocess.TimeoutExpired:
+        pm.kill()
+    lc.terminate()
+    adb("svc wifi enable"); adb("svc data enable"); emu("gsm data home"); tel_test(action="reset")
+    emu("gsm list")
+    loc = lambda n: os.path.join(OUT, "logs", f"{n}-{r['label']}.txt")
+    adbx(["pull", f"{D}/voip.txt", loc("pcall-voip")], 60)
+    adbx(["pull", f"{D}/pmon.txt", loc("pcall-pmon")], 120)
+    r["phases"] = [(p_, round(t_)) if t_ else (p_, None) for p_, t_ in phases]
+    r["tcp_events"] = [dict(e, phase=([p_ for p_, t0 in phases if t0 and e["t"] and t0 <= e["t"]] or ["pre"])[-1]) for e in tcp_ev]
+    r["audiomode_out"] = st.get("am_out")
+    try:
+        r["voip"] = voip_analyze(loc("pcall-voip"), phases, t_end)
+        sw = r["voip"]["switches"]
+        r["voip_by_phase"] = {w["event"]: {"loss": round(sum((w[s]["loss_pct"] or 0) for s in (0, 1) if s in w) / 2, 1),
+                                          "gap": max((w[s]["max_gap_ms"] for s in (0, 1) if s in w), default=None),
+                                          "dead_end": sum(1 for s in (0, 1) if s in w and not w[s]["socket_ok_at_end"])} for w in sw}
+        r["voip_streams"] = r["voip"]["streams"]
+        del r["voip"]
+    except Exception as ex:
+        r["voip_error"] = repr(ex)
+    try:
+        r["pcall"] = pcall_analyze(loc("pcall-pmon"), phases, t_end)
+    except Exception as ex:
+        r["pcall_error"] = repr(ex)
+    try:
+        if off_ms is not None:
+            r["logcat_counts"], keep = pcall_logcat(lcf, off_ms, phases)
+            open(loc("pcall-logsel"), "w").write("\n".join(keep) + "\n")
+        subprocess.run(["gzip", "-f", lcf], timeout=120)
+    except Exception as ex:
+        r["logcat_error"] = repr(ex)
+    pc = r.get("pcall", {})
+    vt = [x for x in pc.get("transitions", []) if x["kind"] == "vpn"]
+    r["vpn_transitions"] = len(vt)
+    r["notif_events_other"] = [x for x in pc.get("notif", []) if PKG not in x["key"]][:60]
+    log(f"P_call {r['label']}: vpn transitions {len(vt)} {vt[:6]}; tcp events {len(tcp_ev)}; samples {pc.get('samples')} "
+        f"gap p50 {pc.get('sample_gap_ms_p50')} max {pc.get('sample_gap_ms_max')}; logcat {r.get('logcat_counts')}")
+
+
+
 def sc_monkey(r, events=6000):
     """UI fuzzing: `monkey -p <pkg>` (touches, motions, navigation, rotations off, no system keys) with light load; crashes
     and ANRs of Athena are caught by Watch like in every scenario; monkey itself keeps going after a crash"""
@@ -1188,7 +1583,7 @@ for rep in range(1, A.reps + 1):
         t = time.time()
         log(f"=== {label} (vpn {up}, pid {w.pid})")
         try:
-            SC[sc](r) if sc in SC else sc_load(r, sc) if sc.startswith("L_") else sc_cell_load(r, sc) if sc.startswith("C_") else sc_call(r) if sc.startswith("V_") else SC[sc](r)
+            SC[sc](r) if sc in SC else sc_load(r, sc) if sc.startswith("L_") else sc_cell_load(r, sc) if sc.startswith("C_") else sc_call(r) if sc.startswith("V_") else sc_pcall(r, sc) if sc.startswith("P_") else SC[sc](r)
         except Exception as ex:  # keep going: a broken scenario must not hide the others
             r["error"] = repr(ex)
             log(f"scenario error {label}: {ex!r}")
