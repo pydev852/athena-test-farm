@@ -833,14 +833,12 @@ def voip_analyze(path, events, t_end):
             pts = recv + [tn]
             gaps = [(a, b) for a, b in zip([t - 1000] + recv, pts)]
             big = max(gaps, key=lambda g: g[1] - g[0]) if gaps else (t, tn)
-            after = [x for x in recv if x > t]
-            hit = [g for g in gaps if g[1] > t and g[0] < t + 15000 and g[1] - g[0] > 300]
-            if not after:
-                rec = None
-            elif hit:
-                rec = round(max(g[1] for g in hit if g[1] < tn) - t) if any(g[1] < tn for g in hit) else None
-            else:
-                rec = 0
+            # Recovery: the first outage (> 300 ms without a reply) that starts within 15 s of the switch, to the first
+            # reply after it, searched over the whole run (an outage can outlast a short window); None = never
+            allr = sorted(v[1] for v in rep.values())
+            ag = [(a, b) for a, b in zip([t - 1000] + [x for x in allr if x >= t - 1000], [x for x in allr if x >= t - 1000] + [t_end])]
+            hit = [g for g in ag if g[1] - g[0] > 300 and t - 1000 <= g[0] < t + 15000 and g[1] > t]
+            rec = (None if hit[0][1] >= t_end else round(hit[0][1] - t)) if hit else 0
             w[s] = {"loss_pct": round(100.0 * lost / tot, 1) if tot else None, "max_gap_ms": round(big[1] - big[0]),
                     "recovery_ms": rec, "socket_ok_at_end": any(x >= tn - 5000 for x in recv)}
         out["switches"].append(w)
@@ -869,12 +867,13 @@ def sc_call(r, cycles=3, away=30, back=30):
             samples.append((dev_ms(), bool(vpn_up())))
             stop.wait(2)
     th = threading.Thread(target=sample, daemon=True); th.start()
+    notif.append(adb("dumpsys notification --noredact 2>/dev/null | grep -iE 'disconnect' | head -3", 30)[:300])
     events = [("start", dev_ms())]
     time.sleep(15)
     for i in range(cycles):
         events.append((f"wifi_off_{i + 1}", dev_ms())); adb("svc wifi disable")
         time.sleep(away / 2)
-        notif.append(adb("dumpsys notification --noredact 2>/dev/null | grep -ciE 'disconnect'"))
+        notif.append(adb("dumpsys notification --noredact 2>/dev/null | grep -iE 'disconnect' | head -3", 30)[:300])
         time.sleep(away / 2)
         events.append((f"wifi_on_{i + 1}", dev_ms())); adb("svc wifi enable")
         time.sleep(back)
@@ -911,6 +910,16 @@ def sc_call(r, cycles=3, away=30, back=30):
         voip = [w[s] for w in sw for s in (0, 1) if s in w]
         quic = [w[2] for w in sw if 2 in w]
         recs = [x["recovery_ms"] for x in voip]
+        kinds = {}
+        for kind, pre in (("wifi_off", "wifi_off"), ("wifi_on", "wifi_on"), ("rejoin", "rejoin_off")):
+            ws = [w for w in sw if w["event"].startswith(pre)]
+            vs = [w[s] for w in ws for s in (0, 1) if s in w]
+            rr = [x["recovery_ms"] for x in vs]
+            kinds[kind] = {"voip_loss_pct": round(sum(x["loss_pct"] or 0 for x in vs) / len(vs), 2) if vs else None,
+                           "voip_max_gap_ms": max((x["max_gap_ms"] for x in vs), default=None),
+                           "voip_max_recovery_ms": None if None in rr else max(rr, default=None),
+                           "quic_max_gap_ms": max((w[2]["max_gap_ms"] for w in ws if 2 in w), default=None)}
+        r["by_kind"] = kinds
         r["summary"] = {
             "voip_loss_pct": round(sum(v["streams"][s]["loss_pct"] for s in (0, 1)) / 2, 2),
             "quic_loss_pct": v["streams"][2]["loss_pct"],
@@ -921,7 +930,7 @@ def sc_call(r, cycles=3, away=30, back=30):
             "voip_socket_dead_at_end": sum(1 for x in voip if not x["socket_ok_at_end"]),
             "voip_jitter_ms": max(v["streams"][s]["jitter_ms"] or 0 for s in (0, 1)),
             "voip_rtt_p99": max(v["streams"][s]["rtt_p99"] or 0 for s in (0, 1))}
-    log(f"V_call: {r.get('summary')} reports={r['athena_reports']} switches={r['default_switches']} "
+    log(f"V_call: {r.get('summary')} by_kind={r.get('by_kind')} reports={r['athena_reports']} switches={r['default_switches']} "
         f"vpn_down_events={r['vpn_down_events']} vpn_agents={r['vpn_agents_registered']} notif={notif}")
 
 
