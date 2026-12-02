@@ -25,6 +25,11 @@ connection churn, UDP to an echo server and DNS bursts. Scenarios, each repeated
              load; Athena's fds (total, tun, pipe, socket, anon), threads and tun links every 10 cycles and at the end
   leakui     as leak through the UI (shield, Disable, shield; FirewallManager stop/start); leakuislow waits for tun0
   monkey     6000 monkey events in Athena (seeded, no system keys/rotation) under light load
+  dpadstart  M5: keys right after a new MainActivity starts (touch mode left first, as monkey's trackball does): DPAD,
+             typed letters and DPAD again while the splash screen still holds the first frame, 30 tries with 0-0.7 s
+             delays, new task or monkey's launcher flags
+  dpadtf     M5: DPAD and editing keys in every text field reachable from Settings (home search, Network IPv4/IPv6
+             dialogs, Manage IPs search, Filtering dialogs), with prefilled, typed, cleared and just-changed text
   L_<mix>    120 s of one load mix only, e.g. L_up8-many4 (kinds dl slow up many udp dns), then the TCP probe
   leakslow   as leak, but each stop waits for tun0 to go down and each start for tun0 up plus 3-5 s (no overlap)
   malformed  crafted packets written into tun0 (scripts/pktinj.c, AF_PACKET as root) for each RFC-audit case; after
@@ -779,10 +784,124 @@ def sc_monkey(r, events=6000):
     r["anr_traces"] = kept
 
 
+def crash_count():
+    return len(re.findall(r"FATAL EXCEPTION|Fatal signal", adb("logcat -b crash -d", 60)))
+
+
+def sc_dpadstart(r, tries=30):
+    """M5: a key typed into the auto-focused search field and a DPAD key while the splash screen of a new MainActivity
+    still cancels its draws (Compose lays text out only in draw then); Android 9 gives that window key focus before its
+    first frame"""
+    tries_out = []
+    for i in range(tries):
+        d = [0.0, 0.15, 0.3, 0.5, 0.7][i % 5]
+        flags = "0x10008000" if (i // 5) % 2 == 0 else "0x10200000"
+        pid0 = adb(f"pidof {PKG}"); c0 = crash_count()
+        adb("input keyevent KEYCODE_DPAD_UP")  # leave touch mode, as a trackball or keyboard does
+        t = time.time()
+        adb(f"am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -f {flags} -n {PKG}/{ACT} >/dev/null; "
+            f"sleep {d}; input keyevent KEYCODE_DPAD_DOWN KEYCODE_A KEYCODE_B KEYCODE_DPAD_DOWN KEYCODE_DPAD_UP KEYCODE_DPAD_DOWN", 60)
+        keys_s = round(time.time() - t, 2)
+        time.sleep(2.5)
+        pid1 = adb(f"pidof {PKG}"); c1 = crash_count()
+        tries_out.append({"i": i, "delay": d, "flags": flags, "keys_done_s": keys_s, "crashes": c1 - c0, "pid": f"{pid0}->{pid1}"})
+        log(f"dpadstart {i}: delay {d} flags {flags} keys done {keys_s}s crashes {c1 - c0} pid {pid0}->{pid1} focus={focus()}")
+        adb("input keyevent KEYCODE_ESCAPE")
+        if not pid1:
+            adb(f"am start -W -n {PKG}/{ACT}", 60); time.sleep(2)
+    adb(f"am start -W -n {PKG}/{ACT} -f 0x10008000", 60)
+    r["tries"] = tries_out
+    r["crash_tries"] = sum(1 for t in tries_out if t["crashes"])
+
+
+TF_KEYS = [
+    ("prefilled", "input keyevent KEYCODE_DPAD_DOWN KEYCODE_DPAD_UP KEYCODE_DPAD_LEFT KEYCODE_DPAD_RIGHT KEYCODE_PAGE_DOWN KEYCODE_PAGE_UP"),
+    ("typed", "input text ab.c1; input keyevent KEYCODE_DPAD_DOWN KEYCODE_DPAD_UP KEYCODE_DPAD_LEFT KEYCODE_DPAD_RIGHT "
+              "KEYCODE_MOVE_HOME KEYCODE_DPAD_DOWN KEYCODE_MOVE_END KEYCODE_DPAD_UP KEYCODE_PAGE_DOWN KEYCODE_PAGE_UP"),
+    ("type-then-dpad", "input keyevent KEYCODE_X KEYCODE_DPAD_DOWN KEYCODE_Y KEYCODE_DPAD_UP KEYCODE_DEL KEYCODE_DPAD_DOWN"),
+    ("cleared", "input keyevent KEYCODE_MOVE_END " + " ".join(["KEYCODE_DEL"] * 40) +
+                " KEYCODE_DPAD_DOWN KEYCODE_DPAD_UP KEYCODE_DPAD_LEFT KEYCODE_DPAD_RIGHT KEYCODE_PAGE_DOWN KEYCODE_FORWARD_DEL"),
+    ("multiline", "input keyevent KEYCODE_A KEYCODE_ENTER KEYCODE_B KEYCODE_DPAD_UP KEYCODE_DPAD_DOWN KEYCODE_DPAD_DOWN KEYCODE_MOVE_HOME KEYCODE_DPAD_UP"),
+    ("longpress", "input keyevent KEYCODE_C; input keyevent --longpress KEYCODE_DPAD_DOWN; "
+                       "input keyevent KEYCODE_MOVE_HOME KEYCODE_FORWARD_DEL KEYCODE_FORWARD_DEL KEYCODE_DPAD_DOWN"),
+]
+
+
+def tf_nodes():
+    return [n for n in uidump() if n.get("class") == "android.widget.EditText" and n.get("package") == PKG]
+
+
+def tf_settings():
+    nodes = uidump()
+    w = max([x["b"][2] for x in nodes] or [W]); h = max([x["b"][3] for x in nodes] or [H])
+    c = [x for x in nodes if x.get("clickable") == "true" and x.get("package") == PKG and x["b"][3] <= h * 0.16
+         and x["b"][0] >= w * 0.7]
+    c.sort(key=lambda x: -x["b"][0])
+    return tap(PKG, c[0], "settings button") if c else False
+
+
+def tf_path(path):
+    """home, then Settings, then each text of path in turn; True when every step was found"""
+    adb(f"am start -W -n {PKG}/{ACT} -f 0x10008000", 60); time.sleep(2.5)
+    if not path:
+        return True
+    if not tf_settings():
+        return False
+    time.sleep(1.5)
+    for t in path:
+        n = None
+        for _ in range(4):
+            n, _x = find(uidump(), [t])
+            if n:
+                break
+            adb(f"input swipe {W // 2} {int(H * 0.7)} {W // 2} {int(H * 0.3)} 300"); time.sleep(1)
+        if not n or not tap(PKG, n, f"'{t}'"):
+            return False
+        time.sleep(1.5)
+    return True
+
+
+TF_TARGETS = [("home search", []), ("ipv4 dialog", ["Network", "Interface IPv4"]), ("ipv6 dialog", ["Network", "Interface IPv6"]),
+              ("manage ips", ["Network", "Manage IPs"]), ("custom dns", ["Filtering", "Custom DNS"]),
+              ("blocked domains", ["Filtering", "Blocked Domains"]), ("domain management", ["Filtering", "Domain Management"]),
+              ("custom blocklist", ["Filtering", "Custom Blocklist"])]
+
+
+def sc_dpadtf(r):
+    """M5: DPAD and editing keys in every text field reachable from Settings (hardware keys, Android TV / keyboards)"""
+    out = []
+    for name, path in TF_TARGETS:
+        ok = tf_path(path)
+        fields = tf_nodes() if ok else []
+        res = {"target": name, "reached": ok, "fields": len(fields), "runs": []}
+        for fi in range(len(fields)):
+            for kname, cmd in TF_KEYS:
+                fs = tf_nodes()
+                if fi >= len(fs):
+                    res["runs"].append({"field": fi, "keys": kname, "skipped": "field gone"}); break
+                pid0 = adb(f"pidof {PKG}"); c0 = crash_count()
+                if not tap(PKG, fs[fi], f"{name} field {fi}"):
+                    break
+                time.sleep(0.8)
+                adb(cmd, 60); time.sleep(1.2)
+                c1 = crash_count(); pid1 = adb(f"pidof {PKG}")
+                res["runs"].append({"field": fi, "keys": kname, "crashes": c1 - c0, "pid": f"{pid0}->{pid1}"})
+                log(f"dpadtf {name} field {fi} {kname}: crashes {c1 - c0} pid {pid0}->{pid1}")
+                if c1 != c0 or pid0 != pid1:
+                    tf_path(path)
+        out.append(res)
+        log(f"dpadtf {name}: reached={ok} fields={len(fields)} crashes={sum(x.get('crashes', 0) for x in res['runs'])}")
+        for _ in range(3):
+            adb("input keyevent KEYCODE_BACK"); time.sleep(0.4)
+    adb(f"am start -W -n {PKG}/{ACT} -f 0x10008000", 60)
+    r["targets"] = out
+    r["crash_runs"] = sum(1 for t in out for x in t["runs"] if x.get("crashes"))
+
+
 ANR_SEEN = set()
 SC = {"stress": sc_stress, "toggle_am": sc_toggle_am, "toggle_ui": sc_toggle_ui, "clear": sc_clear, "wifi": sc_wifi,
       "rules": sc_rules, "mixed": sc_mixed, "malformed": sc_malformed, "stop5": sc_stop5, "stop4": sc_stop4, "leak": sc_leak, "leakslow": lambda r: sc_leak(r, slow=True),
-      "leakui": sc_leakui, "monkey": sc_monkey, "leakuislow": lambda r: sc_leakui(r, slow=True)}
+      "leakui": sc_leakui, "monkey": sc_monkey, "dpadstart": sc_dpadstart, "dpadtf": sc_dpadtf, "leakuislow": lambda r: sc_leakui(r, slow=True)}
 
 # ================= main =================
 log(f"START {sys.argv}")
