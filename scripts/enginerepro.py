@@ -25,9 +25,9 @@ connection churn, UDP to an echo server and DNS bursts. Scenarios, each repeated
              load; Athena's fds (total, tun, pipe, socket, anon), threads and tun links every 10 cycles and at the end
   leakui     as leak through the UI (shield, Disable, shield; FirewallManager stop/start); leakuislow waits for tun0
   monkey     6000 monkey events in Athena (seeded, no system keys/rotation) under light load
-  dpadstart  M5: keys right after a new MainActivity starts (touch mode left first, as monkey's trackball does): DPAD,
-             typed letters and DPAD again while the splash screen still holds the first frame, 30 tries with 0-0.7 s
-             delays, new task or monkey's launcher flags
+  dpadstart  M5: keys right after a new MainActivity starts (touch mode left first, as monkey's trackball does): a letter
+             and 40 DPAD_DOWN while the splash screen still holds the first frame, 40 tries with 0-0.5 s delays, new task
+             or monkey's launcher flags, with and without an IME, two CPU spinners and light traffic
   dpadtf     M5: DPAD and editing keys in every text field reachable from Settings (home search, Network IPv4/IPv6
              dialogs, Manage IPs search, Filtering dialogs), with prefilled, typed, cleared and just-changed text
   L_<mix>    120 s of one load mix only, e.g. L_up8-many4 (kinds dl slow up many udp dns), then the TCP probe
@@ -788,30 +788,51 @@ def crash_count():
     return len(re.findall(r"FATAL EXCEPTION|Fatal signal", adb("logcat -b crash -d", 60)))
 
 
-def sc_dpadstart(r, tries=30):
-    """M5: a key typed into the auto-focused search field and a DPAD key while the splash screen of a new MainActivity
+def sc_dpadstart(r, tries=40):
+    """M5: a key typed into the auto-focused search field and DPAD keys while the splash screen of a new MainActivity
     still cancels its draws (Compose lays text out only in draw then); Android 9 gives that window key focus before its
-    first frame"""
+    first frame. Half the tries without an IME (letters reach the field at once), two CPU spinners and light traffic
+    so the app list (and the splash) takes longer"""
+    imes = [l.strip() for l in adb("ime list -s").splitlines() if "/" in l]
+    cur = adb("settings get secure default_input_method")
+    p = load_start(300, "dl:1 many:2 udp:1 dns:1")
+    adb(f"for i in 1 2; do (timeout 600 sh -c 'while :; do :; done' &) ; done")
     tries_out = []
-    for i in range(tries):
-        d = [0.0, 0.15, 0.3, 0.5, 0.7][i % 5]
-        flags = "0x10008000" if (i // 5) % 2 == 0 else "0x10200000"
-        pid0 = adb(f"pidof {PKG}"); c0 = crash_count()
-        adb("input keyevent KEYCODE_DPAD_UP")  # leave touch mode, as a trackball or keyboard does
-        t = time.time()
-        adb(f"am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -f {flags} -n {PKG}/{ACT} >/dev/null; "
-            f"sleep {d}; input keyevent KEYCODE_DPAD_DOWN KEYCODE_A KEYCODE_B KEYCODE_DPAD_DOWN KEYCODE_DPAD_UP KEYCODE_DPAD_DOWN", 60)
-        keys_s = round(time.time() - t, 2)
-        time.sleep(2.5)
-        pid1 = adb(f"pidof {PKG}"); c1 = crash_count()
-        tries_out.append({"i": i, "delay": d, "flags": flags, "keys_done_s": keys_s, "crashes": c1 - c0, "pid": f"{pid0}->{pid1}"})
-        log(f"dpadstart {i}: delay {d} flags {flags} keys done {keys_s}s crashes {c1 - c0} pid {pid0}->{pid1} focus={focus()}")
-        adb("input keyevent KEYCODE_ESCAPE")
-        if not pid1:
-            adb(f"am start -W -n {PKG}/{ACT}", 60); time.sleep(2)
+    keys = "KEYCODE_A " + " ".join(["KEYCODE_DPAD_DOWN"] * 40)
+    try:
+        for i in range(tries):
+            noime = (i // 10) % 2 == 1
+            for m in imes:
+                adb(f"ime {'disable' if noime else 'enable'} {m}")
+            if not noime and cur and "/" in cur:
+                adb(f"ime set {cur}")
+            d = [0.0, 0.1, 0.2, 0.35, 0.5][i % 5]
+            flags = "0x10008000" if i % 10 < 5 else "0x10200000"
+            pid0 = adb(f"pidof {PKG}"); c0 = crash_count()
+            adb("input keyevent KEYCODE_DPAD_UP")  # leave touch mode, as a trackball or keyboard does
+            t = time.time()
+            adb(f"am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -f {flags} -n {PKG}/{ACT} >/dev/null; "
+                f"sleep {d}; input keyevent {keys}", 90)
+            keys_s = round(time.time() - t, 2)
+            time.sleep(2.5)
+            pid1 = adb(f"pidof {PKG}"); c1 = crash_count()
+            tries_out.append({"i": i, "delay": d, "flags": flags, "ime": not noime, "keys_done_s": keys_s, "crashes": c1 - c0,
+                              "pid": f"{pid0}->{pid1}"})
+            log(f"dpadstart {i}: delay {d} flags {flags} ime {not noime} keys done {keys_s}s crashes {c1 - c0} pid {pid0}->{pid1}")
+            adb("input keyevent KEYCODE_ESCAPE")
+            if not pid1:
+                adb(f"am start -W -n {PKG}/{ACT}", 60); time.sleep(2)
+    finally:
+        for m in imes:
+            adb(f"ime enable {m}")
+        if cur and "/" in cur:
+            adb(f"ime set {cur}")
+        adb("pkill -f 'while :; do :; done'")
+        r["load"] = load_end(p)
     adb(f"am start -W -n {PKG}/{ACT} -f 0x10008000", 60)
     r["tries"] = tries_out
     r["crash_tries"] = sum(1 for t in tries_out if t["crashes"])
+    r["crash_tries_ime"] = sum(1 for t in tries_out if t["crashes"] and t["ime"])
 
 
 TF_KEYS = [
@@ -843,6 +864,14 @@ def tf_settings():
 def tf_path(path):
     """home, then Settings, then each text of path in turn; True when every step was found"""
     adb(f"am start -W -n {PKG}/{ACT} -f 0x10008000", 60); time.sleep(2.5)
+    nodes = uidump()
+    if find(nodes, ["Tap the security icon to continue"])[0]:
+        # first-run overlay over the whole screen: its cutout is the shield (opens the disable sheet when on)
+        c = [n for n in nodes if n.get("clickable") == "true" and n.get("package") == PKG and n["b"][2] - n["b"][0] < W // 3]
+        if c and tap(PKG, c[0], "onboarding cutout"):
+            time.sleep(2); adb("input keyevent KEYCODE_BACK"); time.sleep(1)
+            ensure_vpn("after onboarding cutout")
+            adb(f"am start -W -n {PKG}/{ACT} -f 0x10008000", 60); time.sleep(2.5)
     if not path:
         return True
     if not tf_settings():
