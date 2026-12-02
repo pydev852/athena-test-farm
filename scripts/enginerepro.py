@@ -36,7 +36,7 @@ connection churn, UDP to an echo server and DNS bursts. Scenarios, each repeated
              'searching'; with mobile data off) and a VoIP audio session (MODE_IN_COMMUNICATION), on Wi-Fi and on cellular
              only, under paced call-like UDP and a long TCP download; VPN/cellular state, notifications, windows, toasts,
              audio mode sampled ~3/s; also upstream DNS silent idle / during a (2G) call, M2 UDP flow pressure during a
-             call, kill -9 during a call (P_cell / P_wifi: one half only; P_aon / P_aonwifi: that half with Always-on)
+             call, kill -9 during a call (P_cell / P_wifi: one half only; P_aon / P_aonwifi: that half with Always-on; P_novpn: control, VPN off)
   malformed  crafted packets written into tun0 (scripts/pktinj.c, AF_PACKET as root) for each RFC-audit case; after
              each case a TCP probe checks that the engine still forwards; a dead engine is a HANG (thread stacks with
              debuggerd), then a clear is sent to see whether the main thread blocks (ANR), and the app is restarted
@@ -1183,6 +1183,15 @@ def sc_pcall(r, name):
             probe.append(f"### {c}\n{adb(c, 60)}")
         open(os.path.join(OUT, "logs", "pcall-probe.txt"), "w").write("\n".join(probe) + "\n")
     halves = {"P_cell": ["cell"], "P_wifi": ["wifi"], "P_aon": ["cell"], "P_aonwifi": ["wifi"]}.get(name, ["wifi", "cell"])
+    if "novpn" in name:
+        # Control: the same plan without Athena's VPN (the emulator's own loss during calls, dialer UI, etc.)
+        am_client(A_STOP)
+        for _ in range(15):
+            time.sleep(1)
+            if not vpn_up():
+                break
+        r["vpn_stopped"] = not vpn_up()
+        log(f"P_call control without the VPN: stopped={r['vpn_stopped']}")
     if name.startswith("P_aon") and am:
         o = root(f"CLASSPATH={am} app_process /system/bin VpnAlwaysOn {PKG} 0", 60)
         r["always_on"] = " ".join(o.split())[-300:]
@@ -1360,6 +1369,8 @@ def sc_pcall(r, name):
     for n_, c in (("vpnmgmt", "dumpsys vpn_management 2>/dev/null | head -200"), ("exitinfo", f"dumpsys activity exit-info {PKG} 2>/dev/null | head -120"),
                   ("conn", "dumpsys connectivity 2>/dev/null | head -400")):
         open(os.path.join(OUT, "logs", f"pcall-{n_}-{r['label']}.txt"), "w").write(adb(c, 60) + "\n")
+    if "novpn" in name:
+        ensure_vpn("after the no-VPN control")
     if name.startswith("P_aon") and am:
         r["always_on_cleared"] = " ".join(root(f"CLASSPATH={am} app_process /system/bin VpnAlwaysOn -", 60).split())[-200:]
     emu("gsm list")
