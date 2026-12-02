@@ -759,8 +759,21 @@ def sc_monkey(r, events=6000):
     r["monkey_crash_lines"] = [l for l in o.splitlines() if "CRASH" in l or "ANR" in l or "NOT RESPONDING" in l][:10]
     adb("input keyevent KEYCODE_HOME")
     r["load"] = load_end(p)
+    # ANR traces of this rep (Watch counts ANRs but keeps no thread dump)
+    names = [n for n in root("ls -t /data/anr 2>/dev/null").split() if n][:6]
+    kept = []
+    for n in names:
+        if n in ANR_SEEN:
+            continue
+        ANR_SEEN.add(n)
+        t = root(f"cat /data/anr/{n}", 60)
+        if PKG in t:
+            fn = os.path.join(OUT, "crash", f"monkey-{r.get('rep')}-{n}.txt")
+            open(fn, "w").write(t); kept.append(n)
+    r["anr_traces"] = kept
 
 
+ANR_SEEN = set()
 SC = {"stress": sc_stress, "toggle_am": sc_toggle_am, "toggle_ui": sc_toggle_ui, "clear": sc_clear, "wifi": sc_wifi,
       "rules": sc_rules, "mixed": sc_mixed, "malformed": sc_malformed, "stop5": sc_stop5, "stop4": sc_stop4, "leak": sc_leak, "leakslow": lambda r: sc_leak(r, slow=True),
       "leakui": sc_leakui, "monkey": sc_monkey, "leakuislow": lambda r: sc_leakui(r, slow=True)}
