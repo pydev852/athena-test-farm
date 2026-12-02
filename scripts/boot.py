@@ -28,7 +28,8 @@ ACT = "com.kin.athena.presentation.MainActivity"
 SCEN = {"A": (True, False, False, False), "B": (False, True, False, False), "C": (True, True, False, False),
         "D": (False, True, True, False), "E": (True, True, True, False), "F": (True, False, False, True),
         "U": (True, False, False, False), "UF": (True, False, False, False), "K": (True, False, False, False),
-        "S": (True, False, False, False), "SR": (True, False, False, False)}
+        "S": (True, False, False, False), "SR": (True, False, False, False), "SK": (True, False, False, False)}
+# SK: as S, then 45 s after the split the app is force-stopped (the VPN network goes away) and started again with START_VPN as root
 # SR: as S, then 45 s after the split the VPN is re-established through the client (ACTION_STOP_VPN + START_VPN as root): does a new tun recover?
 # S: no reboot, a feature split (scripts/splits/split-<pkg>.apk) installed with pm --dont-kill while the VPN runs, like Play adding a split
 # K: no reboot; kill -9 the app process --kills times (sticky restart, restart limit) and time the VPN's return  # U: no reboot, adb install -r of the same APK while the VPN runs
@@ -48,9 +49,9 @@ ap.add_argument("--client-pkg", default="com.android.chrome,com.google.android.y
                 help="run the HTTP probe as the uid of the first installed package (su); falls back to the shell uid")
 A = ap.parse_args()
 SOB, AON, LOCK, KEEP_EXEMPT = SCEN[A.scenario]
-UPD = A.scenario in ("U", "UF", "S", "SR")
-SPLIT = A.scenario in ("S", "SR")
-RESTART = A.scenario == "SR"
+UPD = A.scenario in ("U", "UF", "S", "SR", "SK")
+SPLIT = A.scenario in ("S", "SR", "SK")
+RESTART = A.scenario in ("SR", "SK")
 FG = A.scenario == "UF"
 KILL = A.scenario == "K"
 
@@ -750,7 +751,10 @@ while not KILL and time.time() - t_bc < A.window:
             uprobe("fghome", probe("fghome"), t_vpn); udiag("fghome", t_vpn)
         if RESTART and u_rs is None and el >= 45:
             cli = f"{PKG}/com.kin.athena.service.vpn.service.VpnConnectionClient"
-            o1 = adb(f"su 0 am startservice -n {cli} -a com.kin.athena.vpn.controller.ACTION_STOP_VPN", 30); time.sleep(1.5)
+            if A.scenario == "SK":
+                o1 = adb(f"am force-stop {PKG}", 30); time.sleep(3)
+            else:
+                o1 = adb(f"su 0 am startservice -n {cli} -a com.kin.athena.vpn.controller.ACTION_STOP_VPN", 30); time.sleep(1.5)
             o2 = adb(f"su 0 am startservice -n {cli} -a com.kin.athena.START_VPN", 30); time.sleep(6)
             u_rs = {"t_after_vpn": round(time.time() - t_vpn, 1), "stop": o1[-150:], "start": o2[-150:]}
             log(f"RESTART {u_rs}")
