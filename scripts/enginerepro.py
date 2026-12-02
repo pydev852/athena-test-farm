@@ -24,6 +24,7 @@ connection churn, UDP to an echo server and DNS bursts. Scenarios, each repeated
   leak       fd/thread census around fast stop/start (--cycles, default 60): A_STOP then A_START with 0-0.4 s gaps under
              load; Athena's fds (total, tun, pipe, socket, anon), threads and tun links every 10 cycles and at the end
   leakui     as leak through the UI (shield, Disable, shield; FirewallManager stop/start); leakuislow waits for tun0
+  monkey     6000 monkey events in Athena (seeded, no system keys/rotation) under light load
   L_<mix>    120 s of one load mix only, e.g. L_up8-many4 (kinds dl slow up many udp dns), then the TCP probe
   leakslow   as leak, but each stop waits for tun0 to go down and each start for tun0 up plus 3-5 s (no overlap)
   malformed  crafted packets written into tun0 (scripts/pktinj.c, AF_PACKET as root) for each RFC-audit case; after
@@ -745,9 +746,24 @@ def sc_load(r, name):
     r["load"] = load_end(p)
 
 
+def sc_monkey(r, events=6000):
+    """UI fuzzing: `monkey -p <pkg>` (touches, motions, navigation, rotations off, no system keys) with light load; crashes
+    and ANRs of Athena are caught by Watch like in every scenario; monkey itself keeps going after a crash"""
+    p = load_start(400, "dl:1 many:2 udp:1 dns:1")
+    adb(f"am start -W -n {PKG}/{ACT}", 60); time.sleep(2)
+    seed = random.randint(1, 10 ** 6)
+    o = adb(f"monkey -p {PKG} -s {seed} --throttle 40 --pct-syskeys 0 --pct-rotation 0 --pct-anyevent 0 "
+            f"--ignore-crashes --ignore-timeouts --ignore-security-exceptions --monitor-native-crashes -v {events} 2>&1 | tail -25", 420)
+    r["seed"] = seed
+    r["monkey_tail"] = o[-1500:]
+    r["monkey_crash_lines"] = [l for l in o.splitlines() if "CRASH" in l or "ANR" in l or "NOT RESPONDING" in l][:10]
+    adb("input keyevent KEYCODE_HOME")
+    r["load"] = load_end(p)
+
+
 SC = {"stress": sc_stress, "toggle_am": sc_toggle_am, "toggle_ui": sc_toggle_ui, "clear": sc_clear, "wifi": sc_wifi,
       "rules": sc_rules, "mixed": sc_mixed, "malformed": sc_malformed, "stop5": sc_stop5, "stop4": sc_stop4, "leak": sc_leak, "leakslow": lambda r: sc_leak(r, slow=True),
-      "leakui": sc_leakui, "leakuislow": lambda r: sc_leakui(r, slow=True)}
+      "leakui": sc_leakui, "monkey": sc_monkey, "leakuislow": lambda r: sc_leakui(r, slow=True)}
 
 # ================= main =================
 log(f"START {sys.argv}")
