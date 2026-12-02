@@ -873,6 +873,8 @@ def tf_home():
             if c and tap(PKG, c[0], "onboarding cutout"):
                 time.sleep(2); adb("input keyevent KEYCODE_BACK"); time.sleep(1)
                 ensure_vpn("after onboarding cutout")
+                # the overlay of this activity stays until a new MainActivity reads the stored setting
+                adb(f"am start -W -n {PKG}/{ACT} -f 0x10008000", 60); time.sleep(2.5)
             continue
         if PKG not in focus():
             adb(f"am start -W -n {PKG}/{ACT}", 60); time.sleep(2.5); continue
