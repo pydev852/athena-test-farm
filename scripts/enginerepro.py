@@ -26,8 +26,8 @@ connection churn, UDP to an echo server and DNS bursts. Scenarios, each repeated
   leakui     as leak through the UI (shield, Disable, shield; FirewallManager stop/start); leakuislow waits for tun0
   monkey     6000 monkey events in Athena (seeded, no system keys/rotation) under light load
   dpadstart  M5: keys right after a new MainActivity starts (touch mode left first, as monkey's trackball does): a letter
-             and 40 DPAD_DOWN while the splash screen still holds the first frame, 40 tries with 0-0.5 s delays, new task
-             or monkey's launcher flags, with and without an IME, two CPU spinners and light traffic
+             and 40 DPAD_DOWN while the splash screen still holds the first frame, 40 tries with 0-0.35 s delays, new
+             task or monkey's launcher flags, 3/4 without an IME, two CPU spinners and light traffic
   dpadtf     M5: DPAD and editing keys in every text field reachable from Settings (home search, Network IPv4/IPv6
              dialogs, Manage IPs search, Filtering dialogs), with prefilled, typed, cleared and just-changed text
   L_<mix>    120 s of one load mix only, e.g. L_up8-many4 (kinds dl slow up many udp dns), then the TCP probe
@@ -791,7 +791,7 @@ def crash_count():
 def sc_dpadstart(r, tries=40):
     """M5: a key typed into the auto-focused search field and DPAD keys while the splash screen of a new MainActivity
     still cancels its draws (Compose lays text out only in draw then); Android 9 gives that window key focus before its
-    first frame. Half the tries without an IME (letters reach the field at once), two CPU spinners and light traffic
+    first frame. Three in four tries without an IME (letters reach the field at once), two CPU spinners and light traffic
     so the app list (and the splash) takes longer"""
     imes = [l.strip() for l in adb("ime list -s").splitlines() if "/" in l]
     cur = adb("settings get secure default_input_method")
@@ -801,13 +801,13 @@ def sc_dpadstart(r, tries=40):
     keys = "KEYCODE_A " + " ".join(["KEYCODE_DPAD_DOWN"] * 40)
     try:
         for i in range(tries):
-            noime = (i // 10) % 2 == 1
+            noime = i % 4 != 0
             for m in imes:
                 adb(f"ime {'disable' if noime else 'enable'} {m}")
             if not noime and cur and "/" in cur:
                 adb(f"ime set {cur}")
-            d = [0.0, 0.1, 0.2, 0.35, 0.5][i % 5]
-            flags = "0x10008000" if i % 10 < 5 else "0x10200000"
+            d = [0.0, 0.05, 0.1, 0.2, 0.35][i % 5]
+            flags = "0x10008000" if i % 2 == 0 else "0x10200000"
             pid0 = adb(f"pidof {PKG}"); c0 = crash_count()
             adb("input keyevent KEYCODE_DPAD_UP")  # leave touch mode, as a trackball or keyboard does
             t = time.time()
@@ -861,30 +861,49 @@ def tf_settings():
     return tap(PKG, c[0], "settings button") if c else False
 
 
+def tf_home():
+    """back to the home screen: the search field near the top"""
+    for _ in range(6):
+        nodes = uidump()
+        if any(n.get("class") == "android.widget.EditText" and n["b"][3] <= H * 0.16 for n in nodes):
+            return nodes
+        if find(nodes, ["Tap the security icon to continue"])[0]:
+            # first-run overlay over the whole screen: its cutout is the shield (opens the disable sheet when on)
+            c = [n for n in nodes if n.get("clickable") == "true" and n.get("package") == PKG and n["b"][2] - n["b"][0] < W // 3]
+            if c and tap(PKG, c[0], "onboarding cutout"):
+                time.sleep(2); adb("input keyevent KEYCODE_BACK"); time.sleep(1)
+                ensure_vpn("after onboarding cutout")
+            continue
+        if PKG not in focus():
+            adb(f"am start -W -n {PKG}/{ACT}", 60); time.sleep(2.5); continue
+        adb("input keyevent KEYCODE_BACK"); time.sleep(1.2)
+    return uidump()
+
+
 def tf_path(path):
-    """home, then Settings, then each text of path in turn; True when every step was found"""
-    adb(f"am start -W -n {PKG}/{ACT} -f 0x10008000", 60); time.sleep(2.5)
-    nodes = uidump()
-    if find(nodes, ["Tap the security icon to continue"])[0]:
-        # first-run overlay over the whole screen: its cutout is the shield (opens the disable sheet when on)
-        c = [n for n in nodes if n.get("clickable") == "true" and n.get("package") == PKG and n["b"][2] - n["b"][0] < W // 3]
-        if c and tap(PKG, c[0], "onboarding cutout"):
-            time.sleep(2); adb("input keyevent KEYCODE_BACK"); time.sleep(1)
-            ensure_vpn("after onboarding cutout")
-            adb(f"am start -W -n {PKG}/{ACT} -f 0x10008000", 60); time.sleep(2.5)
+    """home, then Settings, then each text of path in turn (a step already passed is skipped); True when the last
+    step was tapped"""
+    tf_home()
     if not path:
         return True
     if not tf_settings():
         return False
     time.sleep(1.5)
-    for t in path:
+    for k, t in enumerate(path):
         n = None
         for _ in range(4):
-            n, _x = find(uidump(), [t])
+            nodes = uidump()
+            n, _x = find(nodes, [t])
             if n:
                 break
+            if k + 1 < len(path) and find(nodes, [path[k + 1]])[0]:
+                break
             adb(f"input swipe {W // 2} {int(H * 0.7)} {W // 2} {int(H * 0.3)} 300"); time.sleep(1)
-        if not n or not tap(PKG, n, f"'{t}'"):
+        if not n:
+            if k + 1 < len(path):
+                continue
+            return False
+        if not tap(PKG, n, f"'{t}'"):
             return False
         time.sleep(1.5)
     return True
@@ -907,7 +926,9 @@ def sc_dpadtf(r):
             for kname, cmd in TF_KEYS:
                 fs = tf_nodes()
                 if fi >= len(fs):
-                    res["runs"].append({"field": fi, "keys": kname, "skipped": "field gone"}); break
+                    tf_path(path); fs = tf_nodes()
+                if fi >= len(fs):
+                    res["runs"].append({"field": fi, "keys": kname, "skipped": "field gone"}); continue
                 pid0 = adb(f"pidof {PKG}"); c0 = crash_count()
                 if not tap(PKG, fs[fi], f"{name} field {fi}"):
                     break
@@ -920,9 +941,8 @@ def sc_dpadtf(r):
                     tf_path(path)
         out.append(res)
         log(f"dpadtf {name}: reached={ok} fields={len(fields)} crashes={sum(x.get('crashes', 0) for x in res['runs'])}")
-        for _ in range(3):
-            adb("input keyevent KEYCODE_BACK"); time.sleep(0.4)
-    adb(f"am start -W -n {PKG}/{ACT} -f 0x10008000", 60)
+        adb("input keyevent KEYCODE_ESCAPE")
+    tf_home()
     r["targets"] = out
     r["crash_runs"] = sum(1 for t in out for x in t["runs"] if x.get("crashes"))
 
