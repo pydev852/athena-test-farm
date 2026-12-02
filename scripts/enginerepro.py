@@ -737,6 +737,8 @@ def sc_load(r, name):
     """L_<kind><n>[-<kind><n>...]: 120 s of only that load mix (e.g. L_up8-many4), to find which part of `stress` hurts"""
     spec = " ".join(f"{m.group(1)}:{m.group(2)}" for m in re.finditer(r"([a-z]+)(\d+)", name[2:]))
     r["spec"] = spec
+    ss = lambda: (lambda pid: len(root(f"ls /proc/{pid}/fd 2>/dev/null").split()) if pid else None)((adb("pidof system_server").split() or [""])[0])
+    r["sysfd_before"] = ss()
     p = load_start(120, spec)
     t = time.time()
     while time.time() - t < 125:
@@ -744,6 +746,10 @@ def sc_load(r, name):
         if not adb(f"pidof {PKG}"):
             log(f"athena process gone during {name}"); break
     r["load"] = load_end(p)
+    time.sleep(3)
+    r["sysfd_after"] = ss()
+    r["athena_fd"] = fd_census()
+    log(f"{name}: system_server fds {r['sysfd_before']} -> {r['sysfd_after']}, athena {r['athena_fd']}")
 
 
 def sc_monkey(r, events=6000):
