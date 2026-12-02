@@ -28,7 +28,8 @@ ACT = "com.kin.athena.presentation.MainActivity"
 SCEN = {"A": (True, False, False, False), "B": (False, True, False, False), "C": (True, True, False, False),
         "D": (False, True, True, False), "E": (True, True, True, False), "F": (True, False, False, True),
         "U": (True, False, False, False), "UF": (True, False, False, False), "K": (True, False, False, False),
-        "S": (True, False, False, False)}
+        "S": (True, False, False, False), "SR": (True, False, False, False)}
+# SR: as S, then 45 s after the split the VPN is re-established through the client (ACTION_STOP_VPN + START_VPN as root): does a new tun recover?
 # S: no reboot, a feature split (scripts/splits/split-<pkg>.apk) installed with pm --dont-kill while the VPN runs, like Play adding a split
 # K: no reboot; kill -9 the app process --kills times (sticky restart, restart limit) and time the VPN's return  # U: no reboot, adb install -r of the same APK while the VPN runs
 
@@ -47,8 +48,9 @@ ap.add_argument("--client-pkg", default="com.android.chrome,com.google.android.y
                 help="run the HTTP probe as the uid of the first installed package (su); falls back to the shell uid")
 A = ap.parse_args()
 SOB, AON, LOCK, KEEP_EXEMPT = SCEN[A.scenario]
-UPD = A.scenario in ("U", "UF", "S")
-SPLIT = A.scenario == "S"
+UPD = A.scenario in ("U", "UF", "S", "SR")
+SPLIT = A.scenario in ("S", "SR")
+RESTART = A.scenario == "SR"
 FG = A.scenario == "UF"
 KILL = A.scenario == "K"
 
@@ -724,7 +726,7 @@ TIMES["reboot_to_boot_completed_s"] = round(t_bc - t_reboot, 1)
 adb("input keyevent KEYCODE_WAKEUP"); adb("wm dismiss-keyguard")
 exempt_client()
 probe_mid = False
-u_next = 0; u_fg = None
+u_next = 0; u_fg = None; u_rs = None
 while not KILL and time.time() - t_bc < A.window:
     s = sample()
     if s["vpn"] and t_vpn is None:
@@ -746,6 +748,13 @@ while not KILL and time.time() - t_bc < A.window:
             uprobe("fg", probe("fg"), t_vpn); udiag("fg", t_vpn)
             adb("input keyevent KEYCODE_HOME"); time.sleep(5)
             uprobe("fghome", probe("fghome"), t_vpn); udiag("fghome", t_vpn)
+        if RESTART and u_rs is None and el >= 45:
+            cli = f"{PKG}/com.kin.athena.service.vpn.service.VpnConnectionClient"
+            o1 = adb(f"su 0 am startservice -n {cli} -a com.kin.athena.vpn.controller.ACTION_STOP_VPN", 30); time.sleep(1.5)
+            o2 = adb(f"su 0 am startservice -n {cli} -a com.kin.athena.START_VPN", 30); time.sleep(6)
+            u_rs = {"t_after_vpn": round(time.time() - t_vpn, 1), "stop": o1[-150:], "start": o2[-150:]}
+            log(f"RESTART {u_rs}")
+            uprobe("restart", probe("restart"), t_vpn); udiag("restart", t_vpn)
         if time.time() >= u_next and A.window - (time.time() - t_bc) > 20:
             uprobe(f"s{int(el)}", probe(f"s{int(el)}"), t_vpn)
             u_next = time.time() + 30
@@ -900,7 +909,7 @@ summary = {
 if UPD:
     fails = [i for i, e in enumerate(U_SERIES) if e["fail"] and not e["ok"]]
     rec = next((e for e in U_SERIES[fails[0]:] if e["ok"]), None) if fails else None
-    summary.update({"u_series": U_SERIES, "u_diag": U_DIAG, "u_fg": u_fg, "u_blocked_first": bool(fails) and fails[0] == 0,
+    summary.update({"u_series": U_SERIES, "u_diag": U_DIAG, "u_fg": u_fg, "u_restart": u_rs if RESTART else None, "u_blocked_first": bool(fails) and fails[0] == 0,
                     "u_recovered_after_vpn_s": rec["t_after_vpn"] if rec else None, "u_recovered_at": rec["label"] if rec else None})
 if UPD:
     try:
