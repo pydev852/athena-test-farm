@@ -1188,7 +1188,20 @@ def sc_pcall(r, name):
         r["always_on"] = " ".join(o.split())[-300:]
         log(f"Always-on: {r['always_on']}")
         time.sleep(5)
-        ensure_vpn("after Always-on set")
+        # Started by Android without the UI (1.80: the server is then not bound and stopSelf()s after a clear):
+        # Always-on cleared, Athena force-stopped, Always-on set again (Vpn.startAlwaysOnVpn starts the VpnService)
+        root(f"CLASSPATH={am} app_process /system/bin VpnAlwaysOn -", 60)
+        adb(f"am force-stop {PKG}"); time.sleep(2)
+        root(f"CLASSPATH={am} app_process /system/bin VpnAlwaysOn {PKG} 0", 60)
+        for _ in range(20):
+            time.sleep(1)
+            if vpn_up():
+                break
+        r["aon_uiless_vpn_up"] = bool(vpn_up())
+        r["aon_activities"] = adb(f"dumpsys activity activities 2>/dev/null | grep -c {PKG}", 30)
+        log(f"Always-on UI-less start: vpn up {r['aon_uiless_vpn_up']}, Athena activity lines {r['aon_activities']}")
+        if not r["aon_uiless_vpn_up"]:
+            ensure_vpn("after Always-on set")
     n = [0]
 
     def num():
