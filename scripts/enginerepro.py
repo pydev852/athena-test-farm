@@ -38,7 +38,7 @@ connection churn, UDP to an echo server and DNS bursts. Scenarios, each repeated
 A crash is any of: a Fatal signal / FATAL EXCEPTION / fdsan / abort line for Athena in the crash buffer, a new
 tombstone of Athena, "ANR in" Athena, or Athena's pid changing without an lmkd kill.
 """
-import argparse, json, os, random, re, subprocess, sys, time
+import argparse, json, os, random, re, subprocess, sys, threading, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ACT = "com.kin.athena.presentation.MainActivity"
@@ -767,6 +767,164 @@ def sc_cell_load(r, name):
         adb("svc wifi enable"); time.sleep(10)
 
 
+VOIPGEN = None
+
+
+def voipgen():
+    """scripts/voipgen.c, built on the runner and pushed on first use (V_call)"""
+    global VOIPGEN
+    if VOIPGEN is None:
+        b = os.path.join(HERE, "voipgen")
+        if not os.path.exists(b):
+            subprocess.run(["gcc", "-O2", "-static", "-o", b, os.path.join(HERE, "voipgen.c")], check=True)
+        log(f"push voipgen: {adbx(['push', b, f'{D}/voipgen'], 60)}")
+        adb(f"chmod 755 {D}/voipgen")
+        VOIPGEN = f"{D}/voipgen"
+    return VOIPGEN
+
+
+def dev_ms():
+    try:
+        return float(adb(f"{voipgen()} now"))
+    except ValueError:
+        return None
+
+
+def voip_analyze(path, events, t_end):
+    """Per switch window [event, next event): loss of the packets sent in it, the longest gap between echo replies,
+    the time from the switch until replies come back after the outage it caused, and whether the same socket still
+    gets replies at the end of the window. Plus per stream loss, RTT and jitter (mean |transit difference|)."""
+    T, R, S, E = {}, {}, {}, {}
+    for l in open(path, errors="replace"):
+        f = l.split()
+        if not f:
+            continue
+        if f[0] == "T":
+            T[int(f[1])] = (float(f[2]), int(f[3]) / 1000.0)
+        elif f[0] == "R":
+            R.setdefault(int(f[1]), {})[int(f[2])] = (float(f[3]), float(f[4]))
+        elif f[0] == "S":
+            S[int(f[1])] = int(f[2])
+        elif f[0] == "E":
+            E.setdefault(int(f[1]), []).append((float(f[2]), int(f[3])))
+    out = {"streams": {}, "switches": []}
+    for s in sorted(T):
+        rep = R.get(s, {}); n = S.get(s, 0)
+        rtts = sorted(v[1] - v[0] for v in rep.values())
+        seqs = sorted(rep); jit = []
+        for a, b in zip(seqs, seqs[1:]):
+            jit.append(abs((rep[b][1] - rep[a][1]) - (rep[b][0] - rep[a][0])))
+        out["streams"][s] = {"kind": "voip" if s < 2 else "quic", "sent": n, "replies": len(rep),
+                             "loss_pct": round(100.0 * (n - len(rep)) / n, 2) if n else None,
+                             "rtt_p50": round(rtts[len(rtts) // 2], 1) if rtts else None,
+                             "rtt_p99": round(rtts[int(len(rtts) * 0.99)], 1) if rtts else None,
+                             "jitter_ms": round(sum(jit) / len(jit), 2) if jit else None,
+                             "errors": len(E.get(s, [])), "errnos": sorted(set(e for _, e in E.get(s, [])))}
+    for i, (label, t) in enumerate(events):
+        if t is None:
+            continue
+        tn = events[i + 1][1] if i + 1 < len(events) and events[i + 1][1] else t_end
+        w = {"event": label, "t": round(t, 1), "len_ms": round(tn - t)}
+        for s in sorted(T):
+            t0, per = T[s]; rep = R.get(s, {})
+            k0, k1 = max(0, int((t - t0) / per) + 1), int((tn - t0) / per)
+            tot = max(0, k1 - k0 + 1); lost = sum(1 for k in range(k0, k1 + 1) if k not in rep)
+            recv = sorted(v[1] for v in rep.values() if t - 1000 <= v[1] <= tn)
+            pts = recv + [tn]
+            gaps = [(a, b) for a, b in zip([t - 1000] + recv, pts)]
+            big = max(gaps, key=lambda g: g[1] - g[0]) if gaps else (t, tn)
+            after = [x for x in recv if x > t]
+            hit = [g for g in gaps if g[1] > t and g[0] < t + 15000 and g[1] - g[0] > 300]
+            if not after:
+                rec = None
+            elif hit:
+                rec = round(max(g[1] for g in hit if g[1] < tn) - t) if any(g[1] < tn for g in hit) else None
+            else:
+                rec = 0
+            w[s] = {"loss_pct": round(100.0 * lost / tot, 1) if tot else None, "max_gap_ms": round(big[1] - big[0]),
+                    "recovery_ms": rec, "socket_ok_at_end": any(x >= tn - 5000 for x in recv)}
+        out["switches"].append(w)
+    return out
+
+
+def sc_call(r, cycles=3, away=30, back=30):
+    """V_call: paced call-like UDP (voipgen: 2 VoIP streams of 50 pkt/s, 1 QUIC-like stream of 300 pkt/s, one
+    connected socket each) while the network changes as when leaving home: Wi-Fi off -> cellular only for `away` s ->
+    Wi-Fi back for `back` s, `cycles` times, then a Wi-Fi re-join with mobile data off (no network for a moment).
+    Per switch: loss, longest reply gap, recovery time, same socket still working; VPN state sampled every 2 s,
+    'disconnect' in notifications, Athena's reportNetworkConnectivity and default-network switches from logcat."""
+    vg = voipgen()
+    adb("svc wifi enable"); adb("svc data enable"); time.sleep(3)
+    secs = 15 + cycles * (away + back) + 40
+    dstart = adb("date +%s")
+    out = f"{D}/voip.txt"
+    adb(f"rm -f {out}")
+    p = subprocess.Popen(["adb", "shell", f"{vg} {secs} {A.server} 9001 {out}"], stdout=subprocess.PIPE,
+                         stderr=subprocess.STDOUT, text=True)
+    samples, notif = [], []
+    stop = threading.Event()
+
+    def sample():
+        while not stop.is_set():
+            samples.append((dev_ms(), bool(vpn_up())))
+            stop.wait(2)
+    th = threading.Thread(target=sample, daemon=True); th.start()
+    events = [("start", dev_ms())]
+    time.sleep(15)
+    for i in range(cycles):
+        events.append((f"wifi_off_{i + 1}", dev_ms())); adb("svc wifi disable")
+        time.sleep(away / 2)
+        notif.append(adb("dumpsys notification --noredact 2>/dev/null | grep -ciE 'disconnect'"))
+        time.sleep(away / 2)
+        events.append((f"wifi_on_{i + 1}", dev_ms())); adb("svc wifi enable")
+        time.sleep(back)
+    adb("svc data disable"); time.sleep(3)
+    events.append(("rejoin_off", dev_ms())); adb("svc wifi disable"); time.sleep(3)
+    events.append(("rejoin_on", dev_ms())); adb("svc wifi enable"); time.sleep(25)
+    events.append(("data_on", dev_ms())); adb("svc data enable")
+    try:
+        p.communicate(timeout=secs + 60)
+    except subprocess.TimeoutExpired:
+        p.kill(); adb("pkill -f voipgen")
+    t_end = dev_ms()
+    stop.set(); th.join(5)
+    adb("svc wifi enable"); adb("svc data enable")
+    local = os.path.join(OUT, "logs", f"voip-{r['label']}.txt")
+    adbx(["pull", out, local], 60)
+    try:
+        r["voip"] = voip_analyze(local, events, t_end)
+    except Exception as ex:
+        r["voip"] = {"error": repr(ex)}
+    downs = [t for (t, up), (_, prev) in zip(samples[1:], samples) if prev and not up]
+    r["vpn_samples"] = len(samples)
+    r["vpn_down_samples"] = sum(1 for _, up in samples if not up)
+    r["vpn_down_events"] = len(downs)
+    r["notif_disconnect"] = notif
+    lc = adb(f"logcat -d -v epoch -b main,system -T {dstart}.000 2>/dev/null | grep -E "
+             f"'Forcing reevaluation for UID {UID}|Switching to new default network|registerNetworkAgent.*ni.VPN' ", 60)
+    r["athena_reports"] = lc.count(f"Forcing reevaluation for UID {UID}")
+    r["default_switches"] = lc.count("Switching to new default network")
+    r["vpn_agents_registered"] = len(re.findall(r"registerNetworkAgent.*ni.VPN", lc))
+    v = r["voip"]
+    if "streams" in v:
+        sw = [w for w in v["switches"] if w["event"] != "start"]
+        voip = [w[s] for w in sw for s in (0, 1) if s in w]
+        quic = [w[2] for w in sw if 2 in w]
+        recs = [x["recovery_ms"] for x in voip]
+        r["summary"] = {
+            "voip_loss_pct": round(sum(v["streams"][s]["loss_pct"] for s in (0, 1)) / 2, 2),
+            "quic_loss_pct": v["streams"][2]["loss_pct"],
+            "voip_max_gap_ms": max(x["max_gap_ms"] for x in voip),
+            "quic_max_gap_ms": max(x["max_gap_ms"] for x in quic),
+            "voip_max_recovery_ms": None if None in recs else max(recs),
+            "voip_never_recovered": sum(1 for x in recs if x is None),
+            "voip_socket_dead_at_end": sum(1 for x in voip if not x["socket_ok_at_end"]),
+            "voip_jitter_ms": max(v["streams"][s]["jitter_ms"] or 0 for s in (0, 1)),
+            "voip_rtt_p99": max(v["streams"][s]["rtt_p99"] or 0 for s in (0, 1))}
+    log(f"V_call: {r.get('summary')} reports={r['athena_reports']} switches={r['default_switches']} "
+        f"vpn_down_events={r['vpn_down_events']} vpn_agents={r['vpn_agents_registered']} notif={notif}")
+
+
 def sc_monkey(r, events=6000):
     """UI fuzzing: `monkey -p <pkg>` (touches, motions, navigation, rotations off, no system keys) with light load; crashes
     and ANRs of Athena are caught by Watch like in every scenario; monkey itself keeps going after a crash"""
@@ -1021,7 +1179,7 @@ for rep in range(1, A.reps + 1):
         t = time.time()
         log(f"=== {label} (vpn {up}, pid {w.pid})")
         try:
-            SC[sc](r) if sc in SC else sc_load(r, sc) if sc.startswith("L_") else sc_cell_load(r, sc) if sc.startswith("C_") else SC[sc](r)
+            SC[sc](r) if sc in SC else sc_load(r, sc) if sc.startswith("L_") else sc_cell_load(r, sc) if sc.startswith("C_") else sc_call(r) if sc.startswith("V_") else SC[sc](r)
         except Exception as ex:  # keep going: a broken scenario must not hide the others
             r["error"] = repr(ex)
             log(f"scenario error {label}: {ex!r}")
