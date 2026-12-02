@@ -35,7 +35,8 @@ connection churn, UDP to an echo server and DNS bursts. Scenarios, each repeated
   P_call     phone calls (emulator gsm call: ring, answer, hold, hang up; outgoing; on a 2G data RAT; with data
              'searching'; with mobile data off) and a VoIP audio session (MODE_IN_COMMUNICATION), on Wi-Fi and on cellular
              only, under paced call-like UDP and a long TCP download; VPN/cellular state, notifications, windows, toasts,
-             audio mode sampled ~3/s (P_cell / P_wifi: one half only)
+             audio mode sampled ~3/s; also upstream DNS silent idle / during a (2G) call, M2 UDP flow pressure during a
+             call, kill -9 during a call (P_cell / P_wifi: one half only; P_aon / P_aonwifi: that half with Always-on)
   malformed  crafted packets written into tun0 (scripts/pktinj.c, AF_PACKET as root) for each RFC-audit case; after
              each case a TCP probe checks that the engine still forwards; a dead engine is a HANG (thread stacks with
              debuggerd), then a clear is sent to see whether the main thread blocks (ANR), and the app is restarted
@@ -973,13 +974,13 @@ def audiomode():
         try:
             if not os.path.exists(dex):
                 tmp = os.path.join(HERE, "audiomode-dex"); os.makedirs(tmp, exist_ok=True)
-                subprocess.run(["javac", "--release", "8", "-d", tmp, os.path.join(HERE, "AudioMode.java")], check=True,
-                               capture_output=True, timeout=120)
+                subprocess.run(["javac", "--release", "8", "-d", tmp, os.path.join(HERE, "AudioMode.java"),
+                                os.path.join(HERE, "VpnAlwaysOn.java")], check=True, capture_output=True, timeout=120)
                 sdk = os.environ.get("ANDROID_HOME") or os.environ.get("ANDROID_SDK_ROOT") or ""
                 bts = sorted(os.listdir(os.path.join(sdk, "build-tools"))) if sdk and os.path.isdir(os.path.join(sdk, "build-tools")) else []
                 d8 = next((os.path.join(sdk, "build-tools", b, "d8") for b in reversed(bts) if os.path.exists(os.path.join(sdk, "build-tools", b, "d8"))), "d8")
-                subprocess.run([d8, "--min-api", "26", "--output", tmp, os.path.join(tmp, "AudioMode.class")], check=True,
-                               capture_output=True, timeout=180)
+                subprocess.run([d8, "--min-api", "26", "--output", tmp, os.path.join(tmp, "AudioMode.class"),
+                                os.path.join(tmp, "VpnAlwaysOn.class")], check=True, capture_output=True, timeout=180)
             log(f"push audiomode: {adbx(['push', dex, f'{D}/audiomode.dex'], 60)}")
             AUDIOMODE = f"{D}/audiomode.dex"
         except Exception as ex:
@@ -1131,7 +1132,7 @@ def pcall_analyze(path, phases, t_end):
 
 
 PCALL_LOG = [("athena_conn", r"Athena\s*:.*\[(Conn|Vpn)\]"), ("athena_revoke", r"Athena\s*:.*(onRevoke|revoked|Firewall was stopped)"),
-             ("athena_report", r"reportNetworkConnectivity|Forcing reevaluation for UID"),
+             ("report_athena", None), ("report_other", r"reportNetworkConnectivity\(|Forcing reevaluation for UID"),
              ("vpn_sys", r"\b(Vpn|VpnManagerService|LegacyVpnRunner|VpnService)\s*:|vpndialogs"),
              ("suspend", r"[Ss]uspend"), ("toast", r"[Tt]oast"),
              ("vpn_agent", r"registerNetworkAgent.*VPN|NetworkAgentInfo.*VPN.*(DISCONNECT|SUSPEND)|unregisterNetworkAgent|disconnect.*VPN")]
@@ -1146,7 +1147,13 @@ def pcall_logcat(path, off_ms, phases):
         if not m:
             continue
         for cat, rx in PCALL_LOG:
-            if re.search(rx, l):
+            if cat == "report_athena":
+                hit = re.search(rf"reportNetworkConnectivity\(\d+, \w+\) by {UID}\b|Forcing reevaluation for UID {UID}\b", l)
+            elif cat == "report_other":
+                hit = re.search(rx, l) and not re.search(rf"(by|for UID) {UID}\b", l)
+            else:
+                hit = re.search(rx, l)
+            if hit:
                 p = ph(float(m.group(1)) * 1000 - off_ms)
                 cnt.setdefault(cat, {}); cnt[cat][p] = cnt[cat].get(p, 0) + 1
                 if len(keep) < 4000:
@@ -1175,7 +1182,13 @@ def sc_pcall(r, name):
                   "dumpsys connectivity networks | head -20", "cmd audio help 2>&1 | head -60", "pm list packages | grep -iE 'dialer|telecom|phone'"):
             probe.append(f"### {c}\n{adb(c, 60)}")
         open(os.path.join(OUT, "logs", "pcall-probe.txt"), "w").write("\n".join(probe) + "\n")
-    halves = {"P_cell": ["cell"], "P_wifi": ["wifi"]}.get(name, ["wifi", "cell"])
+    halves = {"P_cell": ["cell"], "P_wifi": ["wifi"], "P_aon": ["cell"], "P_aonwifi": ["wifi"]}.get(name, ["wifi", "cell"])
+    if name.startswith("P_aon") and am:
+        o = root(f"CLASSPATH={am} app_process /system/bin VpnAlwaysOn {PKG} 0", 60)
+        r["always_on"] = " ".join(o.split())[-300:]
+        log(f"Always-on: {r['always_on']}")
+        time.sleep(5)
+        ensure_vpn("after Always-on set")
     n = [0]
 
     def num():
@@ -1186,42 +1199,74 @@ def sc_pcall(r, name):
         k = num(); emu(f"gsm call {k}")
         time.sleep(3); adb("input keyevent KEYCODE_CALL"); time.sleep(1); emu(f"gsm accept {k}")
         return k
+
+    def dns_drop(on):
+        for ipt in ("iptables", "ip6tables"):
+            for pr in ("udp", "tcp"):
+                root(f"{ipt} -{'I' if on else 'D'} OUTPUT -m owner --uid-owner {UID} -p {pr} --dport 53 -j DROP")
+        log(f"Athena upstream DNS {'dropped' if on else 'restored'}: {root(f'iptables -S OUTPUT | grep -c {UID}')} rules")
+
+    def bcast(tag):
+        """CONNECTIVITY_CHANGE broadcasts in the history (1.80 clears all sessions on each one)"""
+        o = adb("dumpsys activity broadcasts history 2>/dev/null | grep -E 'CONNECTIVITY_CHANGE|networkType|extras' | head -400", 60)
+        open(os.path.join(OUT, "logs", f"pcall-bcast-{r['label']}-{tag}.txt"), "w").write(o + "\n")
+        st.setdefault("bcast", {})[tag] = o.count("CONNECTIVITY_CHANGE")
     st = {}
     steps = []
     for half in halves:
         if half == "cell":
-            steps.append(("cell_wifi_off", lambda: adb("svc wifi disable"), 12))
+            steps.append(("cell_wifi_off", lambda half=half: adb("svc wifi disable"), 12))
         steps += [
             (f"{half}_idle", None, 10),
-            (f"{half}_in_ring", lambda: st.update(k=num()) or emu(f"gsm call {st['k']}"), 6),
-            (f"{half}_in_answer", lambda: (adb("input keyevent KEYCODE_CALL"), time.sleep(1), emu(f"gsm accept {st['k']}")), 15),
-            (f"{half}_in_hold", lambda: emu(f"gsm hold {st['k']}"), 6),
-            (f"{half}_in_resume", lambda: emu(f"gsm accept {st['k']}"), 6),
-            (f"{half}_in_hangup", lambda: emu(f"gsm cancel {st['k']}"), 10),
-            (f"{half}_out_dial", lambda: st.update(k=num()) or root(f"am start -a android.intent.action.CALL -d tel:{st['k']}"), 5),
-            (f"{half}_out_active", lambda: emu(f"gsm accept {st['k']}"), 15),
-            (f"{half}_out_hangup", lambda: (adb("input keyevent KEYCODE_ENDCALL"), emu(f"gsm cancel {st['k']}")), 10),
-            (f"{half}_2g_idle", lambda: tel_test(data_rat=16, voice_rat=16), 8),
-            (f"{half}_2g_call", lambda: st.update(k=call_in()), 18),
-            (f"{half}_2g_hangup", lambda: emu(f"gsm cancel {st['k']}"), 10),
-            (f"{half}_2g_reset", lambda: tel_test(action="reset"), 8),
-            (f"{half}_srch_call", lambda: st.update(k=call_in()), 6),
-            (f"{half}_srch_on", lambda: emu("gsm data searching"), 10),
-            (f"{half}_srch_off", lambda: emu("gsm data home"), 8),
-            (f"{half}_srch_hangup", lambda: emu(f"gsm cancel {st['k']}"), 8),
-            (f"{half}_dataoff_call", lambda: st.update(k=call_in()), 6),
-            (f"{half}_dataoff_on", lambda: adb("svc data disable"), 10),
-            (f"{half}_dataoff_off", lambda: adb("svc data enable"), 10),
-            (f"{half}_dataoff_hangup", lambda: emu(f"gsm cancel {st['k']}"), 8),
-            (f"{half}_voip_mode", lambda: st.update(am=subprocess.Popen(
+            (f"{half}_in_ring", lambda half=half: st.update(k=num()) or emu(f"gsm call {st['k']}"), 6),
+            (f"{half}_in_answer", lambda half=half: (adb("input keyevent KEYCODE_CALL"), time.sleep(1), emu(f"gsm accept {st['k']}")), 15),
+            (f"{half}_in_hold", lambda half=half: emu(f"gsm hold {st['k']}"), 6),
+            (f"{half}_in_resume", lambda half=half: emu(f"gsm accept {st['k']}"), 6),
+            (f"{half}_in_hangup", lambda half=half: emu(f"gsm cancel {st['k']}"), 10),
+            (f"{half}_out_dial", lambda half=half: st.update(k=num()) or root(f"am start -a android.intent.action.CALL -d tel:{st['k']}"), 5),
+            (f"{half}_out_active", lambda half=half: emu(f"gsm accept {st['k']}"), 15),
+            (f"{half}_out_hangup", lambda half=half: (adb("input keyevent KEYCODE_ENDCALL"), emu(f"gsm cancel {st['k']}")), 10),
+            (f"{half}_2g_idle", lambda half=half: tel_test(data_rat=16, voice_rat=16), 8),
+            (f"{half}_2g_call", lambda half=half: st.update(k=call_in()), 18),
+            (f"{half}_2g_hangup", lambda half=half: (emu(f"gsm cancel {st['k']}"), bcast(f"{half}_2g")), 10),
+            (f"{half}_2g_reset", lambda half=half: tel_test(action="reset"), 8),
+            (f"{half}_srch_call", lambda half=half: st.update(k=call_in()), 6),
+            (f"{half}_srch_on", lambda half=half: emu("gsm data searching"), 10),
+            (f"{half}_srch_off", lambda half=half: emu("gsm data home"), 8),
+            (f"{half}_unreg_on", lambda half=half: emu("gsm data unregistered"), 10),
+            (f"{half}_unreg_off", lambda half=half: emu("gsm data home"), 8),
+            (f"{half}_srch_hangup", lambda half=half: (emu(f"gsm cancel {st['k']}"), bcast(f"{half}_srch")), 8),
+            (f"{half}_dataoff_call", lambda half=half: st.update(k=call_in()), 6),
+            (f"{half}_dataoff_on", lambda half=half: adb("svc data disable"), 10),
+            (f"{half}_dataoff_off", lambda half=half: adb("svc data enable"), 10),
+            (f"{half}_dataoff_hangup", lambda half=half: emu(f"gsm cancel {st['k']}"), 8),
+            (f"{half}_voip_mode", lambda half=half: st.update(am=subprocess.Popen(
                 ["adb", "shell", f"CLASSPATH={am} app_process /system/bin AudioMode 3 20"], stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT, text=True)) if am else log("no AudioMode tool"), 22),
-            (f"{half}_voip_end", lambda: st.setdefault("am_out", []).append(
+            (f"{half}_voip_end", lambda half=half: st.setdefault("am_out", []).append(
                 " ".join((st.pop("am").communicate(timeout=30)[0] if st.get("am") else "").split())[-300:]), 8),
-            (f"{half}_wfc_on", lambda: (adb("settings put global wfc_ims_enabled 1"), adb("settings put global wfc_ims_mode 2")), 8),
-            (f"{half}_wfc_off", lambda: adb("settings put global wfc_ims_enabled 0"), 8)]
+            (f"{half}_wfc_on", lambda half=half: (adb("settings put global wfc_ims_enabled 1"), adb("settings put global wfc_ims_mode 2")), 8),
+            (f"{half}_wfc_off", lambda half=half: adb("settings put global wfc_ims_enabled 0"), 8),
+            # Upstream DNS silent (Athena's own port-53 traffic dropped) with forwarded queries: main reports the
+            # underlying network to Android after 3 misses. Idle, then during a call (on cellular: a 2G call, so the
+            # network is SUSPENDED but still VALIDATED, as on a phone whose data a call suspends)
+            (f"{half}_dns_idle", lambda half=half: (dns_drop(True), st.update(dl=load_start(22, "dns:2"))), 25),
+            (f"{half}_dns_gap", lambda half=half: (dns_drop(False), st.setdefault("loads", {}).update({f"{half}_dns_idle": load_end(st.pop("dl"))})), 8),
+            (f"{half}_dns_callprep", lambda half=half: tel_test(data_rat=16, voice_rat=16) if half == "cell" else None, 6),
+            (f"{half}_dns_call", lambda half=half: (st.update(k=call_in()), dns_drop(True), st.update(dl=load_start(25, "dns:2"))), 28),
+            (f"{half}_dns_end", lambda half=half: (dns_drop(False), st.setdefault("loads", {}).update({f"{half}_dns_call": load_end(st.pop("dl"))}),
+                                         emu(f"gsm cancel {st['k']}"), tel_test(action="reset")), 10),
+            # M2: many short UDP flows (DNS with a new socket each, UDP) during a call, as call apps' ICE/STUN plus
+            # the rest of the phone; the session cap / UDP lifetime of main can drop new flows
+            (f"{half}_m2_call", lambda half=half: (st.update(k=call_in()), st.update(ml=load_start(55, "dns:4 udp:4 many:3"))), 58),
+            (f"{half}_m2_end", lambda half=half: (st.setdefault("loads", {}).update({f"{half}_m2_call": load_end(st.pop("ml"))}),
+                                        emu(f"gsm cancel {st['k']}")), 10)]
         if half == "cell":
-            steps.append(("cell_wifi_on", lambda: adb("svc wifi enable"), 15))
+            # Athena killed during a call (memory pressure in a video call): sticky / Always-on restart, VPN gap
+            steps += [("cell_kill_call", lambda half=half: st.update(k=call_in()), 5),
+                      ("cell_kill", lambda half=half: (r.update(forced_restart=True), log("kill -9 " + root(f"for p in $(pidof {PKG}) $(pidof {PKG}:vpn); do kill -9 $p; done; pidof {PKG}"))), 40),
+                      ("cell_kill_hangup", lambda half=half: (emu(f"gsm cancel {st['k']}"), ensure_vpn("after cell_kill")), 10)]
+            steps.append(("cell_wifi_on", lambda half=half: adb("svc wifi enable"), 15))
     secs = int(sum(s[2] for s in steps) + 2.5 * len(steps) + 15)
     dstart = adb("date +%s")
     tm = adb(f"date +%s.%N; {vg} now").split()
@@ -1292,6 +1337,18 @@ def sc_pcall(r, name):
         pm.kill()
     lc.terminate()
     adb("svc wifi enable"); adb("svc data enable"); emu("gsm data home"); tel_test(action="reset")
+    try:
+        dns_drop(False)
+    except Exception:
+        pass
+    bcast("end")
+    r["bcast_counts"] = st.get("bcast")
+    r["loads"] = st.get("loads")
+    for n_, c in (("vpnmgmt", "dumpsys vpn_management 2>/dev/null | head -200"), ("exitinfo", f"dumpsys activity exit-info {PKG} 2>/dev/null | head -120"),
+                  ("conn", "dumpsys connectivity 2>/dev/null | head -400")):
+        open(os.path.join(OUT, "logs", f"pcall-{n_}-{r['label']}.txt"), "w").write(adb(c, 60) + "\n")
+    if name.startswith("P_aon") and am:
+        r["always_on_cleared"] = " ".join(root(f"CLASSPATH={am} app_process /system/bin VpnAlwaysOn -", 60).split())[-200:]
     emu("gsm list")
     loc = lambda n: os.path.join(OUT, "logs", f"{n}-{r['label']}.txt")
     adbx(["pull", f"{D}/voip.txt", loc("pcall-voip")], 60)
