@@ -548,7 +548,7 @@ def open_signin(r):
         return None
     # The sign-in notification usually sits in the collapsed "Android System" group: a tap on its line only expands
     # the group, so expand first (the group's Expand button above it), then tap the notification until a window opens
-    ex = [x for x in nodes if x.get("content-desc") == "Expand" and x["b"][3] <= n["b"][1] + 20]
+    ex = [x for x in nodes if x.get("content-desc") == "Expand" and x["b"][1] < n["b"][1]]
     if ex:
         ex.sort(key=lambda x: n["b"][1] - x["b"][3])
         cx, cy = center(ex[0]); adb(f"input tap {cx} {cy}"); log(f"TAP group Expand at {cx},{cy}")
