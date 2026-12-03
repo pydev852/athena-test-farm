@@ -233,10 +233,18 @@ def sz_online():
     """Athena's Shizuku firewall looks started: debug status line, or its user service process + chain on"""
     st = fw_status_log()
     if st is not None:
-        return st.endswith("ONLINE"), f"log:{st}"
-    us = bool(adb(f"ps -A -o NAME 2>/dev/null | grep -c '{PKG}:firewall_service'").strip() not in ("", "0"))
+        return bool(re.search(r"-> ONLINE\b", st)), f"log:{st}"
+    us = userservice_up()
     ch = chain()
-    return us and "enabled" in ch, f"userservice={us} chain={ch}"
+    return us and chain_on(ch), f"userservice={us} chain={ch}"
+
+
+def userservice_up():
+    return adb(f"ps -A -o NAME 2>/dev/null | grep -c '{PKG}:firewall_service'").strip() not in ("", "0")
+
+
+def chain_on(ch):
+    return "nknown" not in ch and bool(re.search(r"chain:enabled|enabled:true|\btrue\b|: *enabled", ch, re.I))
 
 
 def start_mode(mode, why):
@@ -244,7 +252,7 @@ def start_mode(mode, why):
     log(f"START {mode} ({why})")
     open_athena()
     time.sleep(3)  # Shizuku's binder reaches Athena's provider shortly after the process starts
-    taps = 0; picked = False
+    taps = 0; picked = False; tried_at = None
     for i in range(40):
         f = focus()
         if mode == "shizuku":
@@ -252,6 +260,12 @@ def start_mode(mode, why):
         else:
             on, how = vpn_up(), "vpn"
         nodes = uidump(f"start-{mode}")
+        # Shizuku mode: once a start was tried and Athena's user service runs, the status will not change by itself
+        if mode == "shizuku" and not on and tried_at is not None and i - tried_at >= 3 and userservice_up() \
+                and PKG in f and not any(n.get("package") == SZ for n in nodes):
+            log(f"START {mode}: tried, user service up, firewall not on ({how}): giving up after {i} rounds")
+            shot("start-not-on")
+            return False
         if on and not re.search(r"vpndialogs|GrantPermissions|permissioncontroller|RequestIgnoreBattery|" + SZ, f) \
                 and not any(n.get("package") == SZ for n in nodes):
             log(f"START {mode} done after {i} rounds ({how}) focus={f[-80:]}")
@@ -265,7 +279,7 @@ def start_mode(mode, why):
             else:
                 n, t = find(nodes, ["Use VPN"], contains=True)
             if n:
-                tapn(n, "sheet " + t); picked = True; time.sleep(3); continue
+                tapn(n, "sheet " + t); picked = True; tried_at = i; time.sleep(3); continue
             if any("Disable Firewall" in (n.get("text") or "") for n in nodes):
                 n, t = find(nodes, ["Cancel"])
                 if n:
@@ -277,7 +291,7 @@ def start_mode(mode, why):
             if not on and (taps < 3 or i % 6 == 5):
                 s = shield_node(nodes)
                 if s:
-                    taps += 1; tapn(s, f"shield #{taps}"); time.sleep(4); continue
+                    taps += 1; tapn(s, f"shield #{taps}"); tried_at = i if tried_at is None else tried_at; time.sleep(4); continue
             time.sleep(3)
         else:
             if not on:
@@ -301,7 +315,7 @@ def stop_fw(why):
             if n:
                 tapn(n, "disable: " + t); time.sleep(3); return True
         s = shield_node(nodes)
-        if s and i in (0, 3, 6):
+        if s and i == 0:
             tapn(s, "shield (stop)"); time.sleep(2.5); continue
         time.sleep(2)
     return False
@@ -337,6 +351,12 @@ def row_toggle(pkg, why):
         return True
     log(f"ROW {label} not found")
     return False
+
+
+def vpn_nets():
+    """VPN networks in dumpsys connectivity (any app): Shizuku mode should hold no VPN slot"""
+    o = adb("dumpsys connectivity 2>/dev/null | grep -E '^  NetworkAgentInfo' | grep VPN", 30)
+    return [re.sub(r".*(network\{\d+\}).*?(OwnerUid: \d+)?.*", r"\1 \2", l)[:60] for l in o.splitlines() if l.strip()]
 
 
 def vpn_up():
@@ -433,7 +453,7 @@ def athena_proc():
 
 def athena_services():
     o = adb(f"dumpsys activity services {PKG} 2>/dev/null", 30)
-    sv = re.findall(r"ServiceRecord\{\w+ u\d+ \S+?/(\S+)\}", o)
+    sv = re.findall(r"ServiceRecord\{[^}]*?/(\S+?)\}", o)
     fg = re.findall(r"isForeground=(\w+)", o)
     return {"services": sorted(set(s.split(".")[-1] for s in sv)), "foreground": fg[:4]}
 
@@ -455,8 +475,9 @@ def dumps(tag):
 def state(tag, net_label=None, expect=None, ui=False):
     """Snapshot after a step. expect: {probe: True(blocked)/False(allowed)} -> checks"""
     s = {"tag": tag, "t": round(time.time() - T0, 1), "net": net_label or network(), "chain3": chain(),
-         "pkgnet": {p: pkg_net(p) for p in UIDS}, "shizuku_pid": sz_server_pid(), "athena": athena_proc(),
-         "svc": athena_services(), "fwlog": fw_status_log()}
+         "pkgnet": {p: pkg_net(f"org.athenafarm.{p}") for p in UIDS}, "shizuku_pid": sz_server_pid(), "athena": athena_proc(),
+         "svc": athena_services(), "fwlog": fw_status_log(), "vpn": vpn_nets(),
+         "userservice": adb(f"ps -A -o PID,USER,NAME 2>/dev/null | grep firewall_service").strip()[:120]}
     s["probe"] = {}
     for p in UIDS:
         ok, o = probe(p)
@@ -469,7 +490,7 @@ def state(tag, net_label=None, expect=None, ui=False):
         adb("input keyevent KEYCODE_HOME")
     INFO["steps"].append(s)
     log(f"STATE {tag}: net={s['net']} chain3={s['chain3']} sz={s['shizuku_pid']} athena={s['athena']} svc={s['svc']} "
-        f"fw={s['fwlog']} shield={s.get('shield')}")
+        f"fw={s['fwlog']} vpn={s['vpn']} us={s['userservice']} shield={s.get('shield')}")
     for p in UIDS:
         log(f"   {p}: traffic={s['probe'][p]} | pkgnet={s['pkgnet'][p]} | map={s['uidmap'].get(p)}")
     if expect:
@@ -727,6 +748,12 @@ def sc_basic():
     state("ui-block-cell", expect={"pu": True, "pa": False})
     set_wifi(True)
     log(f"setPackageNetworking lines: {athena_log_lines('setPackageNetworking|updateRules|package networking', 10)}")
+    # "works only after tapping the icon twice": pw was saved Wi-Fi-blocked before Shizuku mode; tap it twice
+    row_toggle("pw", "tap 1 of 2"); time.sleep(2); row_toggle("pw", "tap 2 of 2"); time.sleep(3)
+    db_rows("pw-double-tap")
+    state("pw-double-tap", expect={"pw": True, "pa": False})
+    check("vpn-slot", "no VPN network while Shizuku mode runs", not INFO["steps"][-1]["vpn"], str(INFO["steps"][-1]["vpn"]),
+          expect="no VPN")
     # logging: Settings.logs is off by default; the Shizuku service logs anyway?
     time.sleep(5)
     r = db_rows("logs")
@@ -765,6 +792,7 @@ def sc_basic():
     ok = start_mode("vpn", "switch to VPN")
     check("vpn", "VPN mode on", ok, "", expect="firewall on")
     time.sleep(6)
+    db_rows("vpn-mode")
     state("vpn-mode", expect={"pa": False, "pu": True, "pb": True, "pw": True, "pc": False}, ui=True)
     stop_fw("leave VPN mode"); time.sleep(5)
     ds_set({"useShizukuMode": True, "useRootMode": None})
@@ -810,8 +838,25 @@ def sc_bg():
     state("force-stop-ui", expect={"pu": True, "pb": True}, ui=True)
 
 
-def sc_reboot():
-    ui_block_setup()
+def sc_rebootv():
+    """VPN mode used first (consent granted), then Shizuku mode: which firewall comes back after a reboot?"""
+    baseline()
+    adb(f"appops set {PKG} ACTIVATE_VPN allow")
+    ok = start_mode("vpn", "VPN mode first")
+    check("vpn-first", "VPN mode on", ok, "", expect="firewall on")
+    state("vpn-first")
+    stop_fw("leave VPN mode"); time.sleep(5)
+    ds_set({"useShizukuMode": True, "useRootMode": None})
+    ok = start_shizuku_mode("Shizuku after VPN")
+    check("start", "Shizuku mode turned on", ok, f"{sz_online()}", expect="firewall on")
+    row_toggle("pu", "block"); time.sleep(3)
+    state("ui-block", expect={"pu": True, "pa": False}, ui=True)
+    sc_reboot(setup=False)
+
+
+def sc_reboot(setup=True):
+    if setup:
+        ui_block_setup()
     INFO["datastore_on"] = ds_decode(ds_read())
     save_logcat("pre-reboot")
     log(f"reboot: {adbx(['reboot'], 60)}")
@@ -828,7 +873,10 @@ def sc_reboot():
         adb(f"dumpsys deviceidle whitelist +org.athenafarm.{pk}")
     adb(f"mkdir -p {D}")
     log(f"boot lines: {athena_log_lines('Boot|Shizuku|Fw', 20)}")
+    time.sleep(60)  # WorkManager boot start on 15+
+    log(f"boot lines: {athena_log_lines('Boot|Shizuku|Fw|Vpn|VPN', 25)}")
     state("after-reboot", expect={"pu": True, "pa": False})
+    check("after-reboot", "no VPN started in Shizuku mode", not INFO["steps"][-1]["vpn"], str(INFO["steps"][-1]["vpn"]), expect="no VPN")
     state("after-reboot-ui", expect={"pu": True, "pa": False}, ui=True)
     sz_start("after reboot")
     time.sleep(30)
@@ -864,7 +912,7 @@ def sc_killsz():
 
 try:
     setup()
-    {"basic": sc_basic, "bg": sc_bg, "reboot": sc_reboot, "killsz": sc_killsz}[A.scenario]()
+    {"basic": sc_basic, "bg": sc_bg, "reboot": sc_reboot, "rebootv": sc_rebootv, "killsz": sc_killsz}[A.scenario]()
     INFO["datastore_end"] = ds_decode(ds_read())
     save_logcat("end")
     save("ok")
