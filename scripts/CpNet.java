@@ -24,6 +24,34 @@ public class CpNet {
         return k.newInstance(id);
     }
 
+    /** GET over a socket bound to the network (Network.openConnection needs a ConnectivityManager in the process) */
+    static String rawGet(URL u) throws Exception {
+        String host = u.getHost();
+        boolean tls = u.getProtocol().equals("https");
+        int port = u.getPort() > 0 ? u.getPort() : (tls ? 443 : 80);
+        InetAddress[] r = (InetAddress[]) net.getClass().getMethod("getAllByName", String.class).invoke(net, host);
+        java.net.Socket s = new java.net.Socket();
+        net.getClass().getMethod("bindSocket", java.net.Socket.class).invoke(net, s);
+        s.connect(new java.net.InetSocketAddress(r[0], port), timeout);
+        s.setSoTimeout(timeout);
+        if (tls) s = ((javax.net.ssl.SSLSocketFactory) javax.net.ssl.SSLSocketFactory.getDefault()).createSocket(s, host, port, true);
+        String path = u.getFile().isEmpty() ? "/" : u.getFile();
+        s.getOutputStream().write(("GET " + path + " HTTP/1.1\r\nHost: " + host + "\r\nUser-Agent: CpNet/1 (bound)\r\nConnection: close\r\n\r\n").getBytes("UTF-8"));
+        InputStream in = s.getInputStream();
+        byte[] b = new byte[4096];
+        int n = 0, k;
+        while (n < b.length && (k = in.read(b, n, b.length - n)) > 0) n += k;
+        s.close();
+        String t = new String(b, 0, n, "UTF-8");
+        int he = t.indexOf("\r\n\r\n");
+        String head = he >= 0 ? t.substring(0, he) : t, body = he >= 0 ? t.substring(he + 4) : "";
+        String[] lines = head.split("\r\n");
+        String code = lines[0].split(" ").length > 1 ? lines[0].split(" ")[1] : "?";
+        String loc = "";
+        for (String l : lines) if (l.toLowerCase().startsWith("location:")) loc = l.substring(9).trim();
+        return "ok status=" + code + " location=" + clean(loc) + " body=" + clean(body.length() > 120 ? body.substring(0, 120) : body) + " addr=" + r[0].getHostAddress();
+    }
+
     static String clean(String s) {
         return s == null ? "" : s.replaceAll("[\\r\\n\\t]+", " ").trim();
     }
@@ -52,10 +80,11 @@ public class CpNet {
                     StringBuilder sb = new StringBuilder();
                     for (InetAddress x : r) sb.append(sb.length() > 0 ? "," : "").append(x.getHostAddress());
                     res = "ok addrs=" + sb;
+                } else if (cmd.equals("get") && net != null) {
+                    res = rawGet(new URL(arg));
                 } else if (cmd.equals("get")) {
                     URL u = new URL(arg);
-                    HttpURLConnection c = (HttpURLConnection) (net != null
-                            ? net.getClass().getMethod("openConnection", URL.class).invoke(net, u) : u.openConnection());
+                    HttpURLConnection c = (HttpURLConnection) u.openConnection();
                     c.setInstanceFollowRedirects(false);
                     c.setConnectTimeout(timeout);
                     c.setReadTimeout(timeout);

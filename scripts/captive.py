@@ -277,7 +277,10 @@ def ensure_vpn(why):
 
 
 def stop_vpn():
+    """control runs: Athena force-stopped (its client stop action is not in every build), so no VPN at all"""
     am_client(A_STOP)
+    time.sleep(2)
+    adb(f"am force-stop {PKG}")
     for _ in range(15):
         time.sleep(1)
         if not vpn_up():
@@ -298,8 +301,17 @@ def build_cpnet():
     log(f"push cpnet: {adbx(['push', dex, f'{D}/cpnet.dex'], 60)}")
 
 
-def cpnet(cmds, net=None, as_root=False, to=90):
+def flush_dns():
+    """empties netd's DNS caches of every network, so each client run really asks"""
+    for n in nets():
+        if n["id"]:
+            root(f"ndc resolver flushnet {n['id']} >/dev/null 2>&1", 20)
+
+
+def cpnet(cmds, net=None, as_root=False, to=120):
     """runs CpNet (shell uid unless as_root), returns {"<cmd> <arg>": "ok ... | fail ..."}"""
+    if not as_root:
+        flush_dns()
     pre = f"-net {net} " if net else ""
     c = f"CLASSPATH={D}/cpnet.dex app_process /system/bin CpNet {pre}-t 8000 " + " ".join(f"{a} '{b}'" for a, b in cmds)
     o = root(c.replace("'", ""), to) if as_root else adb(c, to)
@@ -333,7 +345,17 @@ def browser(name, url):
     requests reached the portal (non-WebView user agent)"""
     t0 = time.time()
     adb(f"am start -a android.intent.action.VIEW -d {url} {BROWSER}", 30)
-    time.sleep(12)
+    time.sleep(6)
+    for _ in range(3):  # Chrome's first-run / notification prompts, then the URL again
+        nodes = uidump()
+        n, t = find(nodes, ["No thanks", "Accept & continue", "Use without an account", "No, thanks", "Got it"])
+        if not n or BROWSER not in focus():
+            break
+        x, y = center(n); adb(f"input tap {x} {y}"); log(f"TAP Chrome prompt {t}")
+        time.sleep(2)
+        adb(f"am start -a android.intent.action.VIEW -d {url} {BROWSER}", 30)
+        time.sleep(4)
+    time.sleep(8)
     out = {"focus": focus(), "shot": screenshot(name)}
     nodes = uidump(name)
     out["texts"] = [n.get("text") or n.get("content-desc") for n in nodes if n.get("text") or n.get("content-desc")][:20]
@@ -375,6 +397,7 @@ class Sampler(threading.Thread):
 def notifs(lines):
     cur, d = None, {}
     for l in lines:
+        l = l.strip()
         m = re.search(r"NotificationRecord\(\S+ pkg=(\S+) .*?id=(-?\d+) tag=(\S+)", l)
         if m:
             cur = f"{m.group(1)}|{m.group(2)}|{m.group(3)}"; d.setdefault(cur, ["", ""]); continue
@@ -506,11 +529,18 @@ def signin_notification():
 
 def open_signin(r):
     """taps the 'Sign in to ...' notification in the shade; returns the focused window afterwards"""
-    adb("cmd statusbar expand-notifications"); time.sleep(2)
-    nodes = uidump("shade")
-    n, t = find(nodes, ["Sign in to", "sign in"], sub=True)
-    if not n:
-        n, t = find(nodes, ["AndroidWifi"], sub=True)
+    n = None
+    for how in ("cmd", "swipe", "swipe"):
+        if how == "cmd":
+            adb("cmd statusbar expand-notifications")
+        else:
+            adb(f"input swipe {W // 2} 5 {W // 2} {H * 2 // 3} 300")
+        time.sleep(2.5)
+        nodes = uidump("shade")
+        n, t = find(nodes, ["Sign in to", "sign in"], sub=True)
+        if n:
+            break
+    r["shade_texts"] = [x.get("text") or x.get("content-desc") for x in nodes if x.get("text") or x.get("content-desc")][:25]
     if not n:
         adb("cmd statusbar collapse")
         r["cpl_open"] = "no notification in the shade"

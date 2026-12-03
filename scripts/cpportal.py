@@ -13,7 +13,7 @@
 iptables (own chains CP_FWD in filter FORWARD, CP_IN in filter INPUT, CP_PRE in nat PREROUTING, MASQUERADE in
 POSTROUTING). Unlocked: the TAP network is routed and NATed to the internet. Locked: nothing is forwarded (DROP), TCP 80 to
 anywhere is DNATed to the portal; 'hijack' also DNATs UDP/TCP 53 to the portal resolver; 'https' also DNATs TCP 443 to
-the portal's TLS server; DoT (853) to the portal is dropped; 443 to the portal is reset except in 'https'.
+the portal's TLS server; DoT (853) to the portal is reset (no DoT server there); 443 to the portal is reset except in 'https'.
 Every DNS query, HTTP request and state change is a JSON line in <dir>/events.jsonl.
 
 usage: cpportal.py --addr 192.168.77.1 --iface tapcp --wan eth0 --dir OUT [--cert c.pem --key k.pem] [--ttl 10]
@@ -66,7 +66,7 @@ def apply():
     sh(f"iptables -w -A CP_FWD -o {i} -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT")
     sh(f"iptables -w -A CP_FWD -i {i} -j {'DROP' if locked else 'ACCEPT'}")
     if locked:
-        sh(f"iptables -w -A CP_IN -i {i} -p tcp --dport 853 -j DROP")
+        sh(f"iptables -w -A CP_IN -i {i} -p tcp --dport 853 -j REJECT --reject-with tcp-reset")
         if v != "https":
             sh(f"iptables -w -A CP_IN -i {i} -p tcp --dport 443 -j REJECT --reject-with tcp-reset")
         sh(f"iptables -w -t nat -A CP_PRE -i {i} -p tcp --dport 80 -j DNAT --to-destination {a}:80")
