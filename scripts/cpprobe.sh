@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# Every device-side wait is bounded by timeout(1); the workflow step has timeout-minutes too.
 # cpprobe.sh <api> <outdir>: how the emulator's Wi-Fi reaches the runner (which host process owns its sockets, whether a
 # TAP backend for Wi-Fi exists). Diagnostic only.
 set -u
@@ -17,10 +18,10 @@ sleep 1
 for net in wifi cell; do
 	if [ $net = cell ]; then adb shell svc wifi disable; sleep 8; else adb shell svc data disable; sleep 8; fi
 	adb shell 'ip route get 203.0.113.1' >> "$OUT/probe-a.txt"
-	adb shell 'su 0 sh -c "(echo GET / HTTP/1.0; sleep 20) | toybox nc 203.0.113.1 8080 > /dev/null"' &
+	timeout 40 adb shell 'su 0 sh -c "(echo GET / HTTP/1.0; sleep 20) | timeout 30 toybox nc 203.0.113.1 8080 > /dev/null"' &
 	sleep 5
 	{ echo "### $net: host sockets to 203.0.113.1"; sudo ss -tnp dst 203.0.113.1; sudo ss -tunp | grep -vE '127.0.0.1:5037|:22 ' | head -40; } >> "$OUT/probe-a.txt" 2>&1
-	wait
+	wait; sleep 1
 	adb shell svc wifi enable; adb shell svc data enable; sleep 8
 done
 cat "$OUT/probe-a.txt"
