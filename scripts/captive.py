@@ -636,7 +636,7 @@ def sc_captive(r, name):
         log(f"client bound to Wi-Fi {wid} before login: {r['client_pre_wifi']}")
     if BROWSER:
         phase("browser_pre")
-        r["browser_pre"] = browser(f"{lab}-browser-pre", "http://example.com/")
+        r["browser_pre"] = browser(f"{lab}-browser-pre", f"http://example.com/?cp={lab}")
     phase("cpl_open")
     f = open_signin(r)
     r["cpl_shot"] = screenshot(f"{lab}-cpl")
@@ -689,7 +689,7 @@ def sc_captive(r, name):
     log(f"client 20 s after login: {r['client_post20_vpn']}")
     if BROWSER:
         phase("browser_post")
-        r["browser_post"] = browser(f"{lab}-browser-post", "http://example.org/")
+        r["browser_post"] = browser(f"{lab}-browser-post", f"http://example.org/?cp={lab}")
     phase("end")
     time.sleep(2)
     samp.stop.set(); samp.join(15)
