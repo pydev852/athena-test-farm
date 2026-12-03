@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # cpemu.sh <api> <boot-timeout-s> <outdir> [extra emulator options...]
 # Like emu.sh (google_apis x86_64, pixel_6, swiftshader, latest emulator) for the captive portal farm (captive.yml), with
-# extra emulator options (e.g. -wifi-tap tapcp). Exit 0 = booted, 3 = no boot (emulator.log has the reason).
+# extra emulator options (e.g. -feature -WiFiPacketStream -wifi-tap tapcp: netsim Wi-Fi ignores -wifi-tap). Exit 0 = booted, 3 = no boot (emulator.log has the reason).
 set -u
 API=$1 BT=$2 OUT=$3; shift 3
 mkdir -p "$OUT"

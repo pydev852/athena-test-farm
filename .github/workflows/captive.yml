@@ -27,6 +27,9 @@ on:
       max_parallel:
         description: "Maximum emulator jobs at once"
         default: "4"
+      emu_opts:
+        description: "Emulator options that put the virtio Wi-Fi on the TAP"
+        default: "-feature -WiFiPacketStream -wifi-tap tapcp"
 
 permissions:
   contents: read
@@ -119,7 +122,7 @@ jobs:
         if: inputs.mode != 'probe'
         timeout-minutes: 25
         run: |
-          bash scripts/cpemu.sh "${{ matrix.api }}" 900 "$OUT" -wifi-tap tapcp && echo "booted=1" >> "$GITHUB_OUTPUT" || echo "booted=0" >> "$GITHUB_OUTPUT"
+          bash scripts/cpemu.sh "${{ matrix.api }}" 900 "$OUT" ${{ inputs.emu_opts }} && echo "booted=1" >> "$GITHUB_OUTPUT" || echo "booted=0" >> "$GITHUB_OUTPUT"
 
       - name: Captive portal scenarios
         if: inputs.mode != 'probe' && steps.boot.outputs.booted == '1'
@@ -135,6 +138,8 @@ jobs:
           adb emu kill || true
           sudo chmod -R a+rX out || true
           sudo iptables -S | grep -E "CP_|tapcp" > "$OUT/portal/iptables-end.txt" || true
+          ip -s link show tapcp > "$OUT/portal/tap-end.txt" 2>&1 || true
+          "$ANDROID_HOME/emulator/netsimd" --help > "$OUT/netsimd-help.txt" 2>&1 || true
 
       - name: Upload results
         if: always()

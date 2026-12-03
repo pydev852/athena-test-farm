@@ -704,6 +704,9 @@ if not mm:
 PKG, UID = mm[0]
 INFO.update(pkg=PKG, uid=UID, version=adb(f"dumpsys package {PKG} 2>/dev/null | grep -m1 versionName").strip())
 INFO["wifi_link"] = adb("ip -4 addr show wlan0 | grep inet; ip route show table all | grep -m3 wlan0")
+if PORTAL_IP.rsplit(".", 1)[0] + "." not in INFO["wifi_link"]:
+    log(f"Wi-Fi is not on the portal TAP: {INFO['wifi_link']}")
+    save("fail: Wi-Fi not on the portal TAP (wlan0 has no 192.168.77.x address)"); sys.exit(0)
 INFO["captive_settings"] = {k: adb(f"settings get global {k}") for k in ("captive_portal_mode", "captive_portal_http_url",
                                                                           "captive_portal_https_url", "private_dns_mode")}
 INFO["cpl_packages"] = adb("pm list packages | grep -i captiveportal")
