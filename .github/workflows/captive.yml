@@ -30,6 +30,9 @@ on:
       emu_opts:
         description: "Emulator options that put the virtio Wi-Fi on the TAP"
         default: "-feature -WiFiPacketStream -wifi-tap tapcp"
+      settings:
+        description: 'JSON list of Athena/Android settings variants, one job each (captive.py --athena), e.g. ["", "dns=9.9.9.9", "bl=1", "aon=1", "lock=1", "pdns=off"]'
+        default: '[""]'
 
 permissions:
   contents: read
@@ -46,6 +49,7 @@ jobs:
           APIS: ${{ inputs.api_levels }}
           GROUPS: ${{ inputs.groups }}
           MODE: ${{ inputs.mode }}
+          SETS: ${{ inputs.settings }}
         run: |
           python3 - <<'PY' >> "$GITHUB_OUTPUT"
           import json, os
@@ -54,7 +58,9 @@ jobs:
           groups = json.loads(os.environ["GROUPS"])
           if os.environ["MODE"] == "probe":
               tags, groups = ["none"], ["probe"]
-          inc = [{"tag": t, "api": a, "group": g, "gi": i} for t in tags for a in apis for i, g in enumerate(groups)]
+          sets = json.loads(os.environ.get("SETS") or '[""]') or [""]
+          inc = [{"tag": t, "api": a, "group": g, "gi": i, "set": st, "sfx": f"-s{si}" if st else ""}
+                 for t in tags for a in apis for i, g in enumerate(groups) for si, st in enumerate(sets)]
           assert 0 < len(inc) <= 64, len(inc)
           print("matrix=" + json.dumps({"include": inc}))
           PY
@@ -62,7 +68,7 @@ jobs:
 
   captive:
     needs: setup
-    name: ${{ matrix.tag }} api${{ matrix.api }} g${{ matrix.gi }}
+    name: ${{ matrix.tag }} api${{ matrix.api }} g${{ matrix.gi }}${{ matrix.sfx }} ${{ matrix.set }}
     runs-on: ubuntu-latest
     timeout-minutes: 120
     strategy:
@@ -70,7 +76,7 @@ jobs:
       max-parallel: ${{ fromJSON(inputs.max_parallel) }}
       matrix: ${{ fromJSON(needs.setup.outputs.matrix) }}
     env:
-      OUT: out/${{ matrix.tag }}-api${{ matrix.api }}-g${{ matrix.gi }}
+      OUT: out/${{ matrix.tag }}-api${{ matrix.api }}-g${{ matrix.gi }}${{ matrix.sfx }}
       FARM_API: ${{ matrix.api }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -130,7 +136,7 @@ jobs:
         run: |
           export PATH=$ANDROID_HOME/platform-tools:$PATH
           python3 -I scripts/captive.py --apk apk/app.apk --build ${{ matrix.tag }} --out "$OUT" --scenarios "${{ matrix.group }}" \
-            --reps ${{ inputs.reps }} --events "$OUT/portal/events.jsonl"
+            --reps ${{ inputs.reps }} --events "$OUT/portal/events.jsonl" --athena "${{ matrix.set }}"
 
       - name: Stop
         if: always() && inputs.mode != 'probe'
@@ -145,7 +151,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: captive-${{ matrix.tag }}-api${{ matrix.api }}-g${{ matrix.gi }}
+          name: captive-${{ matrix.tag }}-api${{ matrix.api }}-g${{ matrix.gi }}${{ matrix.sfx }}
           path: out/
           if-no-files-found: warn
 

@@ -42,6 +42,7 @@ ap.add_argument("--scenarios", default="CP_dnsonly,CP_hijack,CP_https,CP_dnsonly
 ap.add_argument("--reps", type=int, default=1)
 ap.add_argument("--ctl", default="http://127.0.0.1:8099")
 ap.add_argument("--events", default="", help="the portal's events.jsonl")
+ap.add_argument("--athena", default="", help="settings variant tokens, see athena_presettings (empty: defaults)")
 A = ap.parse_args()
 
 OUT = os.path.abspath(A.out)
@@ -707,6 +708,114 @@ def sc_captive(r, name):
         f"vpn {r.get('vpn_states')}, portal dns {r['portal_dns_total']}")
 
 
+# ---------------- Athena / Android settings variants (--athena, optional; empty = defaults, nothing changed) ----------------
+# Tokens, comma separated: dns=<IPv4> (Athena's DNS server, DataStore dnsServer1, written before the first start),
+# bl=1 (Athena's default DNS blocklists Malware Protection + Ad Protection: hosts.json + the downloaded list files, as
+# blocklist.py, before the first start), aon=1 (Always-on VPN for Athena, no lockdown), lock=1 (Always-on + "Block
+# connections without VPN"), pdns=off|opportunistic|<hostname> (Android Private DNS). Set once per job, after the install.
+ATH = dict(t.split("=", 1) for t in A.athena.split(",") if "=" in t)
+BL_LISTS = [("Malware Protection", "https://raw.githubusercontent.com/DandelionSprout/adfilt/master/Alternate%20versions%20Anti-Malware%20List/AntiMalwareHosts.txt"),
+            ("Ad Protection", "https://small.oisd.nl")]
+BL_CHECK = ["doubleclick.net", "googleadservices.com"]
+
+
+def jenc(s):
+    """java.net.URLEncoder.encode(s, "UTF-8"), Athena's list cache file name (as blocklist.py)"""
+    return "".join(c if c.isascii() and (c.isalnum() or c in ".-*_") else "+" if c == " " else "".join("%%%02X" % b for b in c.encode())
+                   for c in s)
+
+
+def ds_string_entry(key, val):
+    kb, vb = key.encode(), val.encode()
+    v = b"\x2a" + bytes([len(vb)]) + vb  # Value.string (field 5)
+    e = b"\x0a" + bytes([len(kb)]) + kb + b"\x12" + bytes([len(v)]) + v
+    return b"\x0a" + bytes([len(e)]) + e
+
+
+def athena_presettings():
+    """before Athena's first start: DataStore DNS server, blocklists, Private DNS"""
+    S = {"tokens": ATH}
+    F = f"/data/data/{PKG}/files"
+    own = adb(f"su 0 stat -c %u:%g /data/data/{PKG}")
+    if "dns" in ATH:
+        p = os.path.join(OUT, "settings.preferences_pb")
+        open(p, "wb").write(ds_string_entry("dnsServer1", ATH["dns"]))
+        adbx(["push", p, f"{D}/sp.pb"], 30)
+        S["dns_write"] = root(f"mkdir -p {F}/datastore && cp {D}/sp.pb {F}/datastore/settings.preferences_pb && chown -R {own} {F} "
+                              f"&& chmod 600 {F}/datastore/settings.preferences_pb && restorecon -R {F} && ls -lZ {F}/datastore")
+    if ATH.get("bl") == "1":
+        cfg = {"hosts": {"enabled": True, "automaticRefresh": False,
+                         "items": [{"title": t, "location": u, "state": "DENY"} for t, u in BL_LISTS], "exceptions": []}}
+        hj = os.path.join(OUT, "hosts.json"); json.dump(cfg, open(hj, "w"))
+        adbx(["push", hj, f"{D}/hosts.json"], 60)
+        cmd = f"mkdir -p {F} && cp {D}/hosts.json {F}/hosts.json"
+        S["bl_files"] = {}
+        for t, u in BL_LISTS:
+            fn = jenc(u); lp = os.path.join(OUT, fn)
+            try:
+                req = urllib.request.Request(u, headers={"User-Agent": "athena-test-farm (CI for github.com/Kin69/Athena)"})
+                open(lp, "wb").write(urllib.request.urlopen(req, timeout=120).read())
+            except Exception as ex:
+                S["bl_files"][t] = f"download failed {ex!r}"; continue
+            S["bl_files"][t] = os.path.getsize(lp)
+            adbx(["push", lp, f"{D}/{fn}"], 300)
+            cmd += f" && cp {D}/{fn} {F}/{fn}"
+        cmd += f" && chown -R {own} {F} && chmod 700 {F} && chmod 600 {F}/* && restorecon -R {F}"
+        S["bl_write"] = root(cmd, 120)[-200:]
+    if "pdns" in ATH:
+        v = ATH["pdns"]
+        if v in ("off", "opportunistic"):
+            adb(f"settings put global private_dns_mode {v}")
+        else:
+            adb(f"settings put global private_dns_mode hostname; settings put global private_dns_specifier {v}")
+    S["private_dns"] = {k: adb(f"settings get global {k}") for k in ("private_dns_mode", "private_dns_specifier")}
+    INFO["athena_settings"] = S
+    log(f"settings before the first start: {S}")
+
+
+def vpnalwayson(args):
+    dex = os.path.join(HERE, "cpaon-dex", "classes.dex")
+    if not os.path.exists(dex):
+        tmp = os.path.join(HERE, "cpaon-dex"); os.makedirs(tmp, exist_ok=True)
+        subprocess.run(["javac", "--release", "8", "-d", tmp, os.path.join(HERE, "VpnAlwaysOn.java")], check=True, capture_output=True, timeout=120)
+        sdk = os.environ.get("ANDROID_HOME") or os.environ.get("ANDROID_SDK_ROOT") or ""
+        bts = sorted(os.listdir(os.path.join(sdk, "build-tools"))) if sdk and os.path.isdir(os.path.join(sdk, "build-tools")) else []
+        d8 = next((os.path.join(sdk, "build-tools", b, "d8") for b in reversed(bts) if os.path.exists(os.path.join(sdk, "build-tools", b, "d8"))), "d8")
+        subprocess.run([d8, "--min-api", "26", "--output", tmp, os.path.join(tmp, "VpnAlwaysOn.class")], check=True, capture_output=True, timeout=180)
+        adbx(["push", dex, f"{D}/cpaon.dex"], 60)
+    return " ".join(root(f"CLASSPATH={D}/cpaon.dex app_process /system/bin VpnAlwaysOn {args}", 60).split())[-300:]
+
+
+def upstream_dns_seen():
+    """destinations of DNS (53/853) flows from the Wi-Fi subnet in the runner's conntrack table"""
+    try:
+        o = subprocess.run("sudo conntrack -L 2>/dev/null | grep -E 'dport=(53|853) ' | grep 'src=192.168.77.'", shell=True,
+                           capture_output=True, text=True, timeout=30).stdout
+    except Exception as ex:
+        return repr(ex)
+    out = {}
+    for l in o.splitlines():
+        m = re.search(r"src=192\.168\.77\.\d+ dst=(\S+) sport=\d+ dport=(\d+)", l)
+        if m:
+            k = f"{m.group(1)}:{m.group(2)}"; out[k] = out.get(k, 0) + 1
+    return out
+
+
+def athena_postsettings():
+    """after the VPN started on the open network: Always-on / lockdown; checks of the DNS server and blocklists"""
+    S = INFO.setdefault("athena_settings", {"tokens": ATH})
+    if ATH.get("aon") == "1" or ATH.get("lock") == "1":
+        S["always_on"] = vpnalwayson(f"{PKG} {1 if ATH.get('lock') == '1' else 0}")
+        time.sleep(5)
+        S["vpn_after_always_on"] = ensure_vpn("after Always-on")
+        S["always_on_secure"] = {k: adb(f"settings get secure {k}") for k in ("always_on_vpn_app", "always_on_vpn_lockdown")}
+    subprocess.run("sudo conntrack -D -p udp --dport 53 -s 192.168.77.0/24 >/dev/null 2>&1", shell=True, timeout=30)
+    S["check_resolve"] = cpnet([("resolve", f"cpchk{int(time.time())}.example.com")] + [("resolve", d) for d in BL_CHECK])
+    S["upstream_dns_open"] = upstream_dns_seen()
+    log(f"settings after the VPN start: {S}")
+    save("running")
+
+
 # ================= main =================
 log(f"START {sys.argv}")
 adbx(["wait-for-device"], 120)
@@ -741,6 +850,8 @@ INFO["captive_settings"] = {k: adb(f"settings get global {k}") for k in ("captiv
                                                                           "captive_portal_https_url", "private_dns_mode")}
 INFO["cpl_packages"] = adb("pm list packages | grep -i captiveportal")
 log(f"wifi link {INFO['wifi_link']}; {INFO['captive_settings']}; {INFO['cpl_packages']}")
+if ATH:
+    athena_presettings()
 adb(f"appops set {PKG} ACTIVATE_VPN allow")
 adb(f"dumpsys deviceidle whitelist +{PKG}")
 adb(f"cmd appops set {PKG} RUN_ANY_IN_BACKGROUND allow")
@@ -757,6 +868,8 @@ time.sleep(5)
 INFO["route_uid2000"] = adb("ip route get 8.8.8.8 uid 2000 2>&1 | head -1")
 INFO["client_open"] = cpnet([("resolve", "example.com"), ("get", "http://connectivitycheck.gstatic.com/generate_204")])
 log(f"route {INFO['route_uid2000']}; client on the open network {INFO['client_open']}")
+if ATH:
+    athena_postsettings()
 save("running")
 
 for rep in range(1, A.reps + 1):
