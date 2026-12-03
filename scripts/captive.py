@@ -735,7 +735,7 @@ def sc_captive(r, name):
 ATH = dict(t.split("=", 1) for t in A.athena.split(",") if "=" in t)
 BL_LISTS = [("Malware Protection", "https://raw.githubusercontent.com/DandelionSprout/adfilt/master/Alternate%20versions%20Anti-Malware%20List/AntiMalwareHosts.txt"),
             ("Ad Protection", "https://small.oisd.nl")]
-BL_CHECK = ["doubleclick.net", "googleadservices.com"]
+BL_CHECK = ["g.doubleclick.net", "pagead2.googleadservices.com", "doubleclick.net"]  # the first two are on small.oisd.nl
 
 
 def jenc(s):
