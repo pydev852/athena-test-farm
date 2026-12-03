@@ -356,7 +356,7 @@ def browser(name, url):
         time.sleep(2)
         adb(f"am start -a android.intent.action.VIEW -d {url} {BROWSER}", 30)
         time.sleep(4)
-    time.sleep(8)
+    time.sleep(15)
     out = {"focus": focus(), "shot": screenshot(name)}
     nodes = uidump(name)
     out["texts"] = [n.get("text") or n.get("content-desc") for n in nodes if n.get("text") or n.get("content-desc")][:20]
@@ -546,9 +546,28 @@ def open_signin(r):
         adb("cmd statusbar collapse")
         r["cpl_open"] = "no notification in the shade"
         return None
-    x, y = center(n); adb(f"input tap {x} {y}")
-    log(f"TAP notification '{n.get('text') or n.get('content-desc')}' at {x},{y}")
-    time.sleep(8)
+    # The sign-in notification usually sits in the collapsed "Android System" group: a tap on its line only expands
+    # the group, so expand first (the group's Expand button above it), then tap the notification until a window opens
+    ex = [x for x in nodes if x.get("content-desc") == "Expand" and x["b"][3] <= n["b"][1] + 20]
+    if ex:
+        ex.sort(key=lambda x: n["b"][1] - x["b"][3])
+        cx, cy = center(ex[0]); adb(f"input tap {cx} {cy}"); log(f"TAP group Expand at {cx},{cy}")
+        time.sleep(1.5)
+        n2, _ = find(uidump("shade2"), ["Sign in to"], sub=True)
+        n = n2 or n
+    f = ""
+    for i in range(3):
+        x, y = center(n); adb(f"input tap {x} {y}")
+        log(f"TAP notification '{n.get('text') or n.get('content-desc')}' at {x},{y} (#{i + 1})")
+        time.sleep(4)
+        f = focus()
+        if "NotificationShade" not in f:
+            break
+        n2, _ = find(uidump("shade3"), ["Sign in to"], sub=True)
+        if not n2:
+            break
+        n = n2
+    time.sleep(4)
     f = focus()
     r["cpl_focus"] = f
     return f

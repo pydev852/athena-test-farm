@@ -4,7 +4,7 @@
 // cmds (any number, run in order):
 //   resolve <host>       InetAddress.getAllByName (Android's resolver: the VPN's DNS, or the network's with -net)
 //   get <url>            HttpURLConnection GET, redirects not followed; status, Location, first 120 bytes of the body
-//   report <netId>       ConnectivityManager.reportNetworkConnectivity(network, false): NetworkMonitor re-evaluates it
+//   report <netId>       reportNetworkConnectivity(network, true): NetworkMonitor re-evaluates an unvalidated network
 // One output line per command: "CPNET <cmd> <arg> ok|fail ms=<ms> <details>". Reflection only for hidden APIs.
 import java.io.InputStream;
 import java.lang.reflect.Constructor;
@@ -114,7 +114,9 @@ public class CpNet {
                     Method m = null;
                     for (Method x : cs.getClass().getMethods()) if (x.getName().equals("reportNetworkConnectivity")) m = x;
                     if (m == null) throw new Exception("no reportNetworkConnectivity");
-                    m.invoke(cs, nw, false);
+                    // "has connectivity" = true: ConnectivityService only re-validates when the report differs from the
+                    // network's validated state, so true makes NetworkMonitor probe an unvalidated (captive) network again
+                    m.invoke(cs, nw, true);
                     res = "ok reported";
                 } else {
                     res = "fail unknown command";
