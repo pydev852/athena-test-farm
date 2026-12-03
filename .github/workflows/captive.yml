@@ -93,12 +93,12 @@ jobs:
           sudo ip addr add 192.168.77.1/24 dev tapcp
           sudo ip link set tapcp up
           sudo dnsmasq --interface=tapcp --bind-interfaces --port=0 --dhcp-range=192.168.77.50,192.168.77.99,1h \
-            --dhcp-option=3,192.168.77.1 --dhcp-option=6,192.168.77.1 --log-dhcp --log-facility="$OUT/portal/dnsmasq.log" \
+            --dhcp-option=3,192.168.77.1 --dhcp-option=6,192.168.77.1 --log-dhcp --log-facility="$GITHUB_WORKSPACE/$OUT/portal/dnsmasq.log" \
             --pid-file="$RUNNER_TEMP/dnsmasq.pid"
           openssl req -x509 -newkey rsa:2048 -nodes -days 30 -subj "/CN=login.portal.test" \
             -addext "subjectAltName=DNS:login.portal.test,IP:192.168.77.1" -keyout "$RUNNER_TEMP/cp.key" -out "$RUNNER_TEMP/cp.pem" 2>/dev/null
           WAN=$(ip route show default | awk '{print $5; exit}')
-          sudo nohup python3 -I scripts/cpportal.py --addr 192.168.77.1 --iface tapcp --wan "$WAN" --dir "$OUT/portal" \
+          sudo nohup python3 -I scripts/cpportal.py --addr 192.168.77.1 --iface tapcp --wan "$WAN" --dir "$GITHUB_WORKSPACE/$OUT/portal" \
             --cert "$RUNNER_TEMP/cp.pem" --key "$RUNNER_TEMP/cp.key" > "$OUT/portal/cpportal.log" 2>&1 &
           sleep 3; curl -s http://127.0.0.1:8099/state; echo
           sudo iptables -S | grep -E "CP_|tapcp"; sudo iptables -t nat -S | grep -E "CP_|MASQ"
