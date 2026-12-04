@@ -4,8 +4,9 @@
 usage: root.py --apk athena.apk --probe-dir DIR --build TAG --scenario S --out DIR [--shizuku-apk APK] [--storm N]
 
 su for apps: the images' AOSP su (/system/xbin/su, root:shell 4750) only serves uid 0 and 2000, so an app can't get
-root. scripts/farmsu.c is a Magisk-like stand-in: a root daemon started with the AOSP su, and a client bind-mounted
-over /system/xbin/su that hands its argv and stdin/stdout/stderr to the daemon (grant = always, like a Magisk policy
+root. scripts/farmsu.c is a Magisk-like stand-in: a root daemon started with the AOSP su, and a client that appears as
+/system/xbin/su (a copy of /system/xbin with farmsu as su, bind-mounted over the directory, because on API 33+ the
+directory itself is root:shell 0750 and an app can't even reach a file bind-mounted inside it) and hands its argv and stdin/stdout/stderr to the daemon (grant = always, like a Magisk policy
 "allow forever"; DIR/su.deny = revoked). SELinux is set permissive (Magisk patches the policy instead). Every su
 session is logged (su.log), so Athena's su use and leaked root shells are counted.
 
@@ -109,7 +110,8 @@ def adbx(args, to=120, out=None):
 
 
 def root(cmd, to=60):
-    return adb(f"su 0 sh -c '{cmd}'", to)
+    q = cmd.replace("'", "'\\''")  # cmd may contain single quotes of its own
+    return adb(f"su 0 sh -c '{q}'", to)
 
 
 def save(status):
@@ -662,7 +664,9 @@ def su_log():
 
 
 def su_install(why):
-    """setenforce 0, farmsu daemon (started with the AOSP su), client bind-mounted over /system/xbin/su"""
+    """setenforce 0, farmsu daemon (started with the AOSP su), client as /system/xbin/su: a copy of the directory
+    (0755) with farmsu as su is bind-mounted over /system/xbin. API 33+ images have /system/xbin root:shell 0750, so a
+    bind mount of the file alone is unreachable for app uids (exec fails with EACCES)."""
     t = time.time()
     adb(f"mkdir -p {D} && chmod 777 {D}")
     here = os.path.dirname(os.path.abspath(__file__))
@@ -671,17 +675,21 @@ def su_install(why):
     ours = "yes" in adb("grep -q farmsu /system/xbin/su 2>/dev/null && echo yes")
     out = {"why": why, "already": ours}
     out["selinux"] = adb("su 0 setenforce 0 2>&1; getenforce")
+    out["xbin_before"] = adb("ls -ldn /system/xbin /system/xbin/su 2>&1")
     if not ours:
         out["daemon"] = adb(f"su 0 {D}/farmsu --daemon {D} 2>&1", 30)
-        out["mount"] = adb(f"su 0 sh -c 'chcon u:object_r:system_file:s0 {D}/farmsu; mount -o bind {D}/farmsu /system/xbin/su' 2>&1", 30)
+        out["mount"] = adb(f"su 0 sh -c 'rm -rf {D}/xbin; mkdir {D}/xbin; cp -a /system/xbin/. {D}/xbin/; rm -f {D}/xbin/su; "
+                           f"cp {D}/farmsu {D}/xbin/su; chown -R 0:0 {D}/xbin; chmod 755 {D}/xbin {D}/xbin/su; "
+                           f"chcon -R u:object_r:system_file:s0 {D}/xbin; mount -o bind {D}/xbin /system/xbin' 2>&1", 30)
+    out["xbin_after"] = adb("ls -ldn /system/xbin /system/xbin/su 2>&1")
     zp = adb("pidof zygote64 || pidof zygote").split()
     zp = zp[0] if zp else ""
     if zp:
-        vis = adb(f"su 0 sh -c 'grep -c xbin/su /proc/{zp}/mountinfo' 2>&1")
+        vis = adb(f"su 0 sh -c 'grep -c \" /system/xbin \" /proc/{zp}/mountinfo' 2>&1")
         out["zygote_ns_same"] = adb(f"su 0 sh -c 'readlink /proc/{zp}/ns/mnt; readlink /proc/self/ns/mnt'").split()
         if vis.strip() in ("", "0"):
-            out["nsenter"] = adb(f"su 0 sh -c 'nsenter -t {zp} -m -- mount -o bind {D}/farmsu /system/xbin/su' 2>&1")
-            vis = adb(f"su 0 sh -c 'grep -c xbin/su /proc/{zp}/mountinfo' 2>&1")
+            out["nsenter"] = adb(f"su 0 sh -c 'nsenter -t {zp} -m -- mount -o bind {D}/xbin /system/xbin' 2>&1")
+            vis = adb(f"su 0 sh -c 'grep -c \" /system/xbin \" /proc/{zp}/mountinfo' 2>&1")
         out["zygote_sees_mount"] = vis.strip()
     out["shell_su"] = adb("su 0 id 2>&1")[:80]
     out["daemon_up"] = "@farmsu" in adb("cat /proc/net/unix 2>/dev/null | grep -m1 @farmsu")
@@ -782,7 +790,8 @@ def ipt_sections(txt):
     return sec
 
 
-ATH = re.compile(r"EasyApps|NFLOG|DNAT")
+# Athena's own rules. netd has NFLOG rules of its own (st_penalty_log / st_penalty_reject): only OUTPUT's is Athena's
+ATH = re.compile(r"EasyApps|^-A OUTPUT -j NFLOG|DNAT")
 
 
 def kdump(tag):
@@ -795,7 +804,7 @@ def kdump(tag):
     k = {"easy_v4": sum("EasyApps" in l for l in v4), "easy_v6": sum("EasyApps" in l for l in v6),
          "jumps_v4": sum(l.startswith("-A OUTPUT -j EasyApps") for l in v4),
          "jumps_v6": sum(l.startswith("-A OUTPUT -j EasyApps") for l in v6),
-         "nflog_v4": sum("NFLOG" in l for l in v4), "nflog_v6": sum("NFLOG" in l for l in v6),
+         "nflog_v4": sum(l.startswith("-A OUTPUT -j NFLOG") for l in v4), "nflog_v6": sum(l.startswith("-A OUTPUT -j NFLOG") for l in v6),
          "dnat53_v4": sum("DNAT" in l and "--dport 53" in l for l in n4),
          "dnat53_v6": sum("DNAT" in l and "--dport 53" in l for l in n6),
          "rules_v4": len(v4), "rules_v6": len(v6)}
@@ -833,7 +842,7 @@ def netd_baseline():
 
 def easy_count():
     o = root("iptables -w -S 2>/dev/null | grep -c EasyApps; ip6tables -w -S 2>/dev/null | grep -c EasyApps; "
-             "iptables -w -S OUTPUT 2>/dev/null | grep -c 'j EasyApps'", 30).split()
+             "iptables -w -S OUTPUT 2>/dev/null | grep -c \"j EasyApps\"", 30).split()
     try:
         return tuple(int(x) for x in o[:3])
     except ValueError:
