@@ -9,7 +9,12 @@ name: shizuku
 #   reboot  reboot (Shizuku dies), Athena after boot, Shizuku started again
 #   killsz  Shizuku server killed while Athena runs, Shizuku started again
 #   bug1    stored rules vs kernel deny bits vs traffic: block while OFF then start, 20 blocks while ON, stop+start
-#           cycles, user service killed + Shizuku restart, reboot (configs may add a 4th field "|rep" for repeats)
+#           cycles, user service killed + Shizuku restart, reboot (configs may add a 4th field "|rep" for repeats);
+#           Wi-Fi-only/mobile-only blocks checked on mobile data too (one deny bit), UI vs kernel checks
+# Reconcile scenarios (Shizuku reconcile fix; see scripts/shizuku.py): softreboot, bulk (50 apps), reinstall, profile,
+#   sharedchain, upgrade (from the upgrade_from release to the config's tag, in place), shizukudeath, bindfail.
+#   imageinfo: only the image's Connectivity module facts (cmd verbs, binder methods, root).
+# api may name another image target: "34-ext12:google_apis_playstore" (default target google_apis).
 
 on:
   workflow_dispatch:
@@ -29,6 +34,9 @@ on:
       cycles:
         description: "Stop + start cycles in the bug1 scenario"
         default: "3"
+      upgrade_from:
+        description: "upgrade scenario: release tag installed first (same package and signer as the config's tag)"
+        default: "integ-71e7485-rel"
       max_parallel:
         description: "Maximum emulator jobs at once"
         default: "10"
@@ -53,7 +61,11 @@ jobs:
               p = c.split("|")
               tag, api, sc = p[:3]
               rep = p[3] if len(p) > 3 else ""
-              inc.append({"tag": tag, "api": api, "scenario": sc, "id": f"{tag}-api{api}-{sc}" + (f"-{rep}" if rep else "")})
+              img, _, tgt = api.partition(":")
+              tgt = tgt or "google_apis"
+              aid = img + ("" if tgt == "google_apis" else "-" + tgt)
+              inc.append({"tag": tag, "api": api, "img": img, "target": tgt, "scenario": sc,
+                          "id": f"{tag}-api{aid}-{sc}" + (f"-{rep}" if rep else "")})
           assert 0 < len(inc) <= 256, len(inc)
           print("matrix=" + json.dumps({"include": inc}))
           EOF
@@ -70,7 +82,7 @@ jobs:
       matrix: ${{ fromJSON(needs.setup.outputs.matrix) }}
     env:
       OUT: out/${{ matrix.id }}
-      FARM_API: ${{ matrix.api }}
+      FARM_API: ${{ matrix.img }}
       FARM_CFG: ${{ matrix.id }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -97,12 +109,17 @@ jobs:
           TAG: ${{ matrix.tag }}
           SZ_URL: ${{ inputs.shizuku_url }}
           SZ_SHA: ${{ inputs.shizuku_sha256 }}
+          FROM: ${{ inputs.upgrade_from }}
         run: |
           gcc -O2 -static -o scripts/netprobe scripts/netprobe.c
           mkdir -p apk "$OUT"
           gh release download "$TAG" -R "$GITHUB_REPOSITORY" -p '*.apk' -D apk
           mv apk/*.apk apk/app.apk
           sha256sum apk/app.apk | tee "$OUT/apk.sha256"
+          if [ "${{ matrix.scenario }}" = upgrade ]; then
+            mkdir -p apk/from; gh release download "$FROM" -R "$GITHUB_REPOSITORY" -p '*.apk' -D apk/from
+            mv apk/from/*.apk apk/from.apk; sha256sum apk/from.apk | tee "$OUT/from-apk.sha256"
+          fi
           curl -fsSL -o apk/shizuku.apk "$SZ_URL"
           echo "$SZ_SHA  apk/shizuku.apk" | sha256sum -c - | tee "$OUT/shizuku.sha256"
           BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
@@ -117,20 +134,29 @@ jobs:
             "$BT/zipalign" -f 4 u.apk a.apk
             "$BT/apksigner" sign --ks p.jks --ks-pass pass:android --out "apk/$1-v$3.apk" a.apk
           }
-          mk pa ProbeA 1; mk pw ProbeW 1; mk pc ProbeC 1; mk pb ProbeB 1; mk pu ProbeU 1; mk pu ProbeU 2; mk pn ProbeN 1
-          if [ "${{ matrix.scenario }}" = bug1 ]; then for i in $(seq -w 1 20); do mk m$i ProbeM$i 1; done; mk px ProbeX 1; mk py ProbeY 1; fi
-          ls -l apk
+          mk pa ProbeA 1; mk pw ProbeW 1; mk pc ProbeC 1; mk pb ProbeB 1; mk pu ProbeU 1; mk pu ProbeU 2; mk pn ProbeN 1; mk po ProbeO 1
+          N=0; [ "${{ matrix.scenario }}" = bug1 ] && N=20; [ "${{ matrix.scenario }}" = bulk ] && N=50
+          if [ $N -gt 0 ]; then for i in $(seq -w 1 $N); do mk m$i ProbeM$i 1; done; mk px ProbeX 1; mk py ProbeY 1; fi
+          ls apk | wc -l
+          # chain 9 through IConnectivityManager binder calls (app_process), for images without the cmd verbs
+          mkdir -p c9 && javac --release 8 -d c9 scripts/Chain9.java && "$BT/d8" --min-api 26 --output c9 c9/Chain9.class \
+            && mv c9/classes.dex scripts/chain9.dex && ls -l scripts/chain9.dex || echo "chain9.dex not built"
 
       - name: Boot emulator
         id: boot
         run: |
-          bash scripts/emu.sh "${{ matrix.api }}" x86_64 google_apis swiftshader_indirect latest 720 "$OUT" && echo "booted=1" >> "$GITHUB_OUTPUT" || echo "booted=0" >> "$GITHUB_OUTPUT"
+          bash scripts/emu.sh "${{ matrix.img }}" x86_64 "${{ matrix.target }}" swiftshader_indirect latest 720 "$OUT" && echo "booted=1" >> "$GITHUB_OUTPUT" || echo "booted=0" >> "$GITHUB_OUTPUT"
 
       - name: Shizuku test
         if: steps.boot.outputs.booted == '1'
         timeout-minutes: 60
         run: |
-          python3 -I scripts/shizuku.py --apk apk/app.apk --shizuku-apk apk/shizuku.apk --probe-dir apk --build ${{ matrix.tag }} \
+          if [ "${{ matrix.scenario }}" = upgrade ]; then
+            UP="--apk apk/from.apk --upgrade-apk apk/app.apk --upgrade-from ${{ inputs.upgrade_from }}"
+          else
+            UP="--apk apk/app.apk"
+          fi
+          python3 -I scripts/shizuku.py $UP --shizuku-apk apk/shizuku.apk --probe-dir apk --build ${{ matrix.tag }} \
             --scenario ${{ matrix.scenario }} --bg-minutes ${{ inputs.bg_minutes }} --cycles ${{ inputs.cycles }} --out "$OUT"
 
       - name: Stop emulator

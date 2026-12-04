@@ -24,3 +24,19 @@ for r in rows:
     for x in bad:
         print(f"- {x['step']}: {x['name']} — {x['detail'][:160]}")
     print()
+print("## every check (OK = what a firewall user expects)")
+print()
+for r in rows:
+    c = r.get("checks", [])
+    if not c:
+        continue
+    print(f"<details><summary>{r.get('cfg')}: {sum(x['ok'] for x in c)}/{len(c)} OK</summary>")
+    print()
+    print("| step | check | result | detail |")
+    print("|---|---|---|---|")
+    for x in c:
+        d = str(x.get("detail", ""))[:140].replace("|", "/")
+        print(f"| {x['step']} | {x['name'].replace('|', '/')} | {'OK' if x['ok'] else 'BUG'} | {d} |")
+    print()
+    print("</details>")
+    print()
