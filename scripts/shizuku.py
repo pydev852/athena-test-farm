@@ -58,9 +58,17 @@ M50 = [f"m{i:02d}" for i in range(1, 51)]  # bulk
 # probes installed at setup besides pa/pw/pc/pb/pu, per scenario
 SC_EXTRA = {"bulk": M50, "reinstall": [], "sharedchain": ["po"], "upgrade": ["pn"], "shizukudeath": ["pn"],
             "softreboot": ["pn"], "profile": [], "bindfail": []}
+# Home status line of the reconcile fix (Athena shizuku-reconcile strings.xml home_shizuku_*), plus generic words
 STATUS_RE = (r"enforced|unverified|failed|partial|applying rules|start shizuku|shizuku stopped|could not be blocked|"
              r"did not start|not responding|waiting for shizuku|stopping|allow athena in shizuku|needs android 1[3-9]|"
-             r"blocks stay|changes wait|not running|error")
+             r"blocks stay|changes wait|not running|error|blocked on wi-fi and mobile data|can.t confirm|can.t be blocked|"
+             r"service stopped|not allowed to change|can.t block apps|did not turn on|could not apply|update shizuku|"
+             r"removing blocks|remove the blocks|could not be removed|tap to retry")
+STATUS_ERR = (r"failed|did not start|could not be blocked|not responding|partial|error|service stopped|not allowed to change|"
+              r"can.t block apps|did not turn on|could not apply|could not be removed|needs android|update shizuku|tap to retry")
+STATUS_DEG = (r"shizuku stopped|waiting for shizuku|start shizuku|blocks stay|changes wait|stopping|not running|allow athena|"
+              r"applying rules|removing blocks|remove the blocks")
+STATUS_OK = r"enforced|unverified|blocked on wi-fi and mobile data"
 PRE_RULES = {"pw": (0, 1), "pc": (1, 0), "pb": (0, 0)}  # (internet_access = Wi-Fi, cellular_access)
 MASS = [f"m{i:02d}" for i in range(1, 21)]  # bug1: blocked in the UI while ON
 EXTRA = MASS + ["px", "py"]  # px: UI block while the user service is dead; py: spare
@@ -1079,11 +1087,11 @@ def status_of(txts):
     j = " | ".join(st).lower()
     if not st:
         return [], None
-    if re.search(r"failed|did not start|could not be blocked|not responding|partial|error", j):
+    if re.search(STATUS_ERR, j):
         return st, "error"
-    if re.search(r"shizuku stopped|waiting for shizuku|start shizuku|blocks stay|changes wait|stopping|not running|allow athena", j):
+    if re.search(STATUS_DEG, j):
         return st, "degraded"
-    if re.search(r"enforced|unverified", j):
+    if re.search(STATUS_OK, j):
         return st, "ok"
     return st, "other"
 
