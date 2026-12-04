@@ -28,7 +28,7 @@ Scenarios
   rootinfo   image facts only: interfaces, iptables, su for an app uid through farmsu, Private DNS default
   basic      rows saved while OFF + first start through "Use Root"; Wi-Fi/mobile/IPv6 parity; UI block and unblock
              while ON; new app while ON; app reinstall (new uid); stop (all removed? netd chains intact?); start again
-  lifecycle  kill -9 of Athena while ON, UI after reopening, force-stop; reboot (leak window, re-applied at boot?);
+  lifecycle  3 min in the background, kill -9 of Athena while ON, UI after reopening, force-stop; reboot (leak window, re-applied at boot?);
              toggle storm (--storm shield taps); stop
   dns        LAN/hand-set DNS server vs Athena's port-53 DNAT; strict Private DNS; hosts blocklist on a read-only
              /system (Magisk dialog) and with a "systemless hosts" bind mount (DENY and ALLOW items)
@@ -1376,6 +1376,11 @@ def sc_lifecycle():
     baseline_paths()
     r = first_start()
     enforce_checks(r)
+    # 0. Athena in the background for 3 min (background service limits: a stopped root service flushes in onDestroy)
+    adb("input keyevent KEYCODE_HOME"); time.sleep(180)
+    r = state("background-3min", db=False)
+    check(r["tag"], "rules still enforced after 3 min in the background", r["k"]["jumps_v4"] > 0 and not wrong_of(r, APPS(), V4),
+          f"OUTPUT jumps {r['k']['jumps_v4']}; wrong {wrong_of(r, APPS(), V4)[:8]}; services {athena_proc()}", expect="still on")
     # 1. Athena killed while ON (crash / low memory kill)
     pids = athena_proc()
     log(f"kill -9 Athena {pids}: {root('kill -9 ' + ' '.join(pids.values())) if pids else '-'}")
