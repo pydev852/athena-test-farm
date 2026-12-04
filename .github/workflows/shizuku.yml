@@ -8,6 +8,8 @@ name: shizuku
 #   bg      Athena in the background for 10 min, a background process kill, force-stop
 #   reboot  reboot (Shizuku dies), Athena after boot, Shizuku started again
 #   killsz  Shizuku server killed while Athena runs, Shizuku started again
+#   bug1    stored rules vs kernel deny bits vs traffic: block while OFF then start, 20 blocks while ON, stop+start
+#           cycles, user service killed + Shizuku restart, reboot (configs may add a 4th field "|rep" for repeats)
 
 on:
   workflow_dispatch:
@@ -24,6 +26,9 @@ on:
       bg_minutes:
         description: "Minutes in the background for the bg scenario"
         default: "10"
+      cycles:
+        description: "Stop + start cycles in the bug1 scenario"
+        default: "3"
       max_parallel:
         description: "Maximum emulator jobs at once"
         default: "10"
@@ -45,8 +50,10 @@ jobs:
           import json, os
           inc = []
           for c in json.loads(os.environ["CFGS"]):
-              tag, api, sc = c.split("|")
-              inc.append({"tag": tag, "api": api, "scenario": sc, "id": f"{tag}-api{api}-{sc}"})
+              p = c.split("|")
+              tag, api, sc = p[:3]
+              rep = p[3] if len(p) > 3 else ""
+              inc.append({"tag": tag, "api": api, "scenario": sc, "id": f"{tag}-api{api}-{sc}" + (f"-{rep}" if rep else "")})
           assert 0 < len(inc) <= 256, len(inc)
           print("matrix=" + json.dumps({"include": inc}))
           EOF
@@ -111,6 +118,7 @@ jobs:
             "$BT/apksigner" sign --ks p.jks --ks-pass pass:android --out "apk/$1-v$3.apk" a.apk
           }
           mk pa ProbeA 1; mk pw ProbeW 1; mk pc ProbeC 1; mk pb ProbeB 1; mk pu ProbeU 1; mk pu ProbeU 2; mk pn ProbeN 1
+          if [ "${{ matrix.scenario }}" = bug1 ]; then for i in $(seq -w 1 20); do mk m$i ProbeM$i 1; done; mk px ProbeX 1; mk py ProbeY 1; fi
           ls -l apk
 
       - name: Boot emulator
@@ -123,7 +131,7 @@ jobs:
         timeout-minutes: 60
         run: |
           python3 -I scripts/shizuku.py --apk apk/app.apk --shizuku-apk apk/shizuku.apk --probe-dir apk --build ${{ matrix.tag }} \
-            --scenario ${{ matrix.scenario }} --bg-minutes ${{ inputs.bg_minutes }} --out "$OUT"
+            --scenario ${{ matrix.scenario }} --bg-minutes ${{ inputs.bg_minutes }} --cycles ${{ inputs.cycles }} --out "$OUT"
 
       - name: Stop emulator
         if: always()

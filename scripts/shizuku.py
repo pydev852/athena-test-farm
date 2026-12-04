@@ -19,6 +19,12 @@ Scenarios
   bg      UI block, HOME, sampled every minute for --bg-minutes, then a background kill (am kill), then force-stop
   reboot  UI block, reboot: Athena without Shizuku, then Shizuku started again (re-applied?), then the shield
   killsz  UI block, Shizuku server killed, Athena's reaction, Shizuku started again, a new UI block
+  bug1    code-audit #1 (start never applies the stored rules) with 20 extra probe apps m01..m20 and px/py:
+          S1 rules saved before the first start (DB) and a UI block while OFF, then start; S2 UI blocks of m01..m20
+          while ON; S3 stop + start --cycles times (kernel bits lost per cycle, the lost ones put back with the same
+          shell command between cycles); S4 user service killed, a UI block while it is dead, Shizuku restarted,
+          stop + start; S5 reboot, Shizuku started, shield on. Each step: DB rows, OEM_DENY_3 uids in the kernel,
+          parallel traffic probes, chain3, shield (INFO["b1"])
 """
 import argparse, glob, json, os, re, sqlite3, subprocess, sys, time
 
@@ -28,6 +34,8 @@ SERVER = "203.0.113.1"; PORT = 8080
 D = "/data/local/tmp/sz"
 PROBES = {"pa": "ProbeA", "pw": "ProbeW", "pc": "ProbeC", "pb": "ProbeB", "pu": "ProbeU", "pn": "ProbeN"}
 PRE_RULES = {"pw": (0, 1), "pc": (1, 0), "pb": (0, 0)}  # (internet_access = Wi-Fi, cellular_access)
+MASS = [f"m{i:02d}" for i in range(1, 21)]  # bug1: blocked in the UI while ON
+EXTRA = MASS + ["px", "py"]  # px: UI block while the user service is dead; py: spare
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--apk", required=True)
@@ -36,8 +44,12 @@ ap.add_argument("--probe-dir", required=True)
 ap.add_argument("--build", required=True)
 ap.add_argument("--scenario", required=True)
 ap.add_argument("--bg-minutes", type=int, default=10)
+ap.add_argument("--cycles", type=int, default=3)
 ap.add_argument("--out", required=True)
 A = ap.parse_args()
+if A.scenario.startswith("bug1"):
+    PROBES.update({m: "ProbeM" + m[1:] for m in MASS})
+    PROBES.update({"px": "ProbeX", "py": "ProbeY"})
 
 OUT = os.path.abspath(A.out)
 for d in ("ui", "db", "dump", "shot"):
@@ -692,6 +704,16 @@ def setup():
         log(f"install {pk}: {adbx(['install', '-r', os.path.join(A.probe_dir, f'{pk}-v1.apk')], 120)[-80:]}")
         UIDS[pk] = pkg_uid(f"org.athenafarm.{pk}")
         adb(f"dumpsys deviceidle whitelist +org.athenafarm.{pk}")
+    if A.scenario.startswith("bug1"):
+        fs = [os.path.join(A.probe_dir, f"{pk}-v1.apk") for pk in EXTRA]
+        o = adbx(["install-multi-package"] + fs, 600)
+        log(f"install-multi-package {len(fs)}: {o[-160:]}")
+        for pk, f in zip(EXTRA, fs):
+            UIDS[pk] = pkg_uid(f"org.athenafarm.{pk}")
+            if not UIDS[pk]:
+                log(f"install {pk}: {adbx(['install', '-r', f], 120)[-80:]}")
+                UIDS[pk] = pkg_uid(f"org.athenafarm.{pk}")
+        adb("; ".join(f"dumpsys deviceidle whitelist +org.athenafarm.{pk} >/dev/null" for pk in EXTRA), 120)
     pk = re.findall(r"package:(\S+)", adb("pm list packages com.kin.athena"))
     if not pk:
         save("fail: install"); sys.exit(0)
@@ -910,9 +932,272 @@ def sc_killsz():
     state("block-after-restart", expect={"pc": True, "pu": True, "pa": False})
 
 
+# ================= bug1: stored rules vs what the kernel enforces =================
+def deny_uids(tag):
+    tc = adb("dumpsys connectivity trafficcontroller", 60)
+    open(os.path.join(OUT, "dump", f"b1-{len(INFO.get('b1', [])):02d}-{tag}-trafficcontroller.txt"), "w").write(tc + "\n")
+    return {m.group(1) for m in re.finditer(r"^\s*(\d+) [^\n]*OEM_DENY_3_MATCH", tc, re.M)}
+
+
+def probe_all(names):
+    """TCP probe from every probe app's uid at once (5 s connect timeout each, run in parallel)"""
+    names = [p for p in names if UIDS.get(p)]
+    cmd = " ".join(f"(su {UIDS[p]} {D}/netprobe tcp {SERVER} {PORT} 2>&1 | sed 's/^/{p} /') &" for p in names) + " wait"
+    o = adb(cmd, 90)
+    res = {}
+    for l in o.splitlines():
+        p, _, rest = l.strip().partition(" ")
+        if p in names and p not in res:
+            res[p] = "PASS" if rest.rstrip().endswith("PASS") else "FAIL " + rest.split(": ", 1)[-1][:60]
+    for p in names:
+        res.setdefault(p, "NO OUTPUT")
+    return res
+
+
+def db_access(tag):
+    p = db_pull("b1-" + tag)
+    out = {}
+    try:
+        c = sqlite3.connect(p)
+        for pk in PROBES:
+            out[pk] = c.execute("SELECT internet_access, cellular_access FROM applications WHERE package_id=?",
+                                (f"org.athenafarm.{pk}",)).fetchone()
+        c.close()
+    except sqlite3.Error as e:
+        out["_error"] = str(e)
+    return out
+
+
+def db_blocked(row):
+    """Shizuku mode allows an app only when Wi-Fi and mobile are both allowed (ShizukuConnectionService.kt:453)"""
+    return bool(row) and not (row[0] and row[1])
+
+
+def kstate(tag, ui=False, db=True):
+    """DB rule vs kernel OEM_DENY_3 bit vs real traffic, for every probe app"""
+    t = round(time.time() - T0, 1)
+    ch = chain()
+    deny = deny_uids(tag)
+    tr = probe_all(list(PROBES))
+    shell_ok = probe_shell()[0]
+    dbr = db_access(tag) if db else (INFO["b1"][-1]["db"] if INFO.get("b1") else {})
+    per = {}
+    for p in PROBES:
+        if not UIDS.get(p):
+            continue
+        per[p] = {"db_blocked": db_blocked(dbr.get(p)), "kernel_deny": UIDS[p] in deny, "traffic_blocked": tr[p] != "PASS"}
+    dbb = sorted(p for p, v in per.items() if v["db_blocked"])
+    rec = {"tag": tag, "t": t, "chain3": ch, "chain_on": chain_on(ch), "fw": fw_status_log(), "userservice": userservice_up(),
+           "shizuku_pid": sz_server_pid(), "athena": athena_proc(), "vpn": vpn_nets(), "shell": "PASS" if shell_ok else "FAIL",
+           "deny_uids_total": len(deny), "db": {k: v for k, v in dbr.items()}, "per": per, "traffic": tr,
+           "db_blocked": dbb,
+           "kernel_deny_of_db_blocked": sorted(p for p in dbb if per[p]["kernel_deny"]),
+           "enforced_of_db_blocked": sorted(p for p in dbb if per[p]["traffic_blocked"]),
+           "blocked_not_in_db": sorted(p for p, v in per.items() if not v["db_blocked"] and v["traffic_blocked"]),
+           "kernel_deny_not_in_db": sorted(p for p, v in per.items() if not v["db_blocked"] and v["kernel_deny"])}
+    if ui:
+        cls, rgb, png = shield_colour("b1-" + tag)
+        rec["shield"] = {"class": cls, "rgb": rgb, "png": os.path.basename(png)}
+        adb("input keyevent KEYCODE_HOME")
+    INFO.setdefault("b1", []).append(rec)
+    m = [p for p in MASS if p in per]
+    log(f"B1 {tag}: chain3={ch} fw={rec['fw']} us={rec['userservice']} sz={rec['shizuku_pid']} shell={rec['shell']} "
+        f"shield={rec.get('shield', {}).get('class')} deny_total={len(deny)} | DB-blocked {len(dbb)}: kernel {len(rec['kernel_deny_of_db_blocked'])}, "
+        f"traffic-blocked {len(rec['enforced_of_db_blocked'])} | mass DB {sum(per[p]['db_blocked'] for p in m)}/{len(m)} "
+        f"kernel {sum(per[p]['kernel_deny'] for p in m)} traffic {sum(per[p]['traffic_blocked'] for p in m)} | "
+        f"extra blocked {rec['blocked_not_in_db']} kernel-not-db {rec['kernel_deny_not_in_db']}")
+    for p in [x for x in PROBES if x not in MASS and x in per]:
+        log(f"   {p}: db={dbr.get(p)} kernel={'deny' if per[p]['kernel_deny'] else '-'} traffic={tr[p]}")
+    save("running")
+    return rec
+
+
+def mass_toggle(pks, why):
+    """Tap the network icon of each listed probe on Athena's home list (scrolling), one at a time."""
+    want = {PROBES[p]: p for p in pks}
+    done = []
+    open_athena()
+    W, H = screen()
+    for _ in range(4):
+        adb(f"input swipe {W // 2} {int(H * 0.4)} {W // 2} {int(H * 0.85)} 150"); time.sleep(0.4)
+    still = 0
+    for it in range(120):
+        if len(done) == len(want):
+            break
+        f = focus()
+        if PKG not in f:
+            nodes = uidump("mass-other")
+            if not handle_common(nodes, f):
+                open_athena()
+            continue
+        nodes = uidump("mass")
+        hit = None
+        for n in nodes:
+            lab = (n.get("text") or "").strip()
+            if lab in want and lab not in done and H * 0.12 < n["b"][1] and n["b"][3] < H * 0.9:
+                cy = (n["b"][1] + n["b"][3]) // 2
+                c = [x for x in nodes if x.get("clickable") == "true" and x["b"][0] > W * 0.6 and x["b"][1] - 20 <= cy <= x["b"][3] + 20
+                     and (x["b"][2] - x["b"][0]) < W * 0.3]
+                if c:
+                    hit = (lab, sorted(c, key=lambda x: -x["b"][0])[0]); break
+        if hit:
+            tapn(hit[1], f"mass icon {hit[0]} ({why})"); done.append(hit[0]); still = 0; time.sleep(1.5)
+            continue
+        still += 1
+        if still > 12:
+            break
+        adb(f"input swipe {W // 2} {int(H * 0.72)} {W // 2} {int(H * 0.5)} 700"); time.sleep(1.2)
+    shot("mass-" + why.replace(" ", "_"))
+    log(f"MASS toggled {len(done)}/{len(want)} ({why}): {done}")
+    return [want[l] for l in done]
+
+
+def unblock_loop_lines():
+    """debug builds: what the stop's 'unblock every package' loop got through before the user service died"""
+    ls = adb(f"logcat -d -v time -s Athena:* | grep -E 'set-package-networking-enabled true|Found [0-9]+ packages|destroy\\(\\) called|"
+             f"Finished unblocking|cannot disable chain|disableFirewallChain|stopService called|Unblocked|Failed to unblock'", 90).splitlines()
+    called = [l for l in ls if "executeCommand(cmd connectivity set-package-networking-enabled true" in l]
+    pk = [re.sub(r".*enabled true (\S+?)\).*", r"\1", l) for l in called]
+    return {"lines": len(ls), "unblock_cmds_started": len(called), "first": called[0][:60] if called else None,
+            "last": called[-1][:60] if called else None, "last_pkg": pk[-1] if pk else None,
+            "found": [l[-60:] for l in ls if "Found" in l][-1:], "destroy": [l[:40] for l in ls if "destroy() called" in l][-1:],
+            "finished": [l[-80:] for l in ls if "Finished unblocking" in l][-1:],
+            "no_service": [l[-80:] for l in ls if "cannot disable chain" in l][-1:],
+            "probe_pkgs_reached": sorted(p for p in PROBES if f"org.athenafarm.{p}" in pk)}
+
+
+def pm_order():
+    pk = re.findall(r"package:(\S+)", adb("pm list packages", 60))
+    INFO["pm_list"] = {"total": len(pk), "probe_index": {p: pk.index(f"org.athenafarm.{p}") for p in PROBES if f"org.athenafarm.{p}" in pk}}
+    # how long one unblock command takes here (the stop loop runs one per package)
+    t = time.time(); adb(f"for i in 1 2 3 4 5; do cmd connectivity set-package-networking-enabled true org.athenafarm.pa >/dev/null 2>&1; done", 60)
+    INFO["pm_list"]["cmd_ms_via_adb"] = round((time.time() - t) * 1000 / 5)
+    log(f"pm list: {INFO['pm_list']}")
+
+
+def b1_check(rec, name, want, expect):
+    """want: list of probes a firewall must block now"""
+    got = [p for p in want if rec["per"].get(p, {}).get("traffic_blocked")]
+    check(rec["tag"], name, len(got) == len(want), f"{len(got)}/{len(want)} blocked; kernel {sum(rec['per'][p]['kernel_deny'] for p in want if p in rec['per'])}/{len(want)}; "
+          f"open: {[p for p in want if p not in got][:24]}; chain3 {rec['chain3']}", expect=expect)
+
+
+def sc_bug1():
+    pm_order()
+    # S1: rules saved while the firewall was off (pb both, pw Wi-Fi, pc mobile), then the first start
+    db_write_rules(PRE_RULES)
+    set_wifi(True)
+    kstate("S0-baseline")
+    ok = start_shizuku_mode("S1 first start, rules saved before")
+    check("S1-start", "Shizuku mode turned on", ok, f"{sz_online()}", expect="firewall on")
+    r = kstate("S1-first-start", ui=True)
+    b1_check(r, "rules saved before the start are enforced", ["pb", "pw", "pc"], "pb, pw, pc blocked (Shizuku mode: wifi && cell)")
+    stop_fw("S1 stop"); time.sleep(20)
+    kstate("S1-off")
+    # S1b: UI block while the firewall is OFF, then start
+    adb("logcat -c")
+    row_toggle("pu", "block while OFF"); time.sleep(3)
+    r = kstate("S1-toggled-while-off")
+    INFO["s1_off_toggle_log"] = athena_log_lines(r"apply on next start|updateRules|setPackageNetworking", 6)
+    ok = start_shizuku_mode("S1 start after a block while OFF")
+    check("S1b-start", "Shizuku mode turned on", ok, f"{sz_online()}", expect="firewall on")
+    r = kstate("S1-start-after-off-toggle", ui=True)
+    b1_check(r, "app blocked while OFF is enforced after start", ["pu"], "pu blocked")
+    b1_check(r, "rules saved before the first start are enforced after a second start", ["pb", "pw", "pc"], "pb, pw, pc blocked")
+    # S2: UI blocks while ON
+    got = mass_toggle(MASS, "block while ON")
+    d = db_access("after-mass")
+    miss = [p for p in MASS if not db_blocked(d.get(p))]
+    if miss:
+        log(f"MASS not blocked in DB after the first pass: {miss}; second pass")
+        mass_toggle(miss, "block while ON, retry")
+    time.sleep(3)
+    r = kstate("S2-blocked-while-on", ui=True)
+    INFO["s2_db_blocked_mass"] = sum(r["per"][p]["db_blocked"] for p in MASS)
+    b1_check(r, "apps blocked while ON are enforced", [p for p in MASS if r["per"][p]["db_blocked"]], "every app blocked while ON is blocked")
+    # S3: stop + start cycles
+    INFO["s3"] = []
+    for c in range(1, A.cycles + 1):
+        pre = kstate(f"S3c{c}-pre")
+        pre_k = [p for p in MASS if pre["per"][p]["kernel_deny"]]
+        adb("logcat -c")
+        stop_fw(f"S3 cycle {c}")
+        r2 = kstate(f"S3c{c}-stop+2s", db=False)
+        time.sleep(30)
+        r30 = kstate(f"S3c{c}-stop+30s", db=False, ui=True)
+        loop = unblock_loop_lines()
+        log(f"S3 cycle {c} unblock loop: {loop}")
+        ok = start_shizuku_mode(f"S3 cycle {c} start")
+        r = kstate(f"S3c{c}-start", ui=True)
+        cyc = {"cycle": c, "start_ok": ok, "pre_kernel_mass": len(pre_k),
+               "kept_kernel_mass_after_stop": [p for p in pre_k if r30["per"][p]["kernel_deny"]],
+               "blocked_mass_after_start": [p for p in MASS if r["per"][p]["traffic_blocked"]],
+               "chain_after_stop": r30["chain3"], "userservice_after_stop": r30["userservice"], "loop": loop,
+               "db_blocked_total": len(r["db_blocked"]), "enforced_db_blocked_total": len(r["enforced_of_db_blocked"])}
+        INFO["s3"].append(cyc)
+        log(f"S3 cycle {c}: {len(pre_k)} mass bits before stop, {len(cyc['kept_kernel_mass_after_stop'])} kept, "
+            f"{len(cyc['blocked_mass_after_start'])} blocked after start: {cyc['blocked_mass_after_start']}")
+        b1_check(r, f"cycle {c}: every DB-blocked app enforced after stop+start", r["db_blocked"], "all DB-blocked apps blocked")
+        # put the lost bits back (same command Athena sends) so every cycle starts from 20/20
+        lost = [p for p in MASS if r["per"][p]["db_blocked"] and not r["per"][p]["kernel_deny"]]
+        if lost and c < A.cycles:
+            adb("; ".join(f"cmd connectivity set-package-networking-enabled false org.athenafarm.{p} >/dev/null 2>&1" for p in lost), 120)
+            cyc["restored_by_harness"] = lost
+            log(f"S3 cycle {c}: restored {lost}")
+        save("running")
+    # S4: user service killed while ON
+    r = kstate("S4-pre", ui=True)
+    pids = athena_proc()
+    usp = [v for k, v in pids.items() if k.endswith(":firewall_service")]
+    log(f"S4 kill user service {usp}: {root('kill -9 ' + ' '.join(usp)) if usp else 'not running'}")
+    time.sleep(10)
+    kstate("S4-userservice-killed", ui=True)
+    row_toggle("px", "block while the user service is dead"); time.sleep(3)
+    r = kstate("S4-toggle-while-dead")
+    b1_check(r, "app blocked while the user service is dead is enforced", ["px"], "px blocked (or the UI says the firewall is down)")
+    pid = sz_server_pid()
+    log(f"S4 kill shizuku_server {pid}: {root('kill -9 ' + str(pid)) if pid else '-'}")
+    time.sleep(3)
+    sz_start("S4 restart"); time.sleep(30)
+    r = kstate("S4-shizuku-restarted", ui=True)
+    b1_check(r, "after Shizuku restart every DB-blocked app is enforced", r["db_blocked"], "all DB-blocked apps blocked")
+    stop_fw("S4 stop"); time.sleep(20)
+    r = kstate("S4-stopped", ui=True, db=False)
+    check("S4-stopped", "stop turns the chain off", not r["chain_on"], r["chain3"], expect="chain disabled, nothing blocked")
+    ok = start_shizuku_mode("S4 start")
+    r = kstate("S4-start", ui=True)
+    b1_check(r, "after stop+start every DB-blocked app is enforced", r["db_blocked"], "all DB-blocked apps blocked")
+    # S5: reboot
+    save_logcat("pre-reboot")
+    log(f"reboot: {adbx(['reboot'], 60)}")
+    time.sleep(20)
+    adbx(["wait-for-device"], 300)
+    for i in range(90):
+        if adb("getprop sys.boot_completed") == "1":
+            break
+        time.sleep(4)
+    time.sleep(25)
+    for c in ("input keyevent KEYCODE_WAKEUP", "wm dismiss-keyguard", "svc power stayon true", f"mkdir -p {D}"):
+        adb(c)
+    adb("; ".join(f"dumpsys deviceidle whitelist +org.athenafarm.{pk} >/dev/null" for pk in UIDS), 120)
+    time.sleep(40)
+    kstate("S5-after-boot", ui=True)
+    sz_start("S5 after reboot"); time.sleep(30)
+    r = kstate("S5-shizuku-started", ui=True)
+    on, how = sz_online()
+    if not on:
+        ok = start_shizuku_mode("S5 shield on after reboot")
+        check("S5-start", "Shizuku mode turned on", ok, f"{sz_online()}", expect="firewall on")
+    r = kstate("S5-shield-on", ui=True)
+    b1_check(r, "after reboot + Shizuku + shield ON every DB-blocked app is enforced", r["db_blocked"], "all DB-blocked apps blocked")
+    INFO["b1_summary"] = {x["tag"]: {"db_blocked": len(x["db_blocked"]), "kernel": len(x["kernel_deny_of_db_blocked"]),
+                                     "traffic_blocked": len(x["enforced_of_db_blocked"]), "chain3": x["chain3"],
+                                     "shield": x.get("shield", {}).get("class"), "fw": x["fw"]} for x in INFO["b1"]}
+
+
 try:
     setup()
-    {"basic": sc_basic, "bg": sc_bg, "reboot": sc_reboot, "rebootv": sc_rebootv, "killsz": sc_killsz}[A.scenario]()
+    {"basic": sc_basic, "bg": sc_bg, "reboot": sc_reboot, "rebootv": sc_rebootv, "killsz": sc_killsz, "bug1": sc_bug1}[A.scenario]()
     INFO["datastore_end"] = ds_decode(ds_read())
     save_logcat("end")
     save("ok")
