@@ -1898,12 +1898,13 @@ def sc_upgrade():
           f"user service pid {ub} -> {INFO['upgrade']['us_after']} -> {ua}; all now {r.get('userservice_pids')}",
           expect="a new user service process (version bump)")
     INFO["upgrade"]["shield_after"] = (r.get("shield") or {}).get("class")
-    if INFO["upgrade"]["shield_after"] == "red":  # shown OFF: the user's tap starts it (a stop tap would start too)
-        start_shizuku_mode("upgrade: shield shows OFF after the update")
+    if INFO["upgrade"]["shield_after"] == "red":  # shown OFF: the user taps it (sz_online() can't tell: old service + chain)
+        tap_start("upgrade: shield shows OFF after the update"); time.sleep(12)
         r = kstate("restarted", ui=True)
         b1_check(r, "after the update and a shield tap every DB-blocked app is enforced", r["db_blocked"], "all DB-blocked apps blocked")
-        stop_fw("upgrade: stop"); time.sleep(15)
-        stop_check(kstate("stopped", ui=True))
+        if (r.get("shield") or {}).get("class") != "red":
+            stop_fw("upgrade: stop"); time.sleep(15)
+            stop_check(kstate("stopped", ui=True))
     else:
         stop_fw("upgrade: stop"); time.sleep(15)
         stop_check(kstate("stopped", ui=True))
