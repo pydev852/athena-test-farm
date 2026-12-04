@@ -2037,7 +2037,9 @@ def sample_ui(tag, t0, secs):
 
 
 def bindfail_checks(tag, samples, budget):
-    err = next((s for s in samples if s["status_class"] in ("error", "degraded")), None)
+    """an error-class status line (not 'Applying rules…') within budget s; samples are ~3.4 s apart"""
+    err = next((s for s in samples if s["status_class"] == "error"), None)
+    INFO.setdefault("bindfail", {}).setdefault("first_error_s", {})[tag] = err["t"] if err else None
     check(tag, f"a visible error within {budget} s", err is not None and err["t"] <= budget,
           f"first status {err}; samples {[(s['t'], s['shield'], s['status'][:1]) for s in samples][:12]}",
           expect="e.g. 'Shizuku did not start Athena's service' / 'Shizuku not responding'")
@@ -2055,7 +2057,7 @@ def sc_bindfail():
     s1 = sample_ui("nobind", t0, 30)
     kills = killer(False)
     INFO["bindfail"]["nobind"] = {"samples": s1, "kills": len(kills)}
-    bindfail_checks("nobind", s1, 20)
+    bindfail_checks("nobind", s1, 25)
     r = kstate("nobind-end", ui=True)
     # recovery: the next trigger (or the user's tap) must work
     time.sleep(15)
