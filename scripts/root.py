@@ -1496,6 +1496,9 @@ def sc_dns():
     check("dns-off", "strict Private DNS (dns.google) resolves before Athena (harness)", ipS is not None, oS, expect="an address")
     adb("settings put global private_dns_mode opportunistic"); time.sleep(5)
     r = first_start(pre=PRE_RULES)
+    k = r["k"]
+    check("dns-on", "no port-53 DNAT with root mode on (v4, v6)", k["dnat53_v4"] == 0 and k["dnat53_v6"] == 0,
+          f"DNAT {k['dnat53_v4']}/{k['dnat53_v6']}", expect="root mode leaves DNS routing alone (network DNS, Private DNS)")
     # hand-set / LAN DNS server
     lan = adb(f"su {who(UIDS['pa'])} {D}/netprobe dnsa {SERVER} lan.farm.test")
     INFO["dns_on_lan"] = lan
@@ -1503,6 +1506,12 @@ def sc_dns():
           expect="198.18.0.42 from the LAN server (Athena DNATs every port-53 packet to its own DNS)")
     ip1, o1 = resolve("pa", "www.github.com")
     check("dns-on", "system resolver works with root mode on (opportunistic Private DNS)", ip1 is not None, o1, expect="an address")
+    # an app's own DNS follows its rules: pb is blocked on Wi-Fi and mobile, pa is not
+    rb = adb(f"su {who(UIDS['pb'])} {D}/netprobe dnsa 8.8.8.8 example.com")
+    ra = adb(f"su {who(UIDS['pa'])} {D}/netprobe dnsa 8.8.8.8 example.com")
+    INFO["dns_raw"] = {"pb": rb, "pa": ra}
+    check("dns-on", "a blocked app cannot send its own DNS; an allowed app can", re.search(r"ANSWER=\d", ra) and not re.search(r"ANSWER=\d", rb),
+          f"pb: {rb[-90:]}; pa: {ra[-90:]}", expect="pb no answer (port 53 is not open to every uid), pa answered")
     # strict Private DNS with root mode on
     adb("settings put global private_dns_specifier dns.google; settings put global private_dns_mode hostname"); time.sleep(20)
     ip2, o2 = resolve("pa", "www.mozilla.org")
@@ -1517,55 +1526,151 @@ def sc_dns():
     stop_root("before the blocklist"); time.sleep(5)
     r = state("stopped", paths=V4 + V6)
     clean_check(r)
-    # blocklist: a DENY item (example.net) and an ALLOW item (example.org), single domains
+    # blocklist, single-domain items: DENY example.net; example.org in an ALLOW and a DENY item (ALLOW wins);
+    # DENY www.example.com with an allow exception; example.com unlisted with a deny exception
     hj = json.dumps({"hosts": {"enabled": True, "automaticRefresh": False, "items": [
         {"title": "farm-deny", "location": "example.net", "state": "DENY"},
-        {"title": "farm-allow", "location": "example.org", "state": "ALLOW"}], "exceptions": []}})
+        {"title": "farm-allow", "location": "example.org", "state": "ALLOW"},
+        {"title": "farm-deny-allowed", "location": "example.org", "state": "DENY"},
+        {"title": "farm-deny-www", "location": "www.example.com", "state": "DENY"}], "exceptions": [
+        {"title": "farm-allow-exc", "hostname": "www.example.com", "state": "ALLOW"},
+        {"title": "farm-deny-exc", "hostname": "example.com", "state": "DENY"}]}})
     lp = os.path.join(OUT, "hosts.json"); open(lp, "w").write(hj)
     adbx(["push", lp, f"{D}/hosts.json"], 30)
     adb(f"am force-stop {PKG}")
     own = root(f"stat -c %u:%g /data/data/{PKG}/files").strip()
     log(f"hosts.json: {root(f'cp {D}/hosts.json /data/data/{PKG}/files/hosts.json && chown {own} /data/data/{PKG}/files/hosts.json && restorecon /data/data/{PKG}/files/hosts.json; ls -l /data/data/{PKG}/files')}")
-    base_net, _ = resolve("pa", "example.net"); base_org, _ = resolve("pa", "example.org")
-    INFO["hosts_before"] = {"example.net": base_net, "example.org": base_org, "hosts": adb("wc -l /system/etc/hosts; mount | grep -c /system/etc/hosts")}
+    base = {n: resolve("pa", n)[0] for n in NAMES}
+    INFO["hosts_before"] = {"names": base, "hosts": adb("wc -l /system/etc/hosts; mount | grep -c /system/etc/hosts")}
     # (a) stock: /system read-only (KernelSU / APatch / Magisk without the systemless hosts module)
     ok = start_root("blocklist, /system read-only")
+    hv = hosts_wait()
     r = state("blocklist-ro", ui=True, paths=V4)
     ds = ds_decode(ds_read())
-    INFO["blocklist_ro"] = {"started": ok, "magisk_dialog": INFO.get("magisk_dialog"), "useRootMode": ds.get("useRootMode")}
-    check(r["tag"], "root mode starts with a blocklist when /system/etc/hosts is read-only", ok and r["k"]["jumps_v4"] > 0,
+    INFO["blocklist_ro"] = {"started": ok, "magisk_dialog": INFO.get("magisk_dialog"), "useRootMode": ds.get("useRootMode"), "hosts": hv}
+    check(r["tag"], "root mode starts with a blocklist when /system/etc/hosts is read-only", ok and r["k"]["jumps_v4"] > 0 and ds.get("useRootMode") is True,
           f"started {ok}; Magisk dialog {bool(INFO.get('magisk_dialog'))}; useRootMode now {ds.get('useRootMode')}",
-          expect="firewall on (DNS blocking off or via another method), not refused")
+          expect="firewall on, no Magisk dialog, root mode kept")
     if not ok:
         open_athena(); nodes = uidump("magisk"); n, _ = find(nodes, ["OK", "Close", "Dismiss", "Cancel", "Got it"])
         if n:
             tapn(n, "Magisk dialog")
         time.sleep(2); adb("input keyevent KEYCODE_HOME")
         INFO["blocklist_ro"]["useRootMode_after_dismiss"] = ds_decode(ds_read()).get("useRootMode")
-    elif r["k"]["jumps_v4"] > 0:
-        stop_root("after the read-only test")
+    else:
+        check(r["tag"], "Athena's hosts file is mounted once over /system/etc/hosts, seen by the system (init's namespace)",
+              hv["athena"] == 1 and hv["top_athena"] and hv["first"] == HEADER, json.dumps(hv)[:300],
+              expect="one bind mount of /data/adb/athena/hosts, on top, its header in /proc/1/root/system/etc/hosts")
+        names_checks("blocklist-ro", "read-only /system")
+        stop_root("after the read-only test"); time.sleep(5)
+        hv = hosts_view(); n3, on3 = resolve("pa", "example.net")
+        INFO["blocklist_ro_stop"] = {"hosts": hv, "example.net": [n3, on3]}
+        check("blocklist-ro-stop", "after stop: Athena's hosts file unmounted and deleted, the domain resolves again",
+              hv["athena"] == 0 and not hv["file"] and n3 not in (None,) + BLOCKED, f"{json.dumps(hv)[:200]}; example.net -> {n3}",
+              expect="no Athena mount, no /data/adb/athena/hosts, real address")
+        clean_check(state("blocklist-ro-stopped", paths=V4 + V6), "after the read-only blocklist stop")
     # (b) "systemless hosts": a writable file bind-mounted over /system/etc/hosts, as Magisk's module does
     root(f"cp /system/etc/hosts {D}/hosts.rw && chmod 644 {D}/hosts.rw && chcon u:object_r:system_file:s0 {D}/hosts.rw && "
          f"mount -o bind {D}/hosts.rw /system/etc/hosts")
+    sha0 = root(f"sha256sum {D}/hosts.rw").split(" ")[0]
     ds_set({"useRootMode": True})
     ok = start_root("blocklist, systemless hosts")
-    time.sleep(10)
-    hosts = root("grep -c 0.0.0.0 /system/etc/hosts; grep -E 'example' /system/etc/hosts | head -5")
+    hv = hosts_wait()
+    hosts = root("grep -c 0.0.0.0 /system/etc/hosts; grep -E example /system/etc/hosts | head -5")
     n1, on1 = resolve("pa", "example.net"); n2, on2 = resolve("pa", "example.org")
-    INFO["blocklist_rw"] = {"started": ok, "hosts": hosts, "example.net": [n1, on1], "example.org": [n2, on2]}
-    check("blocklist-rw", "a DENY blocklist domain is blocked (hosts file, root mode)", n1 in ("0.0.0.0", "::", "::1", "127.0.0.1"),
+    INFO["blocklist_rw"] = {"started": ok, "hosts": hosts, "mount": hv, "example.net": [n1, on1], "example.org": [n2, on2]}
+    check("blocklist-rw", "a DENY blocklist domain is blocked (hosts file, root mode)", n1 in BLOCKED,
           f"example.net -> {n1}; hosts: {hosts[:120]}", expect="0.0.0.0")
-    check("blocklist-rw", "an ALLOW-list domain is not blocked", n2 not in ("0.0.0.0", "::"),
+    check("blocklist-rw", "an ALLOW-list domain is not blocked", n2 not in BLOCKED,
           f"example.org -> {n2}", expect="its real address (the allow list must not be written as blocked)")
     r = state("blocklist-rw-on", ui=True, paths=V4)
     stop_root("blocklist stop"); time.sleep(8)
     n3, on3 = resolve("pa", "example.net")
     hosts2 = root("grep -c 0.0.0.0 /system/etc/hosts")
-    INFO["blocklist_stop"] = {"example.net": [n3, on3], "hosts_blocked_lines": hosts2}
-    check("blocklist-stop", "after stop the blocklist domain resolves again", n3 not in ("0.0.0.0", None), f"example.net -> {n3}; "
+    sha1 = root(f"sha256sum {D}/hosts.rw").split(" ")[0]
+    INFO["blocklist_stop"] = {"example.net": [n3, on3], "hosts_blocked_lines": hosts2, "systemless_sha": [sha0, sha1]}
+    check("blocklist-stop", "after stop the blocklist domain resolves again", n3 not in (None,) + BLOCKED, f"example.net -> {n3}; "
           f"0.0.0.0 lines left {hosts2}", expect="real address, hosts file restored")
+    check("blocklist-stop", "the systemless hosts file (Magisk module) is not modified", sha0 == sha1, f"sha256 {sha0[:12]} -> {sha1[:12]}",
+          expect="unchanged: Athena mounts its own file on top instead of writing the module's")
     r = state("blocklist-stopped", paths=V4 + V6)
     clean_check(r, "after the blocklist stop")
+    # (c) what an older version left behind: its blocklist in the systemless file, a backup that is that same blocklist,
+    # and two copies of its port-53 DNAT
+    old = f"{HEADER}\n127.0.0.1       localhost\n::1             ip6-localhost\n0.0.0.0 example.net\n"
+    lp = os.path.join(OUT, "hosts.old"); open(lp, "w").write(old)
+    adbx(["push", lp, f"{D}/hosts.old"], 30)
+    adb(f"am force-stop {PKG}")
+    root(f"cat {D}/hosts.old > {D}/hosts.rw && cp {D}/hosts.old /data/data/{PKG}/files/hosts_backup && "
+         f"chown {own} /data/data/{PKG}/files/hosts_backup && restorecon /data/data/{PKG}/files/hosts_backup")
+    for i in range(2):
+        root("for p in udp tcp; do iptables -w -t nat -I OUTPUT -p $p --dport 53 -j DNAT --to 8.8.8.8:53; "
+             "ip6tables -w -t nat -I OUTPUT -p $p --dport 53 -j DNAT --to [2001:4860:4860::8888]:53 2>/dev/null; done")
+    r = state("migrate-seeded", paths=V4)
+    INFO["migrate_seed"] = {"dnat": [r["k"]["dnat53_v4"], r["k"]["dnat53_v6"]], "file": root(f"head -n 2 {D}/hosts.rw")}
+    ok = start_root("after an older version")
+    hv = hosts_wait()
+    r = state("migrate-on", paths=V4)
+    k = r["k"]
+    rw = root(f"head -n 1 {D}/hosts.rw; grep -c 0.0.0.0 {D}/hosts.rw; ls /data/data/{PKG}/files/hosts_backup 2>&1")
+    lan = adb(f"su {who(UIDS['pa'])} {D}/netprobe dnsa {SERVER} lan.farm.test")
+    n4, on4 = resolve("pa", "example.net")
+    INFO["migrate"] = {"started": ok, "dnat": [k["dnat53_v4"], k["dnat53_v6"]], "file": rw, "lan": lan, "mount": hv, "example.net": [n4, on4]}
+    check("migrate", "an older version's DNAT rules are removed at start", k["dnat53_v4"] == 0 and k["dnat53_v6"] == 0 and "ANSWER=198.18.0.42" in lan,
+          f"DNAT {k['dnat53_v4']}/{k['dnat53_v6']} (seeded {INFO['migrate_seed']['dnat']}); LAN DNS {lan[-60:]}", expect="0/0, LAN DNS answers")
+    check("migrate", "an older version's hosts file is restored (backup = its blocklist, so the Android default)",
+          HEADER not in rw and rw.splitlines()[1:2] == ["0"] and "No such file" in rw, rw.replace("\n", " | ")[:200],
+          expect="no Athena header and no 0.0.0.0 line in the module file, hosts_backup deleted")
+    check("migrate", "the blocklist still applies through Athena's own file", n4 in BLOCKED and hv["athena"] == 1, f"example.net -> {n4}; {json.dumps(hv)[:160]}",
+          expect="0.0.0.0, one Athena mount")
+    stop_root("migration stop"); time.sleep(8)
+    n5, _ = resolve("pa", "example.net")
+    rw2 = root(f"grep -c 0.0.0.0 {D}/hosts.rw")
+    INFO["migrate_stop"] = {"example.net": n5, "file_blocked_lines": rw2}
+    check("migrate-stop", "after stop the old blocklist is gone for good", n5 not in (None,) + BLOCKED and rw2.strip() == "0",
+          f"example.net -> {n5}; 0.0.0.0 lines in the module file {rw2}", expect="real address")
+    clean_check(state("migrate-stopped", paths=V4 + V6), "after the migration stop")
+
+
+HEADER = "# This hosts file has been generated by Athena"
+BLOCKED = ("0.0.0.0", "::", "::1", "127.0.0.1")
+NAMES = ["example.net", "example.org", "www.example.com", "example.com"]
+
+
+def hosts_view():
+    """/system/etc/hosts in init's mount namespace: Athena's bind mounts, whether one is on top, the first line netd reads"""
+    o = root("grep -F \" /system/etc/hosts \" /proc/1/mountinfo; echo @@; head -n 1 /proc/1/root/system/etc/hosts; echo @@; "
+             "ls /data/adb/athena/hosts 2>/dev/null")
+    parts = (o + "\n@@\n@@").split("@@")
+    roots = [l.split(" ")[3] for l in parts[0].splitlines() if len(l.split(" ")) > 4 and l.split(" ")[4] == "/system/etc/hosts"]
+    return {"mounts": roots, "athena": sum(r.endswith("/athena/hosts") for r in roots),
+            "top_athena": bool(roots) and roots[-1].endswith("/athena/hosts"), "first": parts[1].strip(),
+            "file": parts[2].strip() != ""}
+
+
+def hosts_wait(budget=40):
+    """the hosts file is written after the rules"""
+    t0 = time.time()
+    while True:
+        hv = hosts_view()
+        if hv["top_athena"] or time.time() - t0 > budget:
+            hv["wait_s"] = round(time.time() - t0, 1)
+            log(f"HOSTS {hv}")
+            return hv
+        time.sleep(3)
+
+
+def names_checks(tag, what):
+    got = {n: resolve("pa", n) for n in NAMES}
+    INFO.setdefault("names", {})[tag] = {n: v[0] for n, v in got.items()}
+    g = lambda n: got[n][0]
+    check(tag, f"{what}: a DENY list domain is blocked", g("example.net") in BLOCKED, f"example.net -> {g('example.net')}", expect="0.0.0.0")
+    check(tag, f"{what}: an ALLOW list wins over a DENY list for the same name", g("example.org") not in (None,) + BLOCKED,
+          f"example.org -> {g('example.org')}", expect="its real address")
+    check(tag, f"{what}: an allow exception unblocks a listed name", g("www.example.com") not in (None,) + BLOCKED,
+          f"www.example.com -> {g('www.example.com')}", expect="its real address")
+    check(tag, f"{what}: a deny exception blocks an unlisted name", g("example.com") in BLOCKED,
+          f"example.com -> {g('example.com')}", expect="0.0.0.0")
 
 
 def sc_profile():
