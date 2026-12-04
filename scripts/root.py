@@ -1620,22 +1620,23 @@ def sc_dns():
     hv = hosts_wait()
     r = state("migrate-on", paths=V4)
     k = r["k"]
-    rw = root(f"head -n 1 {D}/hosts.rw; grep -c 0.0.0.0 {D}/hosts.rw; ls /data/data/{PKG}/files/hosts_backup 2>&1")
+    bk = root(f"ls /data/data/{PKG}/files/hosts_backup 2>&1")
     lan = adb(f"su {who(UIDS['pa'])} {D}/netprobe dnsa {SERVER} lan.farm.test")
     n4, on4 = resolve("pa", "example.net")
-    INFO["migrate"] = {"started": ok, "dnat": [k["dnat53_v4"], k["dnat53_v6"]], "file": rw, "lan": lan, "mount": hv, "example.net": [n4, on4]}
+    INFO["migrate"] = {"started": ok, "dnat": [k["dnat53_v4"], k["dnat53_v6"]], "backup": bk, "lan": lan, "mount": hv, "example.net": [n4, on4]}
     check("migrate", "an older version's DNAT rules are removed at start", k["dnat53_v4"] == 0 and k["dnat53_v6"] == 0 and "ANSWER=198.18.0.42" in lan,
           f"DNAT {k['dnat53_v4']}/{k['dnat53_v6']} (seeded {INFO['migrate_seed']['dnat']}); LAN DNS {lan[-60:]}", expect="0/0, LAN DNS answers")
-    check("migrate", "an older version's hosts file is restored (backup = its blocklist, so the Android default)",
-          HEADER not in rw and rw.splitlines()[1:2] == ["0"] and "No such file" in rw, rw.replace("\n", " | ")[:200],
-          expect="no Athena header and no 0.0.0.0 line in the module file, hosts_backup deleted")
     check("migrate", "the blocklist still applies through Athena's own file", n4 in BLOCKED and hv["athena"] == 1, f"example.net -> {n4}; {json.dumps(hv)[:160]}",
           expect="0.0.0.0, one Athena mount")
     stop_root("migration stop"); time.sleep(8)
     n5, _ = resolve("pa", "example.net")
-    rw2 = root(f"grep -c 0.0.0.0 {D}/hosts.rw")
-    INFO["migrate_stop"] = {"example.net": n5, "file_blocked_lines": rw2}
-    check("migrate-stop", "after stop the old blocklist is gone for good", n5 not in (None,) + BLOCKED and rw2.strip() == "0",
+    # Read after the stop: while Athena's file is mounted, the mount also shows over hosts.rw (/data is a shared mount)
+    rw2 = root(f"grep -c 0.0.0.0 {D}/hosts.rw; head -n 1 {D}/hosts.rw")
+    INFO["migrate_stop"] = {"example.net": n5, "file": rw2}
+    check("migrate-stop", "an older version's hosts file is restored (backup = its blocklist, so the Android default)",
+          HEADER not in rw2 and rw2.splitlines()[:1] == ["0"] and "No such file" in bk, f"{rw2.replace(chr(10), ' | ')[:160]}; backup: {bk[-60:]}",
+          expect="no Athena header and no 0.0.0.0 line in the module file, hosts_backup deleted at the start")
+    check("migrate-stop", "after stop the old blocklist is gone for good", n5 not in (None,) + BLOCKED,
           f"example.net -> {n5}; 0.0.0.0 lines in the module file {rw2}", expect="real address")
     clean_check(state("migrate-stopped", paths=V4 + V6), "after the migration stop")
 
