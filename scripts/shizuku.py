@@ -1282,13 +1282,15 @@ def not_off_check(rec, name):
 
 def no_extra_check(rec, name, allowed_extra=()):
     """nothing blocked that Athena's DB allows (except foreign denies and listed probes)"""
-    ex = [p for p in rec["blocked_not_in_db"] if p.split("@")[0] not in FOREIGN and p not in allowed_extra]
+    ex = [p for p in rec["blocked_not_in_db"] if p.split("@")[0] not in FOREIGN and p not in allowed_extra and not p.endswith("-old")]
     check(rec["tag"], name, not ex, f"blocked but allowed in the DB: {ex[:20]}", expect="nothing else blocked")
 
 
 def stop_check(rec, name="stop releases every Athena rule and turns the chain off"):
     """after a user stop: no app blocked except foreign denies; chain off unless a foreign deny exists"""
-    left = [p for p, v in rec["per"].items() if v["traffic_blocked"] and p.split("@")[0] not in FOREIGN]
+    # a freed uid (uninstalled app, "-old") has no INTERNET permission, so only its kernel bit counts
+    left = [p for p, v in rec["per"].items() if p.split("@")[0] not in FOREIGN
+            and (v["kernel_deny"] if p.endswith("-old") else v["traffic_blocked"])]
     want_chain = bool(FOREIGN)
     ok = not left and (rec["chain_on"] == want_chain)
     check(rec["tag"], name, ok, f"still blocked {left[:20]}; chain3 {rec['chain3']} (foreign {sorted(FOREIGN)})",
@@ -1699,7 +1701,7 @@ def freed_check(rec, pk):
     same = XUIDS.get(k) == UIDS.get(pk)
     v = rec["per"].get(k, {})
     check(rec["tag"], f"uninstalled {pk}: its freed uid {XUIDS.get(k)} is released", same or not v.get("kernel_deny"),
-          f"kernel {'deny' if v.get('kernel_deny') else '-'}; traffic {'blocked' if v.get('traffic_blocked') else 'open'}",
+          f"kernel {'deny' if v.get('kernel_deny') else '-'} (traffic of a freed uid is always blocked: no INTERNET permission)",
           expect="no deny bit left on a uid no app owns")
 
 
