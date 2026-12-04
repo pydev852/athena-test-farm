@@ -1238,8 +1238,9 @@ def ui_truth_check(rec, name="the UI matches the kernel"):
         ok = bool(opened) or not rec["chain_on"]
     elif cls in ("degraded", "other"):
         ok = True
-    else:
-        ok = sh == "red" or not opened
+    else:  # no status line: a shield that is not OFF must not be the ON colour while something is open
+        rgb = (rec.get("shield") or {}).get("rgb")
+        ok = sh == "red" or not opened or (ON_RGB[0] is not None and rgb_far(rgb, ON_RGB[0]))
     check(rec["tag"], name, ok, f"shield {sh} {(rec.get('shield') or {}).get('rgb')}; status {st[:3]} ({cls}); "
           f"open DB-blocked {opened[:12]} of {len(rec['db_blocked'])}; chain3 {rec['chain3']}",
           expect="shield/status no better than the kernel state")
@@ -1253,6 +1254,22 @@ def degraded_check(rec, name):
     ok = cls in ("degraded", "error") or (sh.get("class") not in ("red", None, "no-shield") and rgb_far(sh.get("rgb"), ON_RGB[0]))
     check(rec["tag"], name, ok, f"shield {sh.get('class')} {sh.get('rgb')} (ON colour {ON_RGB[0]}); status {(rec.get('status') or [])[:3]} ({cls})",
           expect="a degraded state (e.g. 'Shizuku stopped'), not OFF and not a plain ON")
+
+
+def honest_check(rec, name):
+    """rules are not enforced: the UI must say why (status line degraded/error), not a bare OFF, ON or spinner"""
+    cls = rec.get("status_class")
+    ok = enforced(rec) or cls in ("degraded", "error")
+    check(rec["tag"], name, ok, f"enforced {enforced(rec)}; shield {(rec.get('shield') or {}).get('class')} "
+          f"{(rec.get('shield') or {}).get('rgb')}; status {(rec.get('status') or [])[:3]} ({cls})",
+          expect="enforced, or a line telling the user what is wrong (e.g. 'Start Shizuku')")
+
+
+def off_shown_check(rec, name="after a user stop the shield shows OFF"):
+    sh = rec.get("shield") or {}
+    ok = sh.get("class") == "red" or rec.get("status_class") in ("degraded", "error")
+    check(rec["tag"], name, ok, f"shield {sh.get('class')} {sh.get('rgb')}; status {(rec.get('status') or [])[:3]}",
+          expect="OFF (or 'stopping, waiting for Shizuku')")
 
 
 def not_off_check(rec, name):
@@ -1276,6 +1293,8 @@ def stop_check(rec, name="stop releases every Athena rule and turns the chain of
     ok = not left and (rec["chain_on"] == want_chain)
     check(rec["tag"], name, ok, f"still blocked {left[:20]}; chain3 {rec['chain3']} (foreign {sorted(FOREIGN)})",
           expect="nothing of Athena's blocked; chain " + ("on (foreign deny)" if want_chain else "off"))
+    if rec.get("shield"):
+        off_shown_check(rec)
 
 
 def wait_enforced(tag, budget, step=10, ui=False):
@@ -1509,23 +1528,37 @@ def sc_softreboot():
         r = kstate(f"{method}-after")
         info.update(chain_after=r["chain3"], kernel_after=len(r["kernel_deny_of_db_blocked"]), db_blocked=len(r["db_blocked"]),
                     traffic_after=len(r["enforced_of_db_blocked"]))
+        # 1: Shizuku as the soft reboot left it (on the emulator its server survives, but it has lost system_server)
         if not sz_server_pid():
             sz_start(f"after soft reboot ({method})")
-        r, el = wait_enforced(f"{method}-shizuku-back", 75, step=15)
+        r, el = wait_enforced(f"{method}-as-left", 60, step=15)
         info["enforced_without_ui_s"] = el if enforced(r) else None
-        b1_check(r, f"{method}: every DB-blocked app re-applied once Shizuku runs, without opening Athena (75 s)", r["db_blocked"],
-                 "all DB-blocked apps blocked (Shizuku survived: see INFO softreboot)")
-        time.sleep(5)
+        b1_check(r, f"{method}: every DB-blocked app re-applied without opening Athena (60 s, Shizuku as left)", r["db_blocked"],
+                 "all DB-blocked apps blocked (or see the UI checks)")
+        r = kstate(f"{method}-as-left-opened", ui=True)
+        info["enforced_after_open"] = enforced(r)
+        ui_truth_check(r)
+        honest_check(r, f"{method}: Athena opened after the soft reboot: rules enforced or the UI says why")
+        # 2: the user restarts Shizuku (kill + start, as after a reboot)
+        pid = sz_server_pid()
+        log(f"{method}: restart Shizuku {pid}: {root('kill -9 ' + str(pid)) if pid else '-'}")
+        time.sleep(3)
+        sz_start(f"restart after soft reboot ({method})")
+        r, el = wait_enforced(f"{method}-shizuku-restarted", 75, step=15)
+        info["enforced_after_sz_restart_s"] = el if enforced(r) else None
+        b1_check(r, f"{method}: every DB-blocked app re-applied once Shizuku is restarted, without opening Athena (75 s)",
+                 r["db_blocked"], "all DB-blocked apps blocked")
         r = kstate(f"{method}-athena-opened", ui=True)
         b1_check(r, f"{method}: every DB-blocked app enforced after opening Athena (no shield tap)", r["db_blocked"],
                  "all DB-blocked apps blocked")
         ui_truth_check(r)
-        info["enforced_after_open"] = enforced(r)
-        if not enforced(r):
+        info["enforced_after_sz_restart_open"] = enforced(r)
+        if not enforced(r):  # the user taps the shield (today's workaround); recorded, not a check
             on, how = sz_online()
             if not on:
                 start_shizuku_mode(f"shield after soft reboot ({method})")
             r = kstate(f"{method}-shield-tapped", ui=True)
+            ui_truth_check(r)
             info["enforced_after_shield"] = enforced(r)
         INFO["softreboot"].append(info)
         save("running")
