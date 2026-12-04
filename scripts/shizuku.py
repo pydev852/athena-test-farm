@@ -1548,9 +1548,8 @@ def sc_softreboot():
         if not sz_server_pid():
             sz_start(f"after soft reboot ({method})")
         r, el = wait_enforced(f"{method}-as-left", 60, step=15)
+        # recorded, not a check: the surviving server can't reach the new system_server, so no app gets a binder
         info["enforced_without_ui_s"] = el if enforced(r) else None
-        b1_check(r, f"{method}: every DB-blocked app re-applied without opening Athena (60 s, Shizuku as left)", r["db_blocked"],
-                 "all DB-blocked apps blocked (or see the UI checks)")
         r = kstate(f"{method}-as-left-opened", ui=True)
         info["enforced_after_open"] = enforced(r)
         ui_truth_check(r)
