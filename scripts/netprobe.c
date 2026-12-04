@@ -6,9 +6,13 @@
 //   netprobe tcp <ip> <port>             TCP connect (5 s), HTTP GET, first reply bytes
 //   netprobe ping2 <ip>                  two ICMP ping sockets (two echo identifiers) at once, 3 rounds: all replies
 //   netprobe ping6x2 <ip6>               the same with two ICMPv6 ping sockets
+//   netprobe conn <ip|ip6> <port> <ms>   non-blocking TCP connect, IPv4 or IPv6: OPEN (connected), SENT (no answer in
+//                                        <ms>: the SYN left), BLOCKED (refused/unreachable/not permitted at once)
+//   netprobe dnsa <server> <name>        UDP A query to <server>:53: prints the answer addresses (ANSWER=a,b or NONE)
 #define _GNU_SOURCE
 #include <arpa/inet.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <netinet/icmp6.h>
 #include <netinet/in.h>
 #include <netinet/ip_icmp.h>
@@ -113,6 +117,51 @@ int main(int argc, char **argv) {
         printf("tcp %s:%s: %s, %d B in %.0f ms%s%s : %s\n", argv[2], argv[3], *err ? "no reply" : "reply", got,
                (now() - t0) * 1000, *err ? ", error " : "", err, got > 0 ? "PASS" : "FAIL");
         close(fd);
+    } else if (!strcmp(cmd, "conn")) {
+        struct sockaddr_storage st = {0}; socklen_t al; int fam = strchr(argv[2], ':') ? AF_INET6 : AF_INET;
+        if (fam == AF_INET) { *(struct sockaddr_in *) &st = sa(argv[2], atoi(argv[3])); al = sizeof(struct sockaddr_in); }
+        else { struct sockaddr_in6 *b = (struct sockaddr_in6 *) &st; b->sin6_family = AF_INET6; b->sin6_port = htons(atoi(argv[3]));
+               inet_pton(AF_INET6, argv[2], &b->sin6_addr); al = sizeof(*b); }
+        int ms = argc > 4 ? atoi(argv[4]) : 3000; double t0 = now(); const char *res = "SENT"; const char *err = "";
+        int fd = socket(fam, SOCK_STREAM, 0);
+        if (fd < 0) { res = "BLOCKED"; err = strerror(errno); }
+        else {
+            fcntl(fd, F_SETFL, O_NONBLOCK);
+            if (!connect(fd, (struct sockaddr *) &st, al)) res = "OPEN";
+            else if (errno != EINPROGRESS) { res = "BLOCKED"; err = strerror(errno); }
+            else {
+                struct pollfd p = {fd, POLLOUT, 0};
+                if (poll(&p, 1, ms) > 0) {
+                    int e = 0; socklen_t el = sizeof(e); getsockopt(fd, SOL_SOCKET, SO_ERROR, &e, &el);
+                    if (!e) res = "OPEN"; else { res = "BLOCKED"; err = strerror(e); }
+                }
+            }
+            close(fd);
+        }
+        printf("conn %s:%s: %s in %.0f ms%s%s\n", argv[2], argv[3], res, (now() - t0) * 1000, *err ? ", error " : "", err);
+    } else if (!strcmp(cmd, "dnsa")) {
+        uint8_t q[512]; int n = 0; uint16_t id = rand() & 0xffff;
+        q[n++] = id >> 8; q[n++] = id; q[n++] = 1; q[n++] = 0; q[n++] = 0; q[n++] = 1; memset(q + n, 0, 6); n += 6;
+        char name[256]; strncpy(name, argv[3], 255); name[255] = 0;
+        for (char *t = strtok(name, "."); t; t = strtok(NULL, ".")) { q[n++] = strlen(t); memcpy(q + n, t, strlen(t)); n += strlen(t); }
+        q[n++] = 0; q[n++] = 0; q[n++] = 1; q[n++] = 0; q[n++] = 1;
+        struct sockaddr_in a = sa(argv[2], 53); uint8_t r[4096]; int rn = -1; double t0 = now();
+        int fd = socket(AF_INET, SOCK_DGRAM, 0); connect(fd, (void *) &a, sizeof(a));
+        for (int t = 0; t < 2 && rn < 0; t++) { send(fd, q, n, 0); if (rdwait(fd, 3000) > 0) rn = recv(fd, r, sizeof(r), 0); }
+        char ans[256] = ""; int al2 = 0;
+        if (rn >= 12 && (r[0] << 8 | r[1]) == id) {
+            int an = r[6] << 8 | r[7], o = 12;
+            while (o < rn && r[o]) o += r[o] + 1;
+            o += 5;
+            for (int k = 0; k < an && o + 12 <= rn; k++) {
+                if ((r[o] & 0xc0) == 0xc0) o += 2; else { while (o < rn && r[o]) o += r[o] + 1; o++; }
+                int ty = r[o] << 8 | r[o + 1], rl = r[o + 8] << 8 | r[o + 9]; o += 10;
+                if (ty == 1 && rl == 4 && o + 4 <= rn && al2 < 200) al2 += snprintf(ans + al2, sizeof(ans) - al2, "%s%d.%d.%d.%d", al2 ? "," : "", r[o], r[o + 1], r[o + 2], r[o + 3]);
+                o += rl;
+            }
+        }
+        printf("dnsa %s @%s: %s in %.0f ms, rcode %d, ANSWER=%s\n", argv[3], argv[2], rn < 0 ? "no answer" : "answer", (now() - t0) * 1000,
+               rn >= 4 ? r[3] & 15 : -1, *ans ? ans : "NONE");
     } else if (!strcmp(cmd, "ping2")) {
         ping_pair(AF_INET, argv[2]);
     } else if (!strcmp(cmd, "ping6x2")) {

@@ -1,0 +1,172 @@
+name: root
+
+# Athena in ROOT mode (scripts/root.py): su for apps through scripts/farmsu.c (a Magisk-like daemon + client over
+# /system/xbin/su, SELinux permissive), root mode picked in Athena's UI ("Use Root"), app rules checked with real
+# traffic from probe apps' uids on Wi-Fi, IPv6 and mobile paths (dummy wlan9 / rmnet_data9 / v4-wlan9 interfaces),
+# iptables / ip6tables / nat dumps after every step. Scenarios: rootinfo, basic, lifecycle (kill, force-stop, reboot
+# leak window, toggle storm), dns (LAN DNS, strict Private DNS, hosts blocklist), profile (work profile), modeswitch
+# (root <-> VPN <-> Shizuku), sudeny (su refused / revoked). See the docstring of scripts/root.py.
+
+on:
+  workflow_dispatch:
+    inputs:
+      configs:
+        description: 'JSON list of "tag|api|scenario" (x86_64 google_apis images; optional 4th field "|rep")'
+        default: '["main-32a90dc-rel|36|basic"]'
+      storm:
+        description: "Shield taps in the lifecycle toggle storm"
+        default: "20"
+      shizuku_url:
+        description: "Shizuku release APK (modeswitch)"
+        default: "https://github.com/RikkaApps/Shizuku/releases/download/v13.6.0/shizuku-v13.6.0.r1086.2650830c-release.apk"
+      shizuku_sha256:
+        description: "sha256 of the Shizuku APK"
+        default: "6e273ab0e991c4e79bc8b1bbb9b9dd739ccac1a8712a541a214078886b7b790f"
+      max_parallel:
+        description: "Maximum emulator jobs at once"
+        default: "4"
+
+permissions:
+  contents: read
+
+jobs:
+  setup:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.m.outputs.matrix }}
+    steps:
+      - id: m
+        env:
+          CFGS: ${{ inputs.configs }}
+        run: |
+          python3 - <<'EOF' >> "$GITHUB_OUTPUT"
+          import json, os
+          inc = []
+          for c in json.loads(os.environ["CFGS"]):
+              p = c.split("|")
+              tag, api, sc = p[:3]
+              rep = p[3] if len(p) > 3 else ""
+              img, _, tgt = api.partition(":")
+              tgt = tgt or "google_apis"
+              aid = img + ("" if tgt == "google_apis" else "-" + tgt)
+              inc.append({"tag": tag, "api": api, "img": img, "target": tgt, "scenario": sc,
+                          "id": f"{tag}-api{aid}-{sc}" + (f"-{rep}" if rep else "")})
+          assert 0 < len(inc) <= 256, len(inc)
+          print("matrix=" + json.dumps({"include": inc}))
+          EOF
+          cat "$GITHUB_OUTPUT"
+
+  root:
+    needs: setup
+    name: ${{ matrix.id }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 80
+    strategy:
+      fail-fast: false
+      max-parallel: ${{ fromJSON(inputs.max_parallel) }}
+      matrix: ${{ fromJSON(needs.setup.outputs.matrix) }}
+    env:
+      OUT: out/${{ matrix.id }}
+      FARM_API: ${{ matrix.img }}
+      FARM_CFG: ${{ matrix.id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm; nproc; free -g; df -h / | tail -1
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+          sudo apt-get install -y -qq python3-pil >/dev/null 2>&1 || true
+
+      - name: HTTP target and LAN DNS on 203.0.113.1
+        run: |
+          sudo ip addr add 203.0.113.1/32 dev lo
+          mkdir -p "$RUNNER_TEMP/www"; echo hello > "$RUNNER_TEMP/www/index.html"
+          nohup python3 -m http.server 8080 --bind 203.0.113.1 --directory "$RUNNER_TEMP/www" > "$RUNNER_TEMP/http.log" 2>&1 &
+          sudo nohup python3 -I scripts/landns.py 203.0.113.1 > "$RUNNER_TEMP/landns.log" 2>&1 &
+          sleep 1; curl -sI http://203.0.113.1:8080/ | head -1
+          python3 - <<'EOF'
+          import socket
+          s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.settimeout(3)
+          s.sendto(bytes.fromhex("1234010000010000000000000366617204746573740000010001"), ("203.0.113.1", 53))
+          print("landns:", s.recvfrom(512)[0][-4:].hex())
+          EOF
+
+      - name: Athena, probe apps, farmsu, netprobe
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ matrix.tag }}
+          SZ_URL: ${{ inputs.shizuku_url }}
+          SZ_SHA: ${{ inputs.shizuku_sha256 }}
+        run: |
+          gcc -O2 -static -o scripts/netprobe scripts/netprobe.c
+          gcc -O2 -static -o scripts/farmsu scripts/farmsu.c
+          mkdir -p apk "$OUT"
+          gh release download "$TAG" -R "$GITHUB_REPOSITORY" -p '*.apk' -D apk
+          mv apk/*.apk apk/app.apk
+          sha256sum apk/app.apk | tee "$OUT/apk.sha256"
+          if [ "${{ matrix.scenario }}" = modeswitch ]; then
+            curl -fsSL -o apk/shizuku.apk "$SZ_URL"
+            echo "$SZ_SHA  apk/shizuku.apk" | sha256sum -c - | tee "$OUT/shizuku.sha256"
+          fi
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          JAR=$(ls -d "$ANDROID_HOME"/platforms/android-* | sort -V | tail -1)/android.jar
+          keytool -genkeypair -keystore p.jks -storepass android -keypass android -alias p -keyalg RSA -dname CN=probe -validity 3650 >/dev/null
+          mk() {  # mk <suffix> <label> <version>
+            printf '<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="org.athenafarm.%s" android:versionCode="%s" android:versionName="%s"><uses-sdk android:minSdkVersion="21" android:targetSdkVersion="30"/><uses-permission android:name="android.permission.INTERNET"/><application android:label="%s" android:hasCode="false"/></manifest>' "$1" "$3" "$3" "$2" > m.xml
+            "$BT/aapt2" link -o u.apk --manifest m.xml -I "$JAR"
+            "$BT/zipalign" -f 4 u.apk a.apk
+            "$BT/apksigner" sign --ks p.jks --ks-pass pass:android --out "apk/$1-v$3.apk" a.apk
+          }
+          mk pa ProbeA 1; mk pw ProbeW 1; mk pc ProbeC 1; mk pb ProbeB 1; mk pu ProbeU 1; mk pr ProbeR 1; mk pn ProbeN 1
+          ls apk
+
+      - name: Boot emulator
+        id: boot
+        run: |
+          bash scripts/emu.sh "${{ matrix.img }}" x86_64 "${{ matrix.target }}" swiftshader_indirect latest 720 "$OUT" && echo "booted=1" >> "$GITHUB_OUTPUT" || echo "booted=0" >> "$GITHUB_OUTPUT"
+
+      - name: Root test
+        if: steps.boot.outputs.booted == '1'
+        timeout-minutes: 65
+        run: |
+          SZ=""; [ -f apk/shizuku.apk ] && SZ="--shizuku-apk apk/shizuku.apk"
+          python3 -I scripts/root.py --apk apk/app.apk $SZ --probe-dir apk --build ${{ matrix.tag }} \
+            --scenario ${{ matrix.scenario }} --storm ${{ inputs.storm }} --out "$OUT"
+
+      - name: Stop emulator
+        if: always()
+        run: |
+          cp "$RUNNER_TEMP/landns.log" "$OUT/" 2>/dev/null || true
+          adb emu kill >/dev/null 2>&1 || true
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: root-${{ matrix.id }}
+          path: out/
+          if-no-files-found: warn
+
+  merge:
+    needs: root
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: root-*
+          path: all
+      - name: Merge results
+        run: |
+          mkdir -p merged
+          python3 -I scripts/rootmerge.py all > merged/root-table.md
+          cat merged/root-table.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: root-table
+          path: merged/

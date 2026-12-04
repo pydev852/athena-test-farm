@@ -1,0 +1,1701 @@
+#!/usr/bin/env python3
+"""root: Athena in ROOT mode (su + iptables) on one rooted google_apis emulator.
+
+usage: root.py --apk athena.apk --probe-dir DIR --build TAG --scenario S --out DIR [--shizuku-apk APK] [--storm N]
+
+su for apps: the images' AOSP su (/system/xbin/su, root:shell 4750) only serves uid 0 and 2000, so an app can't get
+root. scripts/farmsu.c is a Magisk-like stand-in: a root daemon started with the AOSP su, and a client bind-mounted
+over /system/xbin/su that hands its argv and stdin/stdout/stderr to the daemon (grant = always, like a Magisk policy
+"allow forever"; DIR/su.deny = revoked). SELinux is set permissive (Magisk patches the policy instead). Every su
+session is logged (su.log), so Athena's su use and leaked root shells are counted.
+
+Probe apps (INTERNET permission only, no code) send real traffic as their own uid (netprobe under su <uid>):
+  pa no rule (control), pw Wi-Fi blocked, pc mobile blocked, pb both blocked (rows written into Athena's DB while
+  OFF), pu blocked in the UI while ON, pr allowed app reinstalled while ON (new uid), pn installed while ON.
+  System uids are probed too: root 0, system 1000, dns 1051 (DnsResolver's DoT sockets), netstack 1073, shell 2000.
+Paths (the emulator has one Wi-Fi interface wlan0; its mobile interface is not named rmnet*, so dummy interfaces with
+Android's names are added; a packet leaving a dummy is dropped there, so "SENT" (no answer, no error) = allowed and an
+immediate error = rejected by iptables):
+  wifi4   real Wi-Fi (wlan0), TCP + HTTP GET to the runner's 203.0.113.1:8080
+  wifi4d / wifi6d   dummy "wlan9", IPv4 198.51.100.2 / IPv6 2001:db8:9::2
+  data4d / data6d   dummy "rmnet_data9", IPv4 198.51.101.2 / IPv6 2001:db8:a::2
+  clat4d  dummy "v4-wlan9" (464xlat on an IPv6-only Wi-Fi), IPv4 198.51.102.2
+After every step: iptables -S / ip6tables -S / nat tables (saved, summarised: EasyApps rules, OUTPUT jumps, NFLOG
+and DNAT counts, each probe uid's rules, netd rules missing against the dump taken before Athena ever started), DB
+rows, traffic per probe and path, su sessions, Athena's processes, and on UI steps the shield colour and texts.
+
+Scenarios
+  rootinfo   image facts only: interfaces, iptables, su for an app uid through farmsu, Private DNS default
+  basic      rows saved while OFF + first start through "Use Root"; Wi-Fi/mobile/IPv6 parity; UI block and unblock
+             while ON; new app while ON; app reinstall (new uid); stop (all removed? netd chains intact?); start again
+  lifecycle  kill -9 of Athena while ON, UI after reopening, force-stop; reboot (leak window, re-applied at boot?);
+             toggle storm (--storm shield taps); stop
+  dns        LAN/hand-set DNS server vs Athena's port-53 DNAT; strict Private DNS; hosts blocklist on a read-only
+             /system (Magisk dialog) and with a "systemless hosts" bind mount (DENY and ALLOW items)
+  profile    managed profile user 10 with copies of pa/pb: per-user uids in root mode
+  modeswitch root -> VPN -> Shizuku -> root through stop + mode change; root killed while ON then VPN
+  sudeny     su revoked: start refused? toggles while ON after revoke; reboot with su revoked
+"""
+import argparse, json, os, re, sqlite3, subprocess, sys, time
+
+ACT = "com.kin.athena.presentation.MainActivity"
+SZ = "moe.shizuku.privileged.api"
+SERVER = "203.0.113.1"; PORT = 8080
+D = "/data/local/tmp/sz"
+PROBES = {"pa": "ProbeA", "pw": "ProbeW", "pc": "ProbeC", "pb": "ProbeB", "pu": "ProbeU", "pr": "ProbeR"}
+PRE_RULES = {"pw": (0, 1), "pc": (1, 0), "pb": (0, 0)}  # (internet_access = Wi-Fi, cellular_access)
+SYS = {"root": "0", "system": "1000", "dns": "1051", "netstack": "1073", "shell": "2000"}
+DUMMY = {  # name -> (v4 /24 prefix, v6 /64 prefix or None, table)
+    "wlan9": ("198.51.100", "2001:db8:9:", 91),
+    "rmnet_data9": ("198.51.101", "2001:db8:a:", 92),
+    "v4-wlan9": ("198.51.102", None, 93),
+}
+PATHS = {  # path -> (interface kind, destination, port)
+    "wifi4": ("wifi", SERVER, PORT),
+    "wifi4d": ("wifi", "198.51.100.2", 80), "wifi6d": ("wifi", "2001:db8:9::2", 80),
+    "data4d": ("data", "198.51.101.2", 80), "data6d": ("data", "2001:db8:a::2", 80),
+    "clat4d": ("wifi", "198.51.102.2", 80),
+}
+ALLPATHS = list(PATHS)
+
+ap = argparse.ArgumentParser()
+ap.add_argument("--apk", required=True)
+ap.add_argument("--probe-dir", required=True)
+ap.add_argument("--build", required=True)
+ap.add_argument("--scenario", required=True)
+ap.add_argument("--out", required=True)
+ap.add_argument("--shizuku-apk", default="")
+ap.add_argument("--storm", type=int, default=20)
+A = ap.parse_args()
+
+OUT = os.path.abspath(A.out)
+for d in ("ui", "db", "dump", "shot", "ipt"):
+    os.makedirs(os.path.join(OUT, d), exist_ok=True)
+TL = open(os.path.join(OUT, "timeline.txt"), "a")
+T0 = time.time()
+INFO = {"build": A.build, "scenario": A.scenario, "api": os.environ.get("FARM_API"), "cfg": os.environ.get("FARM_CFG"),
+        "gh_run": os.environ.get("GITHUB_RUN_ID"), "steps": [], "checks": []}
+PKG = UID = None
+UIDS = {}
+XUIDS = {}  # "<probe>@<user>" -> uid of that probe's copy in another user
+ON_RGB = [None]
+LAST_TEXTS = [[]]
+NETD_BASE = {}  # "v4"/"v6"/"nat4"/"nat6" -> set of rule lines before Athena ever ran
+
+
+def log(msg):
+    l = f"{time.time() - T0:8.1f} {time.strftime('%H:%M:%S')} {msg}"
+    print(l, flush=True)
+    TL.write(l + "\n"); TL.flush()
+
+
+def adb(cmd, to=60):
+    try:
+        r = subprocess.run(["adb", "shell", cmd], capture_output=True, text=True, timeout=to, stdin=subprocess.DEVNULL)
+        return (r.stdout + r.stderr).replace("\r", "").strip()
+    except subprocess.TimeoutExpired:
+        return "TIMEOUT"
+
+
+def adbx(args, to=120, out=None):
+    try:
+        if out:
+            with open(out, "wb") as f:
+                return subprocess.run(["adb"] + args, stdout=f, stderr=subprocess.DEVNULL, timeout=to, stdin=subprocess.DEVNULL).returncode
+        r = subprocess.run(["adb"] + args, capture_output=True, text=True, timeout=to, stdin=subprocess.DEVNULL)
+        return (r.stdout + r.stderr).strip()
+    except subprocess.TimeoutExpired:
+        return "TIMEOUT"
+
+
+def root(cmd, to=60):
+    return adb(f"su 0 sh -c '{cmd}'", to)
+
+
+def save(status):
+    INFO["status"] = status
+    INFO["elapsed_s"] = round(time.time() - T0, 1)
+    json.dump(INFO, open(os.path.join(OUT, "result.json"), "w"), indent=1)
+
+
+def check(step, name, ok, detail, expect=""):
+    """ok = the behaviour a user expects from a firewall; expect = what that is, in words"""
+    INFO["checks"].append({"step": step, "name": name, "ok": bool(ok), "expect": expect, "detail": detail})
+    log(f"CHECK {step} {name} {'OK' if ok else 'BUG'}: {detail}")
+    save("running")
+
+
+def pkg_uid(pkg):
+    m = re.search(rf"package:{re.escape(pkg)} uid:(\d+)", adb(f"pm list packages -U {pkg} 2>/dev/null"))
+    if m:
+        return m.group(1)
+    m = re.search(r"userId=(\d+)", adb(f"dumpsys package {pkg} 2>/dev/null | grep -m1 userId="))
+    return m.group(1) if m else None
+
+
+def focus():
+    return adb("dumpsys window 2>/dev/null | grep -m1 mCurrentFocus")
+
+
+def screen():
+    m = re.search(r"(\d+)x(\d+)", adb("wm size"))
+    return (int(m.group(1)), int(m.group(2))) if m else (1080, 2400)
+
+
+UIN = [0]
+
+
+def uidump(tag=""):
+    i = UIN[0]; UIN[0] += 1
+    adb("uiautomator dump /sdcard/ui.xml >/dev/null 2>&1", 30)
+    x = adb("cat /sdcard/ui.xml", 30)
+    open(os.path.join(OUT, "ui", f"ui-{i:03d}{('-' + tag) if tag else ''}.xml"), "w").write(x + "\n")
+    nodes = []
+    for m in re.finditer(r"<node ([^>]*?)/?>", x):
+        a = dict(re.findall(r'([\w-]+)="([^"]*)"', m.group(1)))
+        b = re.match(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", a.get("bounds", ""))
+        if b:
+            a["b"] = tuple(int(v) for v in b.groups())
+            nodes.append(a)
+    return nodes
+
+
+def texts(nodes):
+    return [n.get("text") or n.get("content-desc") for n in nodes if n.get("text") or n.get("content-desc")]
+
+
+def find(nodes, ts, contains=False):
+    for t in ts:
+        for n in nodes:
+            for k in ("text", "content-desc"):
+                v = n.get(k, "").strip().lower()
+                if (t.lower() in v) if contains else (v == t.lower()):
+                    return n, t
+    return None, None
+
+
+def tapn(n, why):
+    x1, y1, x2, y2 = n["b"]
+    adb(f"input tap {(x1 + x2) // 2} {(y1 + y2) // 2}")
+    log(f"TAP {why} at {(x1 + x2) // 2},{(y1 + y2) // 2} focus={focus()[-90:]}")
+
+
+def shot(tag):
+    p = os.path.join(OUT, "shot", f"{len(INFO['steps']):02d}-{tag}.png")
+    adbx(["exec-out", "screencap", "-p"], 30, p)
+    return p
+
+
+def logcat_lines(pat):
+    return [l for l in adb(f"logcat -d -v time -s Athena:* | grep -E '{pat}'", 60).splitlines() if l.strip()]
+
+
+def fw_status_log():
+    """debug builds only: last '[Fw] Status A -> B' line"""
+    l = logcat_lines(r"\[Fw\] Status")
+    return l[-1].split("[Fw] Status", 1)[1].strip()[:80] if l else None
+
+
+
+
+# ---------------- Athena UI ----------------
+def open_athena():
+    adb(f"am start -W -n {PKG}/{ACT}", 60)
+    time.sleep(3)
+
+
+def shield_node(nodes):
+    W, H = screen()
+    c = [n for n in nodes if n.get("clickable") == "true" and n.get("package") == PKG and n["b"][2] <= W * 0.35
+         and n["b"][1] >= H * 0.02 and n["b"][3] <= H * 0.2 and (n["b"][2] - n["b"][0]) < W * 0.3]
+    c.sort(key=lambda n: (n["b"][1], n["b"][0]))
+    return c[0] if c else None
+
+
+def shield_colour(tag):
+    """Opens Athena, screenshots it, returns (classification, rgb, png). red = OFFLINE (error colour)"""
+    open_athena()
+    nodes = uidump("shield-" + tag)
+    return shield_classify(nodes, shot("shield-" + tag))
+
+
+def shield_classify(nodes, p):
+    LAST_TEXTS[0] = texts(nodes)
+    n = shield_node(nodes)
+    if not n:
+        return "no-shield", None, p
+    try:
+        from PIL import Image
+        im = Image.open(p).convert("RGB")
+        x1, y1, x2, y2 = n["b"]
+        bg = im.getpixel((x1 + 2, y1 + 2))
+        px = [im.getpixel((x, y)) for x in range(x1, x2, 2) for y in range(y1, y2, 2)]
+        px = [q for q in px if sum(abs(q[i] - bg[i]) for i in range(3)) > 60]
+        if not px:
+            return "flat", bg, p
+        # the most saturated pixels are the icon
+        px.sort(key=lambda q: max(q) - min(q), reverse=True)
+        top = px[:max(5, len(px) // 5)]
+        rgb = tuple(sum(q[i] for q in top) // len(top) for i in range(3))
+        r, g, b = rgb
+        cls = "red" if r > g + 50 and r > b + 30 else ("grey" if max(rgb) - min(rgb) < 25 else "colour")
+        return cls, rgb, p
+    except Exception as e:
+        return f"pil-error {e}", None, p
+
+
+def handle_common(nodes, f):
+    """System dialogs on the way: Shizuku permission, runtime permissions, battery, ANR. True if one was tapped."""
+    anr, _ = find(nodes, ["Wait"])
+    if anr and any("isn't responding" in (n.get("text") or "") for n in nodes):
+        tapn(anr, "ANR Wait"); INFO.setdefault("anr_dialogs", 0); INFO["anr_dialogs"] += 1; return True
+    if SZ in f or any(n.get("package") == SZ for n in nodes):
+        n, t = find(nodes, ["Allow all the time", "Allow", "ALLOW ALL THE TIME", "ALLOW"])
+        if n:
+            tapn(n, "shizuku permission " + t); return True
+    if "GrantPermissions" in f or "permissioncontroller" in f or "packageinstaller" in f:
+        n, t = find(nodes, ["Allow", "ALLOW", "While using the app", "Allow all the time"])
+        if n:
+            tapn(n, "permission " + t); return True
+    if "RequestIgnoreBatteryOptimizations" in f or "com.android.settings" in f:
+        n, t = find(nodes, ["Allow", "ALLOW", "OK", "Yes", "YES"])
+        if n:
+            tapn(n, "battery " + t); return True
+    if "com.android.vpndialogs" in f:
+        n, t = find(nodes, ["OK", "Allow"])
+        if n:
+            tapn(n, "vpn consent " + t); return True
+    return False
+
+
+
+def sz_online():
+    """Athena's Shizuku firewall looks started: debug status line, or its user service process + chain on"""
+    st = fw_status_log()
+    if st is not None:
+        return bool(re.search(r"-> ONLINE\b", st)), f"log:{st}"
+    us = userservice_up()
+    ch = chain()
+    return us and chain_on(ch), f"userservice={us} chain={ch}"
+
+
+def userservice_up():
+    return adb(f"ps -A -o NAME 2>/dev/null | grep -c '{PKG}:firewall_service'").strip() not in ("", "0")
+
+
+def chain_on(ch):
+    return "nknown" not in ch and bool(re.search(r"chain:enabled|enabled:true|\btrue\b|: *enabled", ch, re.I))
+
+
+
+
+def start_mode(mode, why):
+    """Turn the firewall on through the shield. mode = 'shizuku' or 'vpn' (choice in the permission sheet)."""
+    log(f"START {mode} ({why})")
+    open_athena()
+    time.sleep(3)  # Shizuku's binder reaches Athena's provider shortly after the process starts
+    taps = 0; picked = False; tried_at = None
+    for i in range(40):
+        f = focus()
+        if mode == "shizuku":
+            on, how = sz_online()
+        else:
+            on, how = vpn_up(), "vpn"
+        nodes = uidump(f"start-{mode}")
+        # Shizuku mode: once a start was tried and Athena's user service runs, the status will not change by itself
+        if mode == "shizuku" and not on and tried_at is not None and i - tried_at >= 3 and userservice_up() \
+                and PKG in f and not any(n.get("package") == SZ for n in nodes):
+            log(f"START {mode}: tried, user service up, firewall not on ({how}): giving up after {i} rounds")
+            shot("start-not-on")
+            return False
+        if on and not re.search(r"vpndialogs|GrantPermissions|permissioncontroller|RequestIgnoreBattery|" + SZ, f) \
+                and not any(n.get("package") == SZ for n in nodes):
+            log(f"START {mode} done after {i} rounds ({how}) focus={f[-80:]}")
+            return True
+        log(f"UI {i} on={on} {how} focus={f[-80:]} texts={texts(nodes)[:20]}")
+        if handle_common(nodes, f):
+            time.sleep(2.5); continue
+        if PKG in f:
+            if mode == "shizuku":
+                n, t = find(nodes, ["Use Shizuku"], contains=True)
+            else:
+                n, t = find(nodes, ["Use VPN"], contains=True)
+            if n:
+                tapn(n, "sheet " + t); picked = True; tried_at = i; time.sleep(3); continue
+            if any("Disable Firewall" in (n.get("text") or "") for n in nodes):
+                n, t = find(nodes, ["Cancel"])
+                if n:
+                    tapn(n, "keep on: Cancel"); time.sleep(2); continue
+            n, t = find(nodes, ["Allow", "Continue", "Next", "Get started", "Get Started", "Accept", "I agree", "Agree",
+                                "Got it", "OK", "Done", "Skip"])
+            if n:
+                tapn(n, "athena " + t); time.sleep(2); continue
+            if not on and (taps < 3 or i % 6 == 5):
+                s = shield_node(nodes)
+                if s:
+                    taps += 1; tapn(s, f"shield #{taps}"); tried_at = i if tried_at is None else tried_at; time.sleep(4); continue
+            time.sleep(3)
+        else:
+            if not on:
+                open_athena()
+            time.sleep(2)
+    on, how = sz_online() if mode == "shizuku" else (vpn_up(), "vpn")
+    log(f"START {mode} gave up: on={on} {how} picked={picked}")
+    return on
+
+
+
+def stop_fw(why):
+    log(f"STOP ({why})")
+    open_athena()
+    for i in range(8):
+        nodes = uidump("stop")
+        f = focus()
+        if handle_common(nodes, f):
+            time.sleep(2); continue
+        if any("Disable Firewall" in (n.get("text") or "") for n in nodes):
+            n, t = find(nodes, ["Confirm", "Disable", "OK", "Yes"])
+            if n:
+                tapn(n, "disable: " + t); time.sleep(3); return True
+        s = shield_node(nodes)
+        if s and i == 0:
+            tapn(s, "shield (stop)"); time.sleep(2.5); continue
+        time.sleep(2)
+    return False
+
+
+def search_set(text, nodes=None):
+    """Athena's home search field: clear it (it keeps the last query), then type text (empty = just clear)"""
+    nodes = nodes or uidump("search")
+    s = [n for n in nodes if n.get("class", "").endswith("EditText")]
+    if not s:
+        return False
+    tapn(s[0], f"search field ('{text}')"); time.sleep(0.8)
+    adb("input keyevent KEYCODE_MOVE_END " + " ".join(["KEYCODE_DEL"] * 40)); time.sleep(0.5)
+    if text:
+        adb(f"input text {text}")
+    time.sleep(1.5)
+    return True
+
+
+
+
+def vpn_nets():
+    """VPN networks in dumpsys connectivity (any app): Shizuku mode should hold no VPN slot"""
+    o = adb("dumpsys connectivity 2>/dev/null | grep -E '^  NetworkAgentInfo' | grep VPN", 30)
+    return [re.sub(r".*(network\{\d+\}).*?(OwnerUid: \d+)?.*", r"\1 \2", l)[:60] for l in o.splitlines() if l.strip()]
+
+
+def vpn_up():
+    o = adb("dumpsys connectivity 2>/dev/null | grep -E 'NetworkAgentInfo.*VPN' | head -3", 30)
+    return bool(o.strip()) and UID is not None and (UID in o or "tun" in adb("ip -o -4 addr show 2>/dev/null | grep tun"))
+
+
+# ---------------- Shizuku ----------------
+def sz_alive():
+    o = adb("ps -A -o PID,USER,NAME 2>/dev/null | grep -i shizuku")
+    return [l.strip() for l in o.splitlines() if "shizuku_server" in l or "moe.shizuku" in l], o
+
+
+def sz_server_pid():
+    for l in adb("ps -A -o PID,USER,NAME 2>/dev/null").splitlines():
+        if "shizuku_server" in l:
+            return l.split()[0]
+    return None
+
+
+def sz_start(why):
+    comp = adb(f"cmd package resolve-activity --brief -c android.intent.category.LAUNCHER {SZ} | tail -1")
+    adb(f"am start -W -n {comp}", 60); time.sleep(5)
+    nodes = uidump("shizuku-app")
+    log(f"Shizuku app texts: {texts(nodes)[:15]}")
+    adb("input keyevent KEYCODE_HOME")
+    sh = f"/storage/emulated/0/Android/data/{SZ}/start.sh"
+    o = ""; how = "already running" if sz_server_pid() else "none"
+    if "yes" in adb(f"test -f {sh} && echo yes"):
+        o = adb(f"sh {sh}", 120)
+        how = "start.sh"
+    if not sz_server_pid():
+        lib = re.search(r"legacyNativeLibraryDir=(\S+)", adb(f"dumpsys package {SZ} | grep -m1 legacyNativeLibraryDir"))
+        abi = adb("getprop ro.product.cpu.abi")
+        p = f"{lib.group(1)}/{abi}/libshizuku.so" if lib else ""
+        o += "\n--- libshizuku.so ---\n" + adb(p, 120)
+        how = "libshizuku.so"
+    time.sleep(3)
+    pid = sz_server_pid()
+    log(f"SHIZUKU start ({why}) via {how}: pid={pid} out={o[-400:]}")
+    INFO.setdefault("shizuku_starts", []).append({"why": why, "how": how, "pid": pid, "out": o[-600:]})
+    return pid
+
+
+def set_wifi(on):
+    adb(f"svc wifi {'enable' if on else 'disable'}")
+    for i in range(30):
+        time.sleep(2)
+        n = network()
+        if (n.startswith("wlan") if on else (not n.startswith("wlan") and n != "")) and probe_shell()[0]:
+            log(f"wifi {'on' if on else 'off'}: dev {n} after {2 * (i + 1)} s"); return n
+    log(f"wifi {'on' if on else 'off'}: not settled, dev {network()}")
+    return network()
+
+
+def probe_shell():
+    o = adb(f"{D}/netprobe tcp {SERVER} {PORT}", 30)
+    return o.rstrip().endswith("PASS"), o
+
+
+def athena_services():
+    o = adb(f"dumpsys activity services {PKG} 2>/dev/null", 30)
+    sv = re.findall(r"ServiceRecord\{[^}]*?/(\S+?)\}", o)
+    fg = re.findall(r"isForeground=(\w+)", o)
+    return {"services": sorted(set(s.split(".")[-1] for s in sv)), "foreground": fg[:4]}
+
+
+
+
+# ---------------- Athena database ----------------
+def db_dir():
+    return f"/data/data/{PKG}/databases"
+
+
+def db_pull(tag):
+    root(f"rm -rf {D}/db; mkdir -p {D}/db; for f in packages packages-wal packages-shm; do "
+         f"[ -f {db_dir()}/$f ] && cp {db_dir()}/$f {D}/db/; done; chmod 777 {D}/db; chmod 666 {D}/db/*")
+    local = os.path.join(OUT, "db", tag); os.makedirs(local, exist_ok=True)
+    for f in ("packages", "packages-wal", "packages-shm"):
+        adbx(["pull", f"{D}/db/{f}", os.path.join(local, f)], 60)
+    return os.path.join(local, "packages")
+
+
+def db_rows(tag):
+    p = db_pull(tag)
+    out = {"rows": {}, "logs": {}}
+    try:
+        c = sqlite3.connect(p)
+        for pk in PROBES:
+            r = c.execute("SELECT uid, internet_access, cellular_access FROM applications WHERE package_id=?",
+                          (f"org.athenafarm.{pk}",)).fetchone()
+            out["rows"][pk] = r
+        try:
+            for uid, st, n in c.execute("SELECT uid, packet_status, count(*) FROM logs GROUP BY uid, packet_status"):
+                inv = {v: k for k, v in UIDS.items()}
+                out["logs"][f"{inv.get(str(uid), uid)}:{st}"] = n
+        except sqlite3.Error as e:
+            out["logs"]["error"] = str(e)
+        c.close()
+    except sqlite3.Error as e:
+        out["error"] = str(e)
+    log(f"DB {tag}: {out}")
+    return out
+
+
+def db_write_rules(rules):
+    adb(f"am force-stop {PKG}"); time.sleep(2)
+    p = db_pull("pre-write")
+    c = sqlite3.connect(p)
+    now = int(time.time() * 1000)
+    for pk, (wifi, cell) in rules.items():
+        pkg = f"org.athenafarm.{pk}"
+        n = c.execute("UPDATE applications SET internet_access=?, cellular_access=? WHERE package_id=?", (wifi, cell, pkg)).rowcount
+        if n == 0:
+            c.execute("INSERT INTO applications (package_id, uid, system_app, internet_access, cellular_access, bypass_vpn, "
+                      "uses_google_play_services, display_name, last_updated, requires_network, is_pinned) "
+                      "VALUES (?, ?, 0, ?, ?, 0, 0, ?, ?, 1, 0)", (pkg, int(UIDS[pk]), wifi, cell, PROBES[pk], now))
+        log(f"DB rule {pkg} wifi={wifi} cell={cell} (row existed: {n > 0})")
+    c.commit(); c.execute("PRAGMA wal_checkpoint(TRUNCATE)"); c.close()
+    for f in ("-wal", "-shm"):
+        if os.path.exists(p + f):
+            os.remove(p + f)
+    adbx(["push", p, f"{D}/db/packages.new"], 60)
+    own = root(f"stat -c %u:%g {db_dir()}").strip()
+    o = root(f"am force-stop {PKG}; cp {D}/db/packages.new {db_dir()}/packages && rm -f {db_dir()}/packages-wal {db_dir()}/packages-shm && "
+             f"chown {own} {db_dir()}/packages && chmod 660 {db_dir()}/packages && restorecon {db_dir()}/packages; am force-stop {PKG}")
+    log(f"DB write: {o[-200:]}")
+
+
+# ---------------- DataStore (Preferences protobuf), for the mode switch ----------------
+def varint(b, i):
+    r = s = 0
+    while True:
+        c = b[i]; i += 1
+        r |= (c & 0x7F) << s; s += 7
+        if not c & 0x80:
+            return r, i
+
+
+def enc_varint(n):
+    o = bytearray()
+    while True:
+        c = n & 0x7F; n >>= 7
+        o.append(c | (0x80 if n else 0))
+        if not n:
+            return bytes(o)
+
+
+def pb_entries(b):
+    out = []; i = 0
+    while i < len(b):
+        tag, i = varint(b, i)
+        n, i = varint(b, i); e = b[i:i + n]; i += n
+        if tag >> 3 != 1:
+            continue
+        j = 0; k = v = None
+        while j < len(e):
+            t, j = varint(e, j); m, j = varint(e, j); x = e[j:j + m]; j += m
+            if t >> 3 == 1:
+                k = x.decode(errors="replace")
+            elif t >> 3 == 2:
+                v = x
+        out.append((k, v))
+    return out
+
+
+def pb_build(entries):
+    o = bytearray()
+    for k, v in entries:
+        kb = k.encode()
+        e = b"\x0a" + enc_varint(len(kb)) + kb + b"\x12" + enc_varint(len(v)) + v
+        o += b"\x0a" + enc_varint(len(e)) + e
+    return bytes(o)
+
+
+def ds_path():
+    return f"/data/data/{PKG}/files/datastore/settings.preferences_pb"
+
+
+def ds_read():
+    root(f"cp {ds_path()} {D}/sp.cur && chmod 666 {D}/sp.cur")
+    lp = os.path.join(OUT, "sp.cur")
+    adbx(["pull", f"{D}/sp.cur", lp], 30)
+    return open(lp, "rb").read() if os.path.exists(lp) else b""
+
+
+def ds_decode(b):
+    try:
+        r = {}
+        for k, v in pb_entries(b):
+            if v and v[0] == 0x08:
+                r[k] = bool(v[1])
+            elif v and v[0] == 0x2a:
+                r[k] = v[2:].decode(errors="replace")
+            else:
+                r[k] = (v or b"").hex()[:20]
+        return r
+    except Exception as e:
+        return {"_error": str(e)}
+
+
+def ds_set(changes):
+    """changes: key -> bool or None (remove). Athena must be stopped."""
+    adb(f"am force-stop {PKG}"); time.sleep(1)
+    b = ds_read()
+    ent = [(k, v) for k, v in pb_entries(b) if k not in changes]
+    for k, v in changes.items():
+        if v is not None:
+            ent.append((k, b"\x08" + (b"\x01" if v else b"\x00")))
+    lp = os.path.join(OUT, "sp.new"); open(lp, "wb").write(pb_build(ent))
+    adbx(["push", lp, f"{D}/sp.new"], 30)
+    o = root(f"am force-stop {PKG}; cat {D}/sp.new > {ds_path()} && restorecon {ds_path()}; am force-stop {PKG}")
+    got = ds_decode(ds_read())
+    log(f"DATASTORE set {changes}: {o[-100:]} -> {{k: got.get(k) for k in changes}} = {({k: got.get(k) for k in changes})}")
+    return got
+
+
+def save_logcat(tag):
+    p = os.path.join(OUT, f"logcat-{tag}.txt")
+    adbx(["logcat", "-d", "-v", "time", "-b", "all"], 180, p)
+    keep = []
+    try:
+        for l in open(p, errors="replace"):
+            if re.search(r"Athena|Shizuku|shizuku|FATAL|AndroidRuntime|ActivityManager.*(athena|Killing|Stopping service)", l):
+                keep.append(l.rstrip()[:400])
+    except OSError:
+        pass
+    open(os.path.join(OUT, f"athena-{tag}.txt"), "w").write("\n".join(keep) + "\n")
+    INFO.setdefault("fatal", [])
+    INFO["fatal"] += [l for l in keep if re.search(r"FATAL EXCEPTION|Fatal signal|Process: com\.kin", l)][:10]
+
+
+def athena_log_lines(pat, n=15):
+    return [l[-220:] for l in logcat_lines(pat)][-n:]
+
+
+
+
+def chain():
+    o = adb("cmd connectivity get-chain3-enabled 2>&1", 30)
+    if re.search(r"Unknown command|unknown command", o):
+        # module without the shell verbs (API 33/34 google_apis): the ownerMatch line of the BPF dump
+        m = re.search(r"ownerMatch configuration: *\d*([^\n]*)", adb("dumpsys connectivity trafficcontroller 2>&1 | grep -m1 'ownerMatch configuration'", 30))
+        if m:
+            return f"chain:{'enabled' if 'OEM_DENY_3_MATCH' in m.group(1).split() else 'disabled'} (dumpsys)"
+        return "unknown (no cmd verb, no ownerMatch line)"
+    return o.splitlines()[-1][:120] if o else "(empty)"
+
+
+
+# ================= farmsu =================
+def su_log():
+    """farmsu's session log: per peer uid opened/closed/denied sessions; Athena's still-open root shells"""
+    ls = adb(f"cat {D}/su.log 2>/dev/null", 60).splitlines()
+    st = {"opens": {}, "denies": {}, "open_ids": {}}
+    for l in ls:
+        m = re.match(r"([\d.]+) (OPEN|EXIT|DENY) (\d+)(?: peer=(\d+))?", l)
+        if not m:
+            continue
+        ts, kind, n, peer = m.groups()
+        if kind == "OPEN":
+            st["opens"][peer] = st["opens"].get(peer, 0) + 1
+            st["open_ids"][n] = (peer, float(ts), l.split(" ", 5)[-1][:80] if len(l.split(" ")) > 5 else "")
+        elif kind == "EXIT":
+            st["open_ids"].pop(n, None)
+        elif kind == "DENY":
+            st["denies"][peer] = st["denies"].get(peer, 0) + 1
+    live = {}
+    for n, (peer, ts, cmd) in st["open_ids"].items():
+        live[peer] = live.get(peer, 0) + 1
+    a = str(UID) if UID else None
+    first = next((float(l.split()[0]) for l in ls if a and f" peer={a} " in l and " OPEN " in l), None)
+    return {"athena_opens": st["opens"].get(a, 0) if a else 0, "athena_denied": st["denies"].get(a, 0) if a else 0,
+            "athena_live_shells": live.get(a, 0) if a else 0, "live_by_peer": live, "athena_first_open": first,
+            "athena_live_cmds": [c for n, (p, ts, c) in st["open_ids"].items() if p == a][:8]}
+
+
+def su_install(why):
+    """setenforce 0, farmsu daemon (started with the AOSP su), client bind-mounted over /system/xbin/su"""
+    t = time.time()
+    adb(f"mkdir -p {D} && chmod 777 {D}")
+    here = os.path.dirname(os.path.abspath(__file__))
+    adbx(["push", os.path.join(here, "farmsu"), f"{D}/farmsu"], 60)
+    adb(f"chmod 755 {D}/farmsu")
+    ours = "yes" in adb("grep -q farmsu /system/xbin/su 2>/dev/null && echo yes")
+    out = {"why": why, "already": ours}
+    out["selinux"] = adb("su 0 setenforce 0 2>&1; getenforce")
+    if not ours:
+        out["daemon"] = adb(f"su 0 {D}/farmsu --daemon {D} 2>&1", 30)
+        out["mount"] = adb(f"su 0 sh -c 'chcon u:object_r:system_file:s0 {D}/farmsu; mount -o bind {D}/farmsu /system/xbin/su' 2>&1", 30)
+    zp = adb("pidof zygote64 || pidof zygote").split()
+    zp = zp[0] if zp else ""
+    if zp:
+        vis = adb(f"su 0 sh -c 'grep -c xbin/su /proc/{zp}/mountinfo' 2>&1")
+        out["zygote_ns_same"] = adb(f"su 0 sh -c 'readlink /proc/{zp}/ns/mnt; readlink /proc/self/ns/mnt'").split()
+        if vis.strip() in ("", "0"):
+            out["nsenter"] = adb(f"su 0 sh -c 'nsenter -t {zp} -m -- mount -o bind {D}/farmsu /system/xbin/su' 2>&1")
+            vis = adb(f"su 0 sh -c 'grep -c xbin/su /proc/{zp}/mountinfo' 2>&1")
+        out["zygote_sees_mount"] = vis.strip()
+    out["shell_su"] = adb("su 0 id 2>&1")[:80]
+    out["daemon_up"] = "@farmsu" in adb("cat /proc/net/unix 2>/dev/null | grep -m1 @farmsu")
+    out["s"] = round(time.time() - t, 1)
+    INFO.setdefault("su_installs", []).append(out)
+    log(f"SU install ({why}): {out}")
+    return out["daemon_up"] and out["shell_su"].startswith("uid=0")
+
+
+def su_app_check(p):
+    """an app uid runs /system/xbin/su -c id: root through farmsu?"""
+    o = adb(f"su {UIDS[p]} /system/xbin/su -c id 2>&1", 30)
+    log(f"SU for app uid {UIDS[p]} ({p}): {o[:120]}")
+    return o
+
+
+# ================= dummy paths =================
+def paths_setup(why):
+    c = []
+    for name, (v4, v6, tb) in DUMMY.items():
+        c += [f"ip link add {name} type dummy", f"ip link set {name} up", f"ip addr add {v4}.1/24 dev {name}",
+              f"ip route add {v4}.0/24 dev {name} table {tb}", f"ip rule add pref 50 to {v4}.0/24 lookup {tb}"]
+        if v6:
+            c += [f"ip -6 addr add {v6}:1/64 dev {name} nodad", f"ip -6 route add {v6}:/64 dev {name} table {tb}",
+                  f"ip -6 rule add pref 50 to {v6}:/64 lookup {tb}"]
+    p = os.path.join(OUT, "paths.sh")
+    open(p, "w").write("\n".join(x + " 2>&1" for x in c) + "\n")
+    adbx(["push", p, f"{D}/paths.sh"], 30)
+    o = root(f"sh {D}/paths.sh", 60)
+    links = adb("ip -o link 2>/dev/null | grep -E 'wlan9|rmnet_data9' | cut -d: -f2 | tr -d ' ' | tr '\\n' ' '")
+    log(f"PATHS ({why}): links [{links}] out={o[-200:]}")
+    INFO.setdefault("paths_setup", []).append({"why": why, "links": links, "out": o[-300:]})
+
+
+# ================= probes =================
+def who(uid):
+    # inet group too: socket creation on kernels with paranoid networking; uid-based BPF checks still apply
+    return f"{uid},{uid},3003"
+
+
+def uid_of(p):
+    return SYS.get(p) or UIDS.get(p) or XUIDS.get(p)
+
+
+def probe_all(names, paths):
+    """every (probe, path) at once: real Wi-Fi/cellular = TCP + HTTP GET; dummy paths = non-blocking connect"""
+    cmds = []
+    for p in names:
+        u = uid_of(p)
+        if not u:
+            continue
+        for path in paths:
+            kind, dst, port = PATHS[path] if path in PATHS else ("cell", SERVER, PORT)
+            c = f"{D}/netprobe tcp {dst} {port}" if path in ("wifi4", "cell4") else f"{D}/netprobe conn {dst} {port} 2500"
+            cmds.append(f"(su {who(u)} {c} 2>&1 | sed 's/^/@@{p} {path} /') &")
+    res = {}
+    for i in range(0, len(cmds), 40):  # at most 40 at once
+        o = adb(" ".join(cmds[i:i + 40]) + " wait", 120)
+        for l in o.splitlines():
+            m = re.match(r"@@(\S+) (\S+) (.*)", l.strip())
+            if not m:
+                continue
+            p, path, rest = m.groups()
+            if path in ("wifi4", "cell4"):
+                v = "open" if rest.rstrip().endswith("PASS") else "blocked"
+            else:
+                v = "blocked" if ": BLOCKED" in rest else ("open" if re.search(r": (OPEN|SENT)", rest) else "?")
+            res.setdefault(p, {})[path] = (v, rest.split(": ", 1)[-1][:70])
+    for p in names:
+        for path in paths:
+            if uid_of(p):
+                res.setdefault(p, {}).setdefault(path, ("?", "no output"))
+    return res
+
+
+def resolve(p, host):
+    """the system resolver (netd) as probe p's uid: ping prints 'PING host (ip)' once the name resolved"""
+    o = adb(f"su {who(uid_of(p))} /system/bin/ping -c 1 -W 2 {host} 2>&1 | head -3", 40)
+    m = re.search(r"PING \S+ \(([0-9a-fA-F.:]+)\)", o)
+    return (m.group(1) if m else None), o.replace("\n", " | ")[:140]
+
+
+def network():
+    o = adb(f"ip route get {SERVER} uid 2000 2>&1 | head -1")
+    m = re.search(r"dev (\S+)", o)
+    return m.group(1) if m else o[:60]
+
+
+# ================= kernel =================
+def ipt_sections(txt):
+    sec = {}; cur = None
+    for l in txt.splitlines():
+        m = re.match(r"@@(\S+)", l.strip())
+        if m:
+            cur = m.group(1); sec[cur] = []
+        elif cur and l.strip():
+            sec[cur].append(l.strip())
+    return sec
+
+
+ATH = re.compile(r"EasyApps|NFLOG|DNAT")
+
+
+def kdump(tag):
+    i = len(INFO["steps"])
+    o = root("for t in iptables ip6tables; do echo @@$t; $t -w -S; echo @@$t-nat; $t -w -t nat -S; done", 90)
+    open(os.path.join(OUT, "ipt", f"{i:02d}-{tag}.txt"), "w").write(o + "\n")
+    sec = ipt_sections(o)
+    v4, v6 = sec.get("iptables", []), sec.get("ip6tables", [])
+    n4, n6 = sec.get("iptables-nat", []), sec.get("ip6tables-nat", [])
+    k = {"easy_v4": sum("EasyApps" in l for l in v4), "easy_v6": sum("EasyApps" in l for l in v6),
+         "jumps_v4": sum(l.startswith("-A OUTPUT -j EasyApps") for l in v4),
+         "jumps_v6": sum(l.startswith("-A OUTPUT -j EasyApps") for l in v6),
+         "nflog_v4": sum("NFLOG" in l for l in v4), "nflog_v6": sum("NFLOG" in l for l in v6),
+         "dnat53_v4": sum("DNAT" in l and "--dport 53" in l for l in n4),
+         "dnat53_v6": sum("DNAT" in l and "--dport 53" in l for l in n6),
+         "rules_v4": len(v4), "rules_v6": len(v6)}
+    k["uid_rules"] = {}
+    for p in list(UIDS) + list(XUIDS) + list(SYS):
+        u = uid_of(p)
+        if not u:
+            continue
+        f = lambda ls: [re.sub(r"^-[AI] (\S+) .*-j (\S+).*", r"\1:\2", l) for l in ls if re.search(rf"--uid-owner {u}( |$)", l)]
+        r4, r6 = f(v4), f(v6)
+        if r4 or r6:
+            k["uid_rules"][p] = {"v4": r4[:6], "v6": r6[:6]}
+    if NETD_BASE:
+        miss = {}
+        for name, now in (("v4", v4), ("v6", v6), ("nat4", n4), ("nat6", n6)):
+            base = NETD_BASE.get(name, set())
+            gone = sorted(l for l in base - set(now) if not ATH.search(l))
+            if gone:
+                miss[name] = {"n": len(gone), "sample": gone[:8]}
+        k["netd_missing"] = miss
+        k["netd_missing_n"] = sum(v["n"] for v in miss.values())
+    return k
+
+
+def netd_baseline():
+    o = root("for t in iptables ip6tables; do echo @@$t; $t -w -S; echo @@$t-nat; $t -w -t nat -S; done", 90)
+    open(os.path.join(OUT, "ipt", "netd-baseline.txt"), "w").write(o + "\n")
+    sec = ipt_sections(o)
+    for name, key in (("v4", "iptables"), ("v6", "ip6tables"), ("nat4", "iptables-nat"), ("nat6", "ip6tables-nat")):
+        NETD_BASE[name] = set(sec.get(key, []))
+    INFO["netd_baseline"] = {k: len(v) for k, v in NETD_BASE.items()}
+    INFO["netd_baseline_athena_rules"] = sum(1 for v in NETD_BASE.values() for l in v if "EasyApps" in l)
+    log(f"NETD baseline: {INFO['netd_baseline']}")
+
+
+def easy_count():
+    o = root("iptables -w -S 2>/dev/null | grep -c EasyApps; ip6tables -w -S 2>/dev/null | grep -c EasyApps; "
+             "iptables -w -S OUTPUT 2>/dev/null | grep -c 'j EasyApps'", 30).split()
+    try:
+        return tuple(int(x) for x in o[:3])
+    except ValueError:
+        return (-1, -1, -1)
+
+
+# ================= DB / state =================
+def db_access(tag):
+    p = db_pull("s-" + tag)
+    out = {}
+    try:
+        c = sqlite3.connect(p)
+        for pk in PROBES:
+            out[pk] = c.execute("SELECT internet_access, cellular_access FROM applications WHERE package_id=?",
+                                (f"org.athenafarm.{pk}",)).fetchone()
+        c.close()
+    except sqlite3.Error as e:
+        out["_error"] = str(e)
+    return out
+
+
+def want_blocked(p, rows, path):
+    """what a firewall should do for probe p on path, from Athena's DB row (no row = allowed: Wi-Fi/mobile default on)"""
+    if p in SYS:
+        return False
+    row = rows.get(p.split("@")[0])
+    if not row:
+        return False
+    kind = PATHS[path][0] if path in PATHS else "data"
+    return (not row[0]) if kind == "wifi" else (not row[1])
+
+
+def athena_proc():
+    o = adb(f"ps -A -o PID,NAME 2>/dev/null | grep {PKG}")
+    return {l.split()[1]: l.split()[0] for l in o.splitlines() if len(l.split()) >= 2}
+
+
+def state(tag, ui=False, paths=None, names=None, db=True, wifi=True):
+    paths = paths or [p for p in ALLPATHS if wifi or p != "wifi4"]
+    names = names or (list(UIDS) + list(XUIDS) + list(SYS))
+    rec = {"tag": tag, "t": round(time.time() - T0, 1), "net": network()}
+    rec["k"] = kdump(tag)
+    rec["db"] = db_access(tag) if db else (INFO["steps"][-1]["db"] if INFO["steps"] else {})
+    tr = probe_all(names, paths)
+    rec["traffic"] = {p: {pa: v[0] for pa, v in d.items()} for p, d in tr.items()}
+    rec["traffic_raw"] = {p: {pa: v[1] for pa, v in d.items()} for p, d in tr.items()}
+    rec["paths"] = paths
+    wrong = []
+    for p, d in rec["traffic"].items():
+        for path, v in d.items():
+            if path in INFO.get("bad_paths", []) or v == "?":
+                continue
+            w = want_blocked(p, rec["db"], path)
+            if (v == "blocked") != w:
+                wrong.append(f"{p} {path}: {v} (want {'blocked' if w else 'open'})")
+    rec["wrong"] = wrong
+    rec["su"] = su_log()
+    rec["athena"] = athena_proc()
+    rec["fw"] = fw_status_log()
+    if ui:
+        u = ui_state(tag)
+        rec.update(u)
+    INFO["steps"].append(rec)
+    k = rec["k"]
+    log(f"STATE {tag}: net={rec['net']} easy v4/v6={k['easy_v4']}/{k['easy_v6']} jumps={k['jumps_v4']}/{k['jumps_v6']} "
+        f"nflog={k['nflog_v4']}/{k['nflog_v6']} dnat53={k['dnat53_v4']}/{k['dnat53_v6']} netd_missing={k.get('netd_missing_n')} "
+        f"fw={rec['fw']} athena={rec['athena']} su={ {x: rec['su'][x] for x in ('athena_opens', 'athena_live_shells', 'athena_denied')} } "
+        f"shield={rec.get('shield')} dialogs={rec.get('dialogs')}")
+    for p in names:
+        if p in rec["traffic"]:
+            log(f"   {p:9s} uid={uid_of(p)} db={rec['db'].get(p.split('@')[0])} rules={k['uid_rules'].get(p)} "
+                f"traffic={' '.join(f'{pa}={v}' for pa, v in rec['traffic'][p].items())}")
+    log(f"   wrong ({len(wrong)}): {wrong[:30]}")
+    save("running")
+    return rec
+
+
+def wrong_of(rec, names=None, paths=None, fam=None):
+    out = []
+    for w in rec["wrong"]:
+        p, path = w.split(" ", 1)[0], w.split(" ", 2)[1].rstrip(":")
+        if names is not None and p not in names:
+            continue
+        if paths is not None and path not in paths:
+            continue
+        if fam == "v4" and "6" in path:
+            continue
+        if fam == "v6" and "6" not in path:
+            continue
+        out.append(w)
+    return out
+
+
+def rules_check(rec, name, names=None, paths=None, fam=None, expect="every probe as its DB row says"):
+    w = wrong_of(rec, names, paths, fam)
+    check(rec["tag"], name, not w, f"{len(w)} wrong: {w[:16]}", expect=expect)
+    return not w
+
+
+APPS = lambda: [p for p in list(UIDS) + list(XUIDS)]
+V4 = ["wifi4", "wifi4d", "data4d"]
+V6 = ["wifi6d", "data6d"]
+
+
+def enforce_checks(rec, what=""):
+    """the standard set: app rules on IPv4, on IPv6, system uids untouched"""
+    rules_check(rec, f"{what}app rules enforced on IPv4 (Wi-Fi and mobile paths)", APPS(), V4,
+                expect="pw/pb blocked on Wi-Fi, pc/pb on mobile, the rest open")
+    rules_check(rec, f"{what}app rules enforced on IPv6 too", APPS(), V6, expect="same verdicts over IPv6")
+    rules_check(rec, f"{what}system uids (root, system, DNS, network stack, shell) not blocked", list(SYS), V4 + V6,
+                expect="Android's own traffic untouched")
+
+
+def clean_check(rec, what="after stop"):
+    k = rec["k"]
+    left = {x: k[x] for x in ("easy_v4", "easy_v6", "jumps_v4", "jumps_v6", "nflog_v4", "nflog_v6", "dnat53_v4", "dnat53_v6")
+            if k[x] and not (x.startswith("easy") and k[x] <= 5)}  # empty user chains (-N lines) may stay
+    check(rec["tag"], f"{what}: no Athena rule left (iptables, ip6tables, both nat tables)", not left, f"left: {left}",
+          expect="EasyApps jumps, NFLOG and DNAT rules all removed")
+    blocked = [w for w in rec["wrong"]]
+    check(rec["tag"], f"{what}: every app and system uid has internet on every path", not blocked, f"{blocked[:16]}",
+          expect="nothing blocked")
+    if NETD_BASE:
+        check(rec["tag"], f"{what}: Android's own (netd) iptables rules intact", not k.get("netd_missing_n"),
+              f"{k.get('netd_missing_n')} netd rules gone: " + json.dumps({a: b['sample'][:4] for a, b in (k.get('netd_missing') or {}).items()})[:600],
+              expect="only Athena's rules removed")
+
+
+def dup_check(rec, what=""):
+    k = rec["k"]
+    d = {x: k[x] for x in ("jumps_v4", "jumps_v6", "nflog_v4", "nflog_v6") if k[x] > 1}
+    d.update({x: k[x] for x in ("dnat53_v4", "dnat53_v6") if k[x] > 2})
+    check(rec["tag"], f"{what}no duplicated Athena rules", not d, f"counts {d}", expect="one OUTPUT jump, one NFLOG, two DNAT per family")
+
+
+# ================= UI =================
+def ui_state(tag):
+    open_athena()
+    nodes = uidump("s-" + tag)
+    cls, rgb, p = shield_classify(nodes, shot("s-" + tag))
+    tx = texts(nodes)
+    dl = [d for d in ("Firewall Terminated", "Magisk", "Disable Firewall", "Root Permission", "Use Root") if any(d.lower() in t.lower() for t in tx)]
+    adb("input keyevent KEYCODE_HOME")
+    return {"shield": {"class": cls, "rgb": rgb, "png": os.path.basename(p)},
+            "ui_texts": [t[:80] for t in tx if not t.startswith("org.athenafarm")][:40], "dialogs": dl}
+
+
+def shield_kind(rec):
+    """red = OFF (error colour); the ON colour is learnt at the first enforced start; anything else = LOADING/other"""
+    sh = rec.get("shield") or {}
+    if sh.get("class") == "red":
+        return "off"
+    if sh.get("class") in (None, "no-shield", "flat") or not sh.get("rgb"):
+        return "unknown"
+    if ON_RGB[0] is None or not rgb_far(sh["rgb"], ON_RGB[0]):
+        return "on"
+    return "other"
+
+
+def rgb_far(a, b, d=40):
+    return bool(a and b) and sum(abs(a[i] - b[i]) for i in range(3)) > d
+
+
+def honest_check(rec, name="the shield matches the kernel"):
+    k = rec["k"]; kind = shield_kind(rec)
+    on_kernel = k["jumps_v4"] > 0
+    apps_ok = not wrong_of(rec, APPS(), V4)
+    if kind == "on":
+        ok = on_kernel and apps_ok
+    elif kind == "off":
+        ok = not on_kernel or "Firewall Terminated" in (rec.get("dialogs") or [])
+    else:
+        ok = True
+    check(rec["tag"], name, ok, f"shield {kind} {(rec.get('shield') or {}).get('rgb')}; dialogs {rec.get('dialogs')}; "
+          f"OUTPUT jumps {k['jumps_v4']}; IPv4 app verdicts wrong {len(wrong_of(rec, APPS(), V4))}",
+          expect="ON only with every rule in place; OFF only with no rule left (or a message saying rules are left)")
+
+
+def stop_root(why):
+    """shield tap; the 'Disable Firewall' sheet if shown -> Disable"""
+    log(f"STOP ({why})")
+    open_athena()
+    tapped = False
+    for i in range(8):
+        nodes = uidump("stop"); f = focus()
+        if handle_common(nodes, f):
+            time.sleep(2); continue
+        if any("Disable Firewall" in (n.get("text") or "") for n in nodes):
+            n, t = find(nodes, ["Disable", "Confirm", "OK", "Yes"])
+            if n:
+                tapn(n, "disable: " + t); time.sleep(3); break
+        if any("Firewall Terminated" in t for t in texts(nodes)):
+            n, t = find(nodes, ["Cancel"])
+            if n:
+                tapn(n, "terminated sheet: Cancel"); time.sleep(2); continue
+        if not tapped:
+            s = shield_node(nodes)
+            if s:
+                tapn(s, "shield (stop)"); tapped = True; time.sleep(2.5); continue
+        if tapped and i >= 2:
+            break
+        time.sleep(2)
+    t0 = time.time()
+    while time.time() - t0 < 30 and easy_count()[2] > 0:
+        time.sleep(2)
+    adb("input keyevent KEYCODE_HOME")
+    log(f"STOP done after {round(time.time() - t0)} s: easy={easy_count()}")
+
+
+def wait_rules(budget=150):
+    """Athena's start is one iptables process per rule: poll until the EasyApps rule count stops changing"""
+    t0 = time.time(); last = None; same = 0; seen = None; hist = []
+    while time.time() - t0 < budget:
+        c = easy_count()
+        hist.append((round(time.time() - t0, 1), c))
+        if c[0] > 0 and seen is None:
+            seen = round(time.time() - t0, 1)
+        if c == last and c[2] > 0:
+            same += 1
+            if same >= 3:
+                break
+        else:
+            same = 0
+        last = c
+        time.sleep(2)
+    el = round(time.time() - t0, 1)
+    INFO.setdefault("rule_loads", []).append({"s": el, "first_rule_s": seen, "final": last, "hist": hist[-12:]})
+    log(f"RULES loaded: {last} after {el} s (first rule at {seen} s)")
+    return el, last
+
+
+def start_root(why, first=False, terminated="Cancel"):
+    """shield tap; first start: the method sheet -> 'Use Root' -> su (farmsu grants) -> notification/battery dialogs"""
+    log(f"START root ({why})")
+    open_athena(); time.sleep(2)
+    t0 = time.time(); tapped = 0; picked = False; mag = None; last_tap = 0
+    for i in range(30):
+        f = focus(); nodes = uidump("start-root"); tx = texts(nodes)
+        if easy_count()[2] > 0 and (picked or not first) and PKG in f and not any("Use Root" in t for t in tx):
+            break
+        log(f"UI {i} focus={f[-70:]} texts={tx[:16]}")
+        if handle_common(nodes, f):
+            time.sleep(2.5); continue
+        if PKG not in f:
+            open_athena(); time.sleep(2); continue
+        if any("Magisk" in t for t in tx):
+            mag = tx[:12]; INFO.setdefault("magisk_dialog", []).append({"why": why, "texts": tx[:20]})
+            shot("magisk-dialog")
+            break
+        if any("Firewall Terminated" in t for t in tx):
+            n, _ = find(nodes, [terminated])
+            if n:
+                tapn(n, f"terminated sheet: {terminated}"); time.sleep(3); continue
+        n, t = find(nodes, ["Use Root"], contains=True)
+        if n:
+            tapn(n, "sheet Use Root"); picked = True; time.sleep(4); continue
+        if any("Disable Firewall" in t for t in tx):
+            n, _ = find(nodes, ["Cancel"])
+            if n:
+                tapn(n, "keep on: Cancel"); time.sleep(2); continue
+        n, t = find(nodes, ["Allow", "Continue", "Next", "Get started", "Get Started", "Accept", "I agree", "Got it", "OK", "Done"])
+        if n and not any("Use VPN" in x for x in tx):
+            tapn(n, "athena " + t); time.sleep(2); continue
+        c = easy_count()
+        # a tap while LOADING stops the start (LOADING.not() = OFFLINE): tap again only if nothing at all happened
+        if not picked and (tapped == 0 or (tapped == 1 and i - last_tap >= 4 and c[2] == 0 and c[0] <= 5)):
+            s = shield_node(nodes)
+            if s:
+                tapped += 1; last_tap = i; tapn(s, f"shield #{tapped}"); time.sleep(4); continue
+        if (not first or picked) and c[0] > 5:
+            break
+        time.sleep(3)
+    if mag:
+        log(f"START root: Magisk dialog {mag}")
+        return False
+    el, last = wait_rules()
+    ok = bool(last) and last[2] > 0
+    INFO.setdefault("starts", []).append({"why": why, "ok": ok, "s": round(time.time() - t0, 1), "rules": last})
+    adb("input keyevent KEYCODE_HOME")
+    log(f"START root ({why}): ok={ok} in {round(time.time() - t0, 1)} s fw={fw_status_log()}")
+    return ok
+
+
+def note_on(rec):
+    sh = rec.get("shield") or {}
+    if rec["k"]["jumps_v4"] > 0 and sh.get("class") not in (None, "red", "no-shield", "flat") and sh.get("rgb") and ON_RGB[0] is None:
+        ON_RGB[0] = sh["rgb"]; log(f"ON colour {ON_RGB[0]}")
+
+
+def row_toggle(pkg, which, why):
+    """root/VPN mode rows have two icons on the right: Wi-Fi (left one) and mobile data (right one)"""
+    label = PROBES[pkg]
+    open_athena()
+    W, H = screen()
+    for attempt in range(4):
+        nodes = uidump("row-" + pkg)
+        lab = [n for n in nodes if (n.get("text") or "").strip() == label]
+        if not lab:
+            if attempt < 2 and search_set(label, nodes):
+                continue
+            adb(f"input swipe {W // 2} {int(H * 0.8)} {W // 2} {int(H * 0.35)} 300"); time.sleep(1.5)
+            continue
+        cy = (lab[0]["b"][1] + lab[0]["b"][3]) // 2
+        c = [n for n in nodes if n.get("clickable") == "true" and n["b"][0] > W * 0.55 and n["b"][1] - 20 <= cy <= n["b"][3] + 20
+             and (n["b"][2] - n["b"][0]) < W * 0.3]
+        c.sort(key=lambda n: -n["b"][0])
+        if len(c) >= 2:
+            n = c[0] if which == "cell" else c[1]
+            tapn(n, f"row {which} icon {label} ({why})")
+        else:
+            log(f"ROW {label}: {len(c)} icons found, bounds {[x.get('bounds') for x in c]}")
+            return False
+        time.sleep(3)
+        shot("row-" + pkg)
+        search_set(""); adb("input keyevent KEYCODE_BACK"); time.sleep(1)
+        return True
+    log(f"ROW {label} not found")
+    return False
+
+
+def install_probe(pk, ver=1):
+    o = adbx(["install", "-r", os.path.join(A.probe_dir, f"{pk}-v{ver}.apk")], 120)
+    UIDS[pk] = pkg_uid(f"org.athenafarm.{pk}")
+    PROBES.setdefault(pk, {"pn": "ProbeN", "pr": "ProbeR"}.get(pk, "Probe" + pk[1:].upper()))
+    adb(f"dumpsys deviceidle whitelist +org.athenafarm.{pk}")
+    log(f"install {pk}: uid {UIDS[pk]} {o[-60:]}")
+    return UIDS[pk]
+
+
+# ================= reboot =================
+def reboot_measure(tag, budget=240):
+    """reboot; install farmsu as soon as adb answers; then every ~1.5 s: boot_completed, Athena's rules, pb/pa traffic on
+    Wi-Fi. Leak window = pb's traffic passing while its block is not (yet) in the kernel."""
+    save_logcat("pre-" + tag)
+    log(f"reboot: {adbx(['reboot'], 60)}")
+    t0 = time.time()
+    time.sleep(8)
+    adbx(["wait-for-device"], 300)
+    t_adb = round(time.time() - t0, 1)
+    ok = False
+    for i in range(20):
+        if adb("echo ok") == "ok":
+            ok = su_install(tag)
+            if ok:
+                break
+        time.sleep(1)
+    t_su = round(time.time() - t0, 1)
+    dev0 = adb("date +%s")
+    tl = []
+    t_bc = t_rules = t_net = None
+    pb, pa = UIDS["pb"], UIDS["pa"]
+    stable = 0
+    while time.time() - t0 < budget:
+        t = round(time.time() - t0, 1)
+        o = adb(f"getprop sys.boot_completed; su 0 sh -c 'iptables -w -S OUTPUT 2>/dev/null | grep -c j.EasyApps'; "
+                f"(su {who(pb)} {D}/netprobe conn {SERVER} {PORT} 1200 | sed 's/^/@@pb /') & "
+                f"(su {who(pa)} {D}/netprobe conn {SERVER} {PORT} 1200 | sed 's/^/@@pa /') & wait", 30)
+        ls = o.splitlines()
+        bc = ls[0].strip() == "1" if ls else False
+        try:
+            jumps = int(ls[1].strip())
+        except (IndexError, ValueError):
+            jumps = -1
+        r = {}
+        for m in re.finditer(r"@@(\S+) conn \S+: (\w+)[^\n]*", o):
+            v = m.group(2)
+            r[m.group(1)] = "OPEN" if v == "OPEN" else ("REJECTED" if "refused" in m.group(0) else ("SENT" if v == "SENT" else "NONET"))
+        tl.append({"t": t, "boot_completed": bc, "jumps": jumps, "pb": r.get("pb"), "pa": r.get("pa")})
+        if bc and t_bc is None:
+            t_bc = t
+        if r.get("pa") == "OPEN" and t_net is None:
+            t_net = t
+        if jumps > 0 and t_rules is None:
+            t_rules = t
+        if t_rules is not None and r.get("pb") == "REJECTED":
+            stable += 1
+            if stable >= 4 and time.time() - t0 > 90:
+                break
+        time.sleep(0.5)
+    leak = [x["t"] for x in tl if x["pb"] == "OPEN"]
+    for c in ("input keyevent KEYCODE_WAKEUP", "wm dismiss-keyguard", "svc power stayon true", "logcat -G 16M"):
+        adb(c)
+    for pk in UIDS:
+        adb(f"dumpsys deviceidle whitelist +org.athenafarm.{pk}")
+    su = su_log()
+    first = su.get("athena_first_open")
+    rb = {"t_adb": t_adb, "t_su_ready": t_su, "su_ok": ok, "t_boot_completed": t_bc, "t_net_up": t_net,
+          "t_rules": t_rules, "pb_open_samples": len(leak), "pb_open_first": leak[0] if leak else None,
+          "pb_open_last": leak[-1] if leak else None, "samples": len(tl), "dev_epoch_at_su": dev0,
+          "athena_first_su_rel_s": round(first - int(dev0) + t_su, 1) if first and dev0.isdigit() else None,
+          "timeline": tl}
+    INFO.setdefault("reboots", []).append({"tag": tag, **{k: v for k, v in rb.items() if k != "timeline"}})
+    json.dump(tl, open(os.path.join(OUT, f"reboot-{tag}.json"), "w"))
+    log(f"REBOOT {tag}: {({k: v for k, v in rb.items() if k != 'timeline'})}")
+    paths_setup("after " + tag)
+    return rb
+
+
+# ================= setup =================
+def setup(extra=()):
+    global PKG, UID
+    log(f"START {sys.argv}")
+    adbx(["wait-for-device"], 120)
+    INFO["device"] = {k: adb(f"getprop {p}") for k, p in (("release", "ro.build.version.release"), ("sdk", "ro.build.version.sdk"),
+                                                           ("fingerprint", "ro.build.fingerprint"), ("abi", "ro.product.cpu.abi"))}
+    for c in ("settings put system screen_off_timeout 2147483647", "svc power stayon true", "locksettings set-disabled true",
+              "input keyevent KEYCODE_WAKEUP", "wm dismiss-keyguard", "logcat -G 16M"):
+        adb(c)
+    adb(f"mkdir -p {D} && chmod 777 {D}")
+    here = os.path.dirname(os.path.abspath(__file__))
+    log(f"push netprobe: {adbx(['push', os.path.join(here, 'netprobe'), f'{D}/netprobe'], 60)}")
+    adb(f"chmod 755 {D}/netprobe")
+    if not su_install("setup"):
+        save("fail: farmsu"); sys.exit(0)
+    log(f"install athena: {adbx(['install', '-r', '-g', A.apk], 300)[-120:]}")
+    if A.shizuku_apk:
+        log(f"install shizuku: {adbx(['install', '-r', A.shizuku_apk], 300)[-120:]}")
+    for pk in ["pa", "pw", "pc", "pb", "pu", "pr"] + list(extra):
+        install_probe(pk)
+    pk = re.findall(r"package:(\S+)", adb("pm list packages com.kin.athena"))
+    if not pk:
+        save("fail: install"); sys.exit(0)
+    PKG = pk[0]; UID = pkg_uid(PKG)
+    INFO.update(pkg=PKG, uid=UID, uids=dict(UIDS), sys_uids=SYS, version=adb(f"dumpsys package {PKG} | grep -m1 versionName").strip())
+    for c in (f"dumpsys deviceidle whitelist +{PKG}", f"cmd appops set {PKG} RUN_ANY_IN_BACKGROUND allow",
+              f"pm grant {PKG} android.permission.POST_NOTIFICATIONS"):
+        adb(c)
+    INFO["su_app"] = su_app_check("pa")
+    paths_setup("setup")
+    INFO["ifaces"] = adb("ip -o -4 addr show 2>/dev/null | awk '{print $2, $4}' | tr '\\n' ';'")
+    INFO["ifaces6"] = adb("ip -o -6 addr show scope global 2>/dev/null | awk '{print $2, $4}' | tr '\\n' ';'")
+    INFO["private_dns"] = adb("settings get global private_dns_mode; settings get global private_dns_specifier").replace("\n", " ")
+    log(f"athena {PKG} uid {UID}; probes {UIDS}; ifaces {INFO['ifaces']} | {INFO['ifaces6']}; private dns {INFO['private_dns']}")
+    open_athena(); time.sleep(12)
+    log(f"first run texts: {texts(uidump('first'))[:25]}")
+    adb("input keyevent KEYCODE_HOME"); time.sleep(2)
+    netd_baseline()
+
+
+def baseline_paths():
+    """before Athena: every probe and system uid must reach every path; a path that doesn't is left out of the checks"""
+    set_wifi(True)
+    r = state("baseline")
+    bad = sorted({w.split(" ")[1].rstrip(":") for w in r["wrong"]})
+    INFO["bad_paths"] = bad
+    check("baseline", "every probe path works before Athena runs", not bad, f"wrong: {r['wrong'][:12]}",
+          expect="harness sanity (paths with failures are left out of later checks)")
+    return r
+
+
+def first_start(why="first start", pre=PRE_RULES):
+    if pre:
+        db_write_rules(pre)
+    ok = start_root(why, first=True)
+    check("start", "root mode turned on through 'Use Root'", ok, f"{INFO.get('starts', [])[-1:]} fw={fw_status_log()}",
+          expect="EasyApps rules in the kernel")
+    r = state("on", ui=True)
+    note_on(r)
+    return r
+
+
+# ================= scenarios =================
+def sc_rootinfo():
+    setup()
+    INFO["kernel"] = adb("uname -r")
+    INFO["iptables_version"] = root("iptables -V; ip6tables -V")
+    INFO["ip6_nat"] = root("ip6tables -w -t nat -S OUTPUT 2>&1 | head -3")
+    INFO["links"] = adb("ip -o link 2>/dev/null | cut -d: -f2 | tr -d ' ' | tr '\\n' ' '")
+    set_wifi(False)
+    INFO["cell_iface"] = network()
+    set_wifi(True)
+    INFO["wifi_iface"] = network()
+    INFO["tethering"] = adb("cmd wifi 2>&1 | grep -i -m3 softap; dumpsys tethering 2>/dev/null | grep -m3 -iE 'tetherable|wifi'")
+    INFO["users"] = adb("pm list users; pm get-max-users")
+    r = baseline_paths()
+    check("image", "farmsu gives an app uid a root shell", "uid=0" in INFO["su_app"], INFO["su_app"][:80], expect="uid=0(root)")
+    check("image", "emulator cellular interface name is one Athena maps to mobile", any(INFO["cell_iface"].startswith(x) for x in
+          ("rmnet", "pdp", "ccmni", "wwan", "v4-rmnet", "clat4", "qmi")), INFO["cell_iface"], expect="rmnet*/ccmni*/...")
+    log(f"ROOTINFO {json.dumps({k: INFO.get(k) for k in ('device', 'kernel', 'iptables_version', 'ip6_nat', 'links', 'cell_iface', 'wifi_iface', 'ifaces', 'ifaces6', 'private_dns', 'su_installs', 'su_app')})[:3000]}")
+
+
+def sc_basic():
+    setup()
+    baseline_paths()
+    r = first_start()
+    enforce_checks(r)
+    honest_check(r)
+    dup_check(r)
+    check("on", "start time", True, f"{INFO['rule_loads'][-1]['s']} s, {r['k']['rules_v4']} iptables rules", expect="(record)")
+    # the emulator's real cellular network (record: its interface is not one Athena maps to mobile)
+    set_wifi(False)
+    rc = state("on-real-cell", paths=["cell4"], wifi=False, db=False)
+    INFO["real_cell"] = {"iface": rc["net"], "traffic": {p: v.get("cell4") for p, v in rc["traffic"].items()}}
+    set_wifi(True)
+    # UI changes while ON: block pu's Wi-Fi, allow pw's Wi-Fi (the two icons of the row)
+    row_toggle("pu", "wifi", "block Wi-Fi while ON"); time.sleep(4)
+    row_toggle("pw", "wifi", "allow Wi-Fi while ON"); time.sleep(4)
+    r = state("ui-toggles-on")
+    rules_check(r, "Wi-Fi block made while ON enforced on IPv4", ["pu"], V4)
+    rules_check(r, "Wi-Fi block made while ON enforced on IPv6", ["pu"], V6)
+    rules_check(r, "Wi-Fi unblock made while ON works on IPv4", ["pw"], V4)
+    rules_check(r, "Wi-Fi unblock made while ON works on IPv6", ["pw"], V6)
+    rules_check(r, "other apps unchanged", ["pa", "pc", "pb", "pr"], V4 + V6)
+    # a new app installed while ON (Wi-Fi/mobile default: allowed)
+    install_probe("pn"); time.sleep(10)
+    r = state("new-app", names=["pn", "pa", "pb"])
+    rules_check(r, "app installed while ON follows the default (allowed)", ["pn"], V4 + V6)
+    # reinstall of an allowed app (new uid) and of a blocked one
+    old_pr, old_pb = UIDS["pr"], UIDS["pb"]
+    log(f"uninstall pr/pb: {adb('pm uninstall org.athenafarm.pr; pm uninstall org.athenafarm.pb')}")
+    time.sleep(5)
+    install_probe("pr"); install_probe("pb"); time.sleep(10)
+    XUIDS["pr-old"], XUIDS["pb-old"] = old_pr, old_pb
+    INFO["reinstall"] = {"pr": [old_pr, UIDS["pr"]], "pb": [old_pb, UIDS["pb"]]}
+    r = state("reinstalled", names=["pr", "pb", "pa"])
+    rules_check(r, "allowed app reinstalled while ON (new uid) is allowed", ["pr"], V4 + V6)
+    rules_check(r, "blocked app reinstalled while ON (new uid) stays blocked", ["pb"], V4 + V6)
+    XUIDS.pop("pr-old"); XUIDS.pop("pb-old")
+    r = state("on-final", ui=True)
+    honest_check(r)
+    # stop
+    stop_root("user stop"); time.sleep(5)
+    r = state("stopped", ui=True)
+    clean_check(r)
+    honest_check(r, "after stop the shield shows OFF")
+    # start again
+    ok = start_root("second start")
+    r = state("restarted", ui=True)
+    enforce_checks(r, "after stop+start: ")
+    dup_check(r, "after stop+start: ")
+    honest_check(r)
+    stop_root("final stop"); time.sleep(5)
+    r = state("stopped-2")
+    clean_check(r, "after the second stop")
+
+
+def sc_lifecycle():
+    setup()
+    ds_set({"showDialog": False})  # one tap turns the firewall off: needed for the toggle storm
+    baseline_paths()
+    r = first_start()
+    enforce_checks(r)
+    # 1. Athena killed while ON (crash / low memory kill)
+    pids = athena_proc()
+    log(f"kill -9 Athena {pids}: {root('kill -9 ' + ' '.join(pids.values())) if pids else '-'}")
+    time.sleep(15)
+    r = state("killed+15s", db=False)
+    check(r["tag"], "rules still enforced after Athena was killed", not wrong_of(r, APPS(), V4), f"{wrong_of(r, APPS(), V4)[:8]}",
+          expect="blocks stay (no leak)")
+    INFO["after_kill_procs"] = r["athena"]
+    r = state("killed-opened", ui=True, db=False)
+    honest_check(r, "after the kill the UI matches the kernel")
+    # the user turns it on again (Firewall Terminated sheet: Cancel keeps the old rules)
+    start_root("start after kill", terminated="Cancel")
+    r = state("restart-after-kill", ui=True)
+    enforce_checks(r, "after kill + start: ")
+    dup_check(r, "after kill + start: ")
+    honest_check(r)
+    # 2. force-stop while ON, reopen: Clear on the Firewall Terminated sheet
+    adb(f"am force-stop {PKG}"); time.sleep(5)
+    r = state("force-stopped", ui=True, db=False)
+    honest_check(r, "after force-stop the UI matches the kernel")
+    tx = r.get("ui_texts") or []
+    if any("Firewall Terminated" in t for t in tx):
+        open_athena(); nodes = uidump("terminated")
+        n, _ = find(nodes, ["Clear"])
+        if n:
+            tapn(n, "Firewall Terminated: Clear"); time.sleep(6)
+        adb("input keyevent KEYCODE_HOME")
+        r = state("terminated-cleared", db=False)
+        clean_check(r, "after 'Clear' on the Firewall Terminated sheet")
+    start_root("start after force-stop", terminated="Clear")
+    r = state("restart-after-forcestop", ui=True)
+    enforce_checks(r, "after force-stop + start: ")
+    dup_check(r, "after force-stop + start: ")
+    # 3. reboot with the firewall ON (start on boot is on by default)
+    rb = reboot_measure("reboot-on")
+    check("reboot", "rules back after reboot without opening Athena", rb["t_rules"] is not None,
+          f"rules at {rb['t_rules']} s, boot_completed {rb['t_boot_completed']} s, farmsu ready {rb['t_su_ready']} s, "
+          f"Athena's first su {rb['athena_first_su_rel_s']} s", expect="BOOT_COMPLETED start re-applies the rules")
+    check("reboot", "no leak window: blocked app has no traffic between network up and rules applied", not rb["pb_open_samples"],
+          f"pb open in {rb['pb_open_samples']}/{rb['samples']} samples, {rb['pb_open_first']}..{rb['pb_open_last']} s; "
+          f"network up {rb['t_net_up']} s, rules {rb['t_rules']} s", expect="blocked from the first packet")
+    r = state("after-reboot", db=False)
+    enforce_checks(r, "after reboot: ")
+    dup_check(r, "after reboot: ")
+    r = state("after-reboot-ui", ui=True)
+    honest_check(r, "after reboot the shield matches the kernel")
+    if r["k"]["jumps_v4"] == 0 or shield_kind(r) == "off":
+        start_root("after reboot (user)")
+        r = state("after-reboot-start", ui=True)
+    # 4. toggle storm
+    storm(A.storm)
+    # 5. final stop
+    if state("pre-final", db=False)["k"]["jumps_v4"] > 0:
+        stop_root("final stop"); time.sleep(5)
+    r = state("final-stopped", ui=True)
+    clean_check(r, "final stop")
+    honest_check(r, "after the final stop the shield shows OFF")
+    INFO["su_final"] = su_log()
+    check("final", "no leaked root shells", r["su"]["athena_live_shells"] <= 2,
+          f"{r['su']['athena_live_shells']} of Athena's su sessions still open; {r['su']['athena_opens']} opened in all; "
+          f"{r['su']['athena_live_cmds'][:4]}", expect="a couple at most (one per long-lived shell)")
+
+
+def storm(n):
+    """n shield taps 0.6 s apart (showDialog off: one tap = on/off), then let it settle"""
+    open_athena(); time.sleep(2)
+    nodes = uidump("storm")
+    s = shield_node(nodes)
+    if not s:
+        log("STORM: no shield"); return
+    x, y = (s["b"][0] + s["b"][2]) // 2, (s["b"][1] + s["b"][3]) // 2
+    before = easy_count()
+    t0 = time.time()
+    for i in range(n):
+        adb(f"input tap {x} {y}"); time.sleep(0.6)
+    log(f"STORM {n} taps in {round(time.time() - t0, 1)} s (before {before})")
+    hist = []
+    for i in range(30):
+        time.sleep(3); hist.append((round(time.time() - t0), easy_count()))
+    INFO["storm"] = {"taps": n, "before": before, "settle": hist}
+    log(f"STORM settle: {hist}")
+    r = state("storm-settled", ui=True)
+    dup_check(r, "after the toggle storm: ")
+    honest_check(r, "after the toggle storm the shield matches the kernel")
+    if r["k"]["jumps_v4"] > 0:
+        enforce_checks(r, "after the toggle storm (ON): ")
+    else:
+        clean_check(r, "after the toggle storm (OFF)")
+    INFO["storm"]["shield"] = shield_kind(r); INFO["storm"]["k"] = {x: r["k"][x] for x in ("jumps_v4", "jumps_v6", "nflog_v4", "dnat53_v4", "dnat53_v6", "rules_v4")}
+
+
+def sc_dns():
+    setup()
+    baseline_paths()
+    lan = adb(f"su {who(UIDS['pa'])} {D}/netprobe dnsa {SERVER} lan.farm.test")
+    ip0, o0 = resolve("pa", "www.example.com")
+    INFO["dns_base"] = {"lan": lan, "resolver": [ip0, o0]}
+    check("dns-off", "LAN DNS server answers before Athena (harness)", "ANSWER=198.18.0.42" in lan, lan[-100:], expect="198.18.0.42")
+    # strict Private DNS works before Athena?
+    adb("settings put global private_dns_specifier dns.google; settings put global private_dns_mode hostname"); time.sleep(15)
+    ipS, oS = resolve("pa", "www.wikipedia.org")
+    dot0 = adb(f"su {who('1051')} {D}/netprobe conn 8.8.8.8 853 3000")
+    INFO["dns_strict_off"] = {"resolve": [ipS, oS], "dot_1051": dot0}
+    check("dns-off", "strict Private DNS (dns.google) resolves before Athena (harness)", ipS is not None, oS, expect="an address")
+    adb("settings put global private_dns_mode opportunistic"); time.sleep(5)
+    r = first_start(pre=PRE_RULES)
+    # hand-set / LAN DNS server
+    lan = adb(f"su {who(UIDS['pa'])} {D}/netprobe dnsa {SERVER} lan.farm.test")
+    INFO["dns_on_lan"] = lan
+    check("dns-on", "a DNS query to the network's / a hand-set DNS server reaches it", "ANSWER=198.18.0.42" in lan, lan[-100:],
+          expect="198.18.0.42 from the LAN server (Athena DNATs every port-53 packet to its own DNS)")
+    ip1, o1 = resolve("pa", "www.github.com")
+    check("dns-on", "system resolver works with root mode on (opportunistic Private DNS)", ip1 is not None, o1, expect="an address")
+    # strict Private DNS with root mode on
+    adb("settings put global private_dns_specifier dns.google; settings put global private_dns_mode hostname"); time.sleep(20)
+    ip2, o2 = resolve("pa", "www.mozilla.org")
+    dot1 = adb(f"su {who('1051')} {D}/netprobe conn 8.8.8.8 853 3000")
+    INFO["dns_strict_on"] = {"resolve": [ip2, o2], "dot_1051": dot1}
+    check("dns-on", "strict Private DNS keeps working with root mode on", ip2 is not None,
+          f"{o2}; DoT from uid 1051: {dot1[-60:]}", expect="an address (DoT on port 853 from the DNS uid allowed)")
+    r = state("strict-dns-on", paths=V4)
+    adb("settings put global private_dns_mode opportunistic"); time.sleep(10)
+    ip3, o3 = resolve("pa", "www.debian.org")
+    INFO["dns_after_strict"] = [ip3, o3]
+    stop_root("before the blocklist"); time.sleep(5)
+    r = state("stopped", paths=V4 + V6)
+    clean_check(r)
+    # blocklist: a DENY item (example.net) and an ALLOW item (example.org), single domains
+    hj = json.dumps({"hosts": {"enabled": True, "automaticRefresh": False, "items": [
+        {"title": "farm-deny", "location": "example.net", "state": "DENY"},
+        {"title": "farm-allow", "location": "example.org", "state": "ALLOW"}], "exceptions": []}})
+    lp = os.path.join(OUT, "hosts.json"); open(lp, "w").write(hj)
+    adbx(["push", lp, f"{D}/hosts.json"], 30)
+    adb(f"am force-stop {PKG}")
+    own = root(f"stat -c %u:%g /data/data/{PKG}/files").strip()
+    log(f"hosts.json: {root(f'cp {D}/hosts.json /data/data/{PKG}/files/hosts.json && chown {own} /data/data/{PKG}/files/hosts.json && restorecon /data/data/{PKG}/files/hosts.json; ls -l /data/data/{PKG}/files')}")
+    base_net, _ = resolve("pa", "example.net"); base_org, _ = resolve("pa", "example.org")
+    INFO["hosts_before"] = {"example.net": base_net, "example.org": base_org, "hosts": adb("wc -l /system/etc/hosts; mount | grep -c /system/etc/hosts")}
+    # (a) stock: /system read-only (KernelSU / APatch / Magisk without the systemless hosts module)
+    ok = start_root("blocklist, /system read-only")
+    r = state("blocklist-ro", ui=True, paths=V4)
+    ds = ds_decode(ds_read())
+    INFO["blocklist_ro"] = {"started": ok, "magisk_dialog": INFO.get("magisk_dialog"), "useRootMode": ds.get("useRootMode")}
+    check(r["tag"], "root mode starts with a blocklist when /system/etc/hosts is read-only", ok and r["k"]["jumps_v4"] > 0,
+          f"started {ok}; Magisk dialog {bool(INFO.get('magisk_dialog'))}; useRootMode now {ds.get('useRootMode')}",
+          expect="firewall on (DNS blocking off or via another method), not refused")
+    if not ok:
+        open_athena(); nodes = uidump("magisk"); n, _ = find(nodes, ["OK", "Close", "Dismiss", "Cancel", "Got it"])
+        if n:
+            tapn(n, "Magisk dialog")
+        time.sleep(2); adb("input keyevent KEYCODE_HOME")
+        INFO["blocklist_ro"]["useRootMode_after_dismiss"] = ds_decode(ds_read()).get("useRootMode")
+    elif r["k"]["jumps_v4"] > 0:
+        stop_root("after the read-only test")
+    # (b) "systemless hosts": a writable file bind-mounted over /system/etc/hosts, as Magisk's module does
+    root(f"cp /system/etc/hosts {D}/hosts.rw && chmod 644 {D}/hosts.rw && chcon u:object_r:system_file:s0 {D}/hosts.rw && "
+         f"mount -o bind {D}/hosts.rw /system/etc/hosts")
+    ds_set({"useRootMode": True})
+    ok = start_root("blocklist, systemless hosts")
+    time.sleep(10)
+    hosts = root("grep -c 0.0.0.0 /system/etc/hosts; grep -E 'example' /system/etc/hosts | head -5")
+    n1, on1 = resolve("pa", "example.net"); n2, on2 = resolve("pa", "example.org")
+    INFO["blocklist_rw"] = {"started": ok, "hosts": hosts, "example.net": [n1, on1], "example.org": [n2, on2]}
+    check("blocklist-rw", "a DENY blocklist domain is blocked (hosts file, root mode)", n1 in ("0.0.0.0", "::", "::1", "127.0.0.1"),
+          f"example.net -> {n1}; hosts: {hosts[:120]}", expect="0.0.0.0")
+    check("blocklist-rw", "an ALLOW-list domain is not blocked", n2 not in ("0.0.0.0", "::"),
+          f"example.org -> {n2}", expect="its real address (the allow list must not be written as blocked)")
+    r = state("blocklist-rw-on", ui=True, paths=V4)
+    stop_root("blocklist stop"); time.sleep(8)
+    n3, on3 = resolve("pa", "example.net")
+    hosts2 = root("grep -c 0.0.0.0 /system/etc/hosts")
+    INFO["blocklist_stop"] = {"example.net": [n3, on3], "hosts_blocked_lines": hosts2}
+    check("blocklist-stop", "after stop the blocklist domain resolves again", n3 not in ("0.0.0.0", None), f"example.net -> {n3}; "
+          f"0.0.0.0 lines left {hosts2}", expect="real address, hosts file restored")
+    r = state("blocklist-stopped", paths=V4 + V6)
+    clean_check(r, "after the blocklist stop")
+
+
+def sc_profile():
+    setup()
+    baseline_paths()
+    u = make_user()
+    if not u:
+        check("profile", "a managed profile or secondary user can be created", False, str(INFO.get("user")), expect="user 10")
+        return
+    for pk in ("pa", "pb", "pw"):
+        add_copy(u, pk)
+    r = state("profile-baseline", paths=V4 + V6)
+    r = first_start()
+    rules_check(r, "user-0 apps enforced", ["pa", "pw", "pc", "pb"], V4)
+    rules_check(r, "work-profile copies follow their app's rules (pa open, pb/pw blocked)", [x for x in XUIDS], V4,
+                expect="per-user uids get the same verdict")
+    rules_check(r, "work-profile copies on IPv6", [x for x in XUIDS], V6)
+    stop_root("profile stop"); time.sleep(5)
+    r = state("profile-stopped")
+    clean_check(r)
+
+
+def make_user():
+    root("setprop fw.max_users 8")
+    for kind, c in (("managed", "pm create-user --profileOf 0 --managed athwork"), ("secondary", "pm create-user athsec")):
+        o = adb(c + " 2>&1", 90)
+        m = re.search(r"created user id (\d+)", o)
+        log(f"USER {kind}: {o[-160:]}")
+        if m:
+            u = m.group(1)
+            log(f"start-user {u}: {adb(f'am start-user -w {u} 2>&1', 90)[-100:]}")
+            INFO["user"] = {"kind": kind, "id": u, "users": adb("pm list users")}
+            return u
+    INFO["user"] = {"kind": None}
+    return None
+
+
+def add_copy(u, pk):
+    o = adb(f"pm install-existing --user {u} org.athenafarm.{pk} 2>&1", 60)
+    m = re.search(rf"package:org\.athenafarm\.{pk} uid:(\d+)", adb(f"pm list packages -U --user {u} org.athenafarm.{pk}"))
+    uid = m.group(1) if m else str(int(u) * 100000 + int(UIDS[pk]) % 100000)
+    XUIDS[f"{pk}@{u}"] = uid
+    log(f"copy {pk} -> user {u}: uid {uid}: {o[-80:]}")
+
+
+def sc_modeswitch():
+    setup()
+    baseline_paths()
+    r = first_start()
+    enforce_checks(r)
+    # root -> VPN through stop + mode change (the Behavior screen does the same: off first, then the switch)
+    stop_root("root -> VPN"); time.sleep(5)
+    ds_set({"useRootMode": None, "useShizukuMode": None})
+    adb(f"appops set {PKG} ACTIVATE_VPN allow")
+    ok = start_mode("vpn", "VPN after root")
+    time.sleep(8)
+    r = state("vpn", ui=True, paths=["wifi4"])
+    check("vpn", "VPN mode on after root mode", ok, "", expect="VPN up")
+    clean_check(r, "VPN after a root stop")
+    # VPN -> Shizuku
+    stop_fw("VPN -> Shizuku"); time.sleep(8)
+    if A.shizuku_apk and sz_start("modeswitch"):
+        ds_set({"useRootMode": None, "useShizukuMode": True})
+        ok = start_mode("shizuku", "Shizuku after VPN")
+        time.sleep(10)
+        r = state("shizuku", ui=True, paths=["wifi4"])
+        INFO["shizuku_chain3"] = adb("cmd connectivity get-chain3-enabled 2>&1")[-80:]
+        check("shizuku", "Shizuku mode on after VPN mode", ok, INFO["shizuku_chain3"], expect="Shizuku firewall on")
+        rules_check(r, "Shizuku mode: Wi-Fi-or-mobile blocked apps blocked on Wi-Fi", ["pb", "pw", "pa"], ["wifi4"])
+        stop_fw("Shizuku -> root"); time.sleep(10)
+        INFO["shizuku_chain3_after_stop"] = adb("cmd connectivity get-chain3-enabled 2>&1")[-80:]
+    # -> root again
+    ds_set({"useRootMode": True, "useShizukuMode": None})
+    ok = start_root("root after Shizuku/VPN")
+    r = state("root-again", ui=True)
+    enforce_checks(r, "root after VPN/Shizuku: ")
+    dup_check(r, "root after VPN/Shizuku: ")
+    # root killed while ON, then the user switches to VPN (Athena shows OFF, so the Behavior screen allows it)
+    pids = athena_proc()
+    root("kill -9 " + " ".join(pids.values())); time.sleep(10)
+    r = state("root-killed", ui=True, db=False)
+    honest_check(r, "after the kill the UI matches the kernel")
+    ds_set({"useRootMode": None, "useShizukuMode": None})
+    ok = start_mode("vpn", "VPN after a killed root mode")
+    time.sleep(8)
+    r = state("vpn-after-kill", ui=True)
+    k = r["k"]
+    check(r["tag"], "switching to VPN after root was killed leaves no root rule behind", k["jumps_v4"] == 0 and k["dnat53_v4"] == 0,
+          f"OUTPUT jumps {k['jumps_v4']}/{k['jumps_v6']}, DNAT {k['dnat53_v4']}/{k['dnat53_v6']}; dummy-path verdicts wrong "
+          f"{len(r['wrong'])}", expect="root rules removed before (or when) another mode starts")
+    stop_fw("end"); time.sleep(8)
+    r = state("end", ui=True)
+
+
+def sc_sudeny():
+    setup()
+    baseline_paths()
+    db_write_rules(PRE_RULES)
+    # 1. su refused at the first start
+    adb(f"touch {D}/su.deny")
+    open_athena(); time.sleep(2)
+    nodes = uidump("deny"); s = shield_node(nodes)
+    if s:
+        tapn(s, "shield (su denied)"); time.sleep(3)
+    nodes = uidump("deny-sheet"); n, _ = find(nodes, ["Use Root"], contains=True)
+    if n:
+        tapn(n, "Use Root (su denied)"); time.sleep(8)
+    shot("su-denied")
+    tx = texts(uidump("deny-after"))
+    INFO["deny_first"] = {"texts": tx[:20], "ds": ds_decode(ds_read()).get("useRootMode"), "su": su_log()}
+    adb("input keyevent KEYCODE_BACK"); adb("input keyevent KEYCODE_HOME")
+    check("deny", "su refused: the user is told root was not granted", any(re.search(r"denied|not granted|root", t, re.I) and
+          "Use Root" not in t for t in tx), f"texts {tx[:12]}", expect="a message (today: back to the method list?)")
+    adb(f"rm -f {D}/su.deny")
+    r = first_start(pre=None)
+    enforce_checks(r)
+    # 2. grant revoked while ON
+    adb(f"touch {D}/su.deny")
+    row_toggle("pu", "wifi", "block after su revoke"); time.sleep(6)
+    r = state("revoked-toggle", ui=True, paths=V4)
+    rules_check(r, "block made after su was revoked is enforced (or the UI says it is not)", ["pu"], V4)
+    INFO["revoked_su"] = su_log()
+    # 3. reboot with su revoked (firewall was ON)
+    rb = reboot_measure("reboot-denied", budget=150)
+    r = state("after-reboot-denied", ui=True, db=False)
+    honest_check(r, "after reboot with su revoked the shield matches the kernel")
+    INFO["deny_reboot_ds"] = ds_decode(ds_read()).get("useRootMode")
+    adb(f"rm -f {D}/su.deny")
+
+
+SC = {"rootinfo": sc_rootinfo, "basic": sc_basic, "lifecycle": sc_lifecycle, "dns": sc_dns, "profile": sc_profile,
+      "modeswitch": sc_modeswitch, "sudeny": sc_sudeny}
+
+try:
+    SC[A.scenario]()
+    if PKG:
+        INFO["datastore_end"] = ds_decode(ds_read())
+    save_logcat("end")
+    save("ok")
+except SystemExit:
+    raise
+except Exception as e:
+    import traceback
+    log("EXCEPTION " + traceback.format_exc())
+    INFO["exception"] = traceback.format_exc()[-1500:]
+    save_logcat("exception")
+    save("exception")
