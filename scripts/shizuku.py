@@ -1699,7 +1699,7 @@ def install_probe(pk):
 def blocked_check(rec, pks, name, expect):
     got = [p for p in pks if rec["per"].get(p, {}).get("traffic_blocked")]
     check(rec["tag"], name, len(got) == len(pks), f"{len(got)}/{len(pks)} blocked: {got}; uids {[uid_of(p) for p in pks]}; "
-          f"kernel {[rec['per'].get(p, {}).get('kernel_deny') for p in pks]}; db {[rec['db'].get(p) for p in pks]}", expect=expect)
+          f"kernel {[rec['per'].get(p, {}).get('kernel_deny') for p in pks]}; db {[rec['db'].get(p.split('@')[0]) for p in pks]}", expect=expect)
 
 
 def freed_check(rec, pk):
