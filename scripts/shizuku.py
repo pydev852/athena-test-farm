@@ -333,6 +333,20 @@ def stop_fw(why):
     return False
 
 
+def search_set(text, nodes=None):
+    """Athena's home search field: clear it (it keeps the last query), then type text (empty = just clear)"""
+    nodes = nodes or uidump("search")
+    s = [n for n in nodes if n.get("class", "").endswith("EditText")]
+    if not s:
+        return False
+    tapn(s[0], f"search field ('{text}')"); time.sleep(0.8)
+    adb("input keyevent KEYCODE_MOVE_END " + " ".join(["KEYCODE_DEL"] * 40)); time.sleep(0.5)
+    if text:
+        adb(f"input text {text}")
+    time.sleep(1.5)
+    return True
+
+
 def row_toggle(pkg, why):
     """Shizuku mode shows one network icon per app row on the home list: tap it."""
     label = PROBES[pkg]
@@ -343,10 +357,7 @@ def row_toggle(pkg, why):
         lab = [n for n in nodes if (n.get("text") or "").strip() == label]
         if not lab:
             # search for it
-            s = [n for n in nodes if n.get("class", "").endswith("EditText")]
-            if s and attempt < 2:
-                tapn(s[0], "search field"); time.sleep(1)
-                adb(f"input text {label}"); time.sleep(2)
+            if attempt < 2 and search_set(label, nodes):
                 continue
             adb(f"input swipe {W // 2} {int(H * 0.8)} {W // 2} {int(H * 0.35)} 300"); time.sleep(1.5)
             continue
@@ -1013,43 +1024,37 @@ def kstate(tag, ui=False, db=True):
 
 
 def mass_toggle(pks, why):
-    """Tap the network icon of each listed probe on Athena's home list (scrolling), one at a time."""
-    want = {PROBES[p]: p for p in pks}
+    """Tap the network icon of each listed probe on Athena's home list, found through the search field, one at a time."""
     done = []
     open_athena()
     W, H = screen()
-    for _ in range(4):
-        adb(f"input swipe {W // 2} {int(H * 0.4)} {W // 2} {int(H * 0.85)} 150"); time.sleep(0.4)
-    still = 0
-    for it in range(120):
-        if len(done) == len(want):
-            break
-        f = focus()
-        if PKG not in f:
-            nodes = uidump("mass-other")
-            if not handle_common(nodes, f):
-                open_athena()
-            continue
-        nodes = uidump("mass")
-        hit = None
-        for n in nodes:
-            lab = (n.get("text") or "").strip()
-            if lab in want and lab not in done and H * 0.12 < n["b"][1] and n["b"][3] < H * 0.9:
-                cy = (n["b"][1] + n["b"][3]) // 2
-                c = [x for x in nodes if x.get("clickable") == "true" and x["b"][0] > W * 0.6 and x["b"][1] - 20 <= cy <= x["b"][3] + 20
-                     and (x["b"][2] - x["b"][0]) < W * 0.3]
-                if c:
-                    hit = (lab, sorted(c, key=lambda x: -x["b"][0])[0]); break
-        if hit:
-            tapn(hit[1], f"mass icon {hit[0]} ({why})"); done.append(hit[0]); still = 0; time.sleep(1.5)
-            continue
-        still += 1
-        if still > 12:
-            break
-        adb(f"input swipe {W // 2} {int(H * 0.72)} {W // 2} {int(H * 0.5)} 700"); time.sleep(1.2)
+    for p in pks:
+        label = PROBES[p]
+        for attempt in range(3):
+            f = focus()
+            if PKG not in f:
+                nodes = uidump("mass-other")
+                if not handle_common(nodes, f):
+                    open_athena()
+                continue
+            nodes = uidump("mass")
+            if not search_set(label, nodes):
+                continue
+            nodes = uidump("mass-" + p)
+            lab = [n for n in nodes if (n.get("text") or "").strip() == label and n.get("class", "").endswith("TextView")]
+            if not lab:
+                continue
+            cy = (lab[0]["b"][1] + lab[0]["b"][3]) // 2
+            c = [x for x in nodes if x.get("clickable") == "true" and x["b"][0] > W * 0.6 and x["b"][1] - 20 <= cy <= x["b"][3] + 20
+                 and (x["b"][2] - x["b"][0]) < W * 0.3]
+            if c:
+                tapn(sorted(c, key=lambda x: -x["b"][0])[0], f"mass icon {label} ({why})"); done.append(p); time.sleep(1.5)
+                break
+    search_set("")
+    adb("input keyevent KEYCODE_BACK")
     shot("mass-" + why.replace(" ", "_"))
-    log(f"MASS toggled {len(done)}/{len(want)} ({why}): {done}")
-    return [want[l] for l in done]
+    log(f"MASS toggled {len(done)}/{len(pks)} ({why}): {done}")
+    return done
 
 
 def unblock_loop_lines():
@@ -1097,6 +1102,7 @@ def sc_bug1():
     # S1b: UI block while the firewall is OFF, then start
     adb("logcat -c")
     row_toggle("pu", "block while OFF"); time.sleep(3)
+    search_set(""); adb("input keyevent KEYCODE_BACK")
     r = kstate("S1-toggled-while-off")
     INFO["s1_off_toggle_log"] = athena_log_lines(r"apply on next start|updateRules|setPackageNetworking", 6)
     ok = start_shizuku_mode("S1 start after a block while OFF")
@@ -1153,6 +1159,7 @@ def sc_bug1():
     time.sleep(10)
     kstate("S4-userservice-killed", ui=True)
     row_toggle("px", "block while the user service is dead"); time.sleep(3)
+    search_set(""); adb("input keyevent KEYCODE_BACK")
     r = kstate("S4-toggle-while-dead")
     b1_check(r, "app blocked while the user service is dead is enforced", ["px"], "px blocked (or the UI says the firewall is down)")
     pid = sz_server_pid()
