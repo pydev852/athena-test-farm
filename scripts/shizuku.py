@@ -1118,7 +1118,8 @@ def kstate(tag, ui=False, db=True):
            "blocked_not_in_db": sorted(p for p, v in per.items() if not v["db_blocked"] and v["traffic_blocked"]),
            "kernel_deny_not_in_db": sorted(p for p, v in per.items() if not v["db_blocked"] and v["kernel_deny"]),
            "uids": {p: uid_of(p) for p in per}, "foreign": sorted(FOREIGN), "pkgnet": pkgnet_all(list(PROBES)),
-           "chain9_uids": sorted(deny, key=int), "reconcile_log": reconcile_lines()}
+           "chain9_uids": sorted(deny, key=int), "reconcile_log": reconcile_lines(),
+           "userservice_pids": us_pids()}
     if ui:
         cls, rgb, png = shield_colour("b1-" + tag)
         rec["shield"] = {"class": cls, "rgb": rgb, "png": os.path.basename(png)}
@@ -1477,6 +1478,11 @@ def rules_on(why, pre=PRE_RULES, block_ui=("pu",)):
 
 def us_pid():
     return next((v for k, v in athena_proc().items() if k.endswith(":firewall_service")), None)
+
+
+def us_pids():
+    """every live user-service process (an old daemon can outlive a Shizuku restart next to a new one)"""
+    return [l.split()[0] for l in adb(f"ps -A -o PID,NAME 2>/dev/null | grep '{PKG}:firewall_service'").splitlines() if l.split()]
 
 
 def wait_kernel(pks, deny=True, budget=30):
@@ -1902,13 +1908,13 @@ def sc_shizukudeath():
     rules_on("shizukudeath: rules set")
     INFO["shizukudeath"] = []
     for phase, kill_us, toggle in (("A", False, "block"), ("B", True, "unblock")):
-        pid = sz_server_pid(); us = us_pid()
+        pid = sz_server_pid(); us = us_pids()
         if kill_us and us:
-            log(f"{phase}: kill user service {us}: {root('kill -9 ' + us)}")
+            log(f"{phase}: kill user service(s) {us}: {root('kill -9 ' + ' '.join(us))}")
         log(f"{phase}: kill shizuku_server {pid}: {root('kill -9 ' + str(pid)) if pid else '-'}")
         time.sleep(10)
         r = kstate(f"{phase}-shizuku-dead", ui=True)
-        info = {"phase": phase, "killed_userservice": kill_us, "userservice_after_kill": us_pid(), "shield": r.get("shield"),
+        info = {"phase": phase, "killed_userservice": kill_us, "userservice_before": us, "userservice_after_kill": us_pids(), "shield": r.get("shield"),
                 "status": r.get("status")}
         not_off_check(r, f"{phase}: Shizuku dead, blocks still in the kernel: not shown as OFF")
         degraded_check(r, f"{phase}: Shizuku dead: the UI shows a degraded state")
