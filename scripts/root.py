@@ -956,15 +956,23 @@ def enforce_checks(rec, what=""):
                 expect="Android's own traffic untouched")
 
 
-def clean_check(rec, what="after stop"):
+def clean_check(rec, what="after stop", rows=False):
+    """rows=True when another mode is on afterwards (VPN): traffic then follows the DB rows instead of all open"""
     k = rec["k"]
     left = {x: k[x] for x in ("easy_v4", "easy_v6", "jumps_v4", "jumps_v6", "nflog_v4", "nflog_v6", "dnat53_v4", "dnat53_v6")
             if k[x] and not (x.startswith("easy") and k[x] <= 5)}  # empty user chains (-N lines) may stay
     check(rec["tag"], f"{what}: no Athena rule left (iptables, ip6tables, both nat tables)", not left, f"left: {left}",
           expect="EasyApps jumps, NFLOG and DNAT rules all removed")
-    blocked = [w for w in rec["wrong"]]
-    check(rec["tag"], f"{what}: every app and system uid has internet on every path", not blocked, f"{blocked[:16]}",
-          expect="nothing blocked")
+    # after a stop nothing may be blocked, whatever the DB rows say (rec["wrong"] compares with the rows, so it is
+    # not used here: a correct stop leaves pw/pc/pb open)
+    if rows:
+        w = rec["wrong"]
+        check(rec["tag"], f"{what}: traffic follows the rows of the mode now on", not w, f"{w[:16]}", expect="as the DB rows say")
+    else:
+        blocked = [f"{p} {path}: blocked" for p, d in rec["traffic"].items() for path, v in d.items()
+                   if v == "blocked" and path not in INFO.get("bad_paths", [])]
+        check(rec["tag"], f"{what}: every app and system uid has internet on every path", not blocked, f"{blocked[:16]}",
+              expect="nothing blocked")
     if NETD_BASE:
         check(rec["tag"], f"{what}: Android's own (netd) iptables rules intact", not k.get("netd_missing_n"),
               f"{k.get('netd_missing_n')} netd rules gone: " + json.dumps({a: b['sample'][:4] for a, b in (k.get('netd_missing') or {}).items()})[:600],
@@ -1729,7 +1737,7 @@ def sc_modeswitch():
     time.sleep(8)
     r = state("vpn", ui=True, paths=["wifi4"])
     check("vpn", "VPN mode on after root mode", ok, "", expect="VPN up")
-    clean_check(r, "VPN after a root stop")
+    clean_check(r, "VPN after a root stop", rows=True)
     # VPN -> Shizuku
     stop_fw("VPN -> Shizuku"); time.sleep(8)
     if A.shizuku_apk and sz_start("modeswitch"):
