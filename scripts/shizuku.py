@@ -1877,7 +1877,7 @@ def sc_upgrade():
     adb("logcat -c")
     o = adbx(["install", "-r", "-g", A.upgrade_apk], 300)
     pk = re.findall(r"package:(\S+)", adb("pm list packages com.kin.athena"))
-    ver = adb(f"dumpsys package {PKG} | grep -m1 versionName").strip()
+    ver = adb(f"dumpsys package {PKG} 2>/dev/null | grep -m1 versionName").strip().splitlines()[0][:60]
     INFO["upgrade"].update(install=o[-200:], packages=pk, version_after=ver)
     check("update", "the update installs in place over the old build", "Success" in o and pk == [PKG],
           f"{o[-120:]}; packages {pk}; {INFO.get('version')} -> {ver}", expect="same package, same signer")
@@ -1893,13 +1893,23 @@ def sc_upgrade():
              "all DB-blocked apps blocked")
     ui_truth_check(r)
     ub, ua = INFO["upgrade"]["us_before"], INFO["upgrade"]["us_after_open"]
+    not_off_check(r, "after the update: not shown as OFF while rules are enforced")
     check(r["tag"], "the old build's user service is replaced by the new build's", bool(ua) and ua != ub,
-          f"user service pid {ub} -> {INFO['upgrade']['us_after']} -> {ua}", expect="a new user service process (version bump)")
-    stop_fw("upgrade: stop"); time.sleep(15)
-    stop_check(kstate("stopped", ui=True))
-    ok = start_shizuku_mode("upgrade: start")
-    r = kstate("restarted", ui=True)
-    b1_check(r, "after stop+start every DB-blocked app is enforced", r["db_blocked"], "all DB-blocked apps blocked")
+          f"user service pid {ub} -> {INFO['upgrade']['us_after']} -> {ua}; all now {r.get('userservice_pids')}",
+          expect="a new user service process (version bump)")
+    INFO["upgrade"]["shield_after"] = (r.get("shield") or {}).get("class")
+    if INFO["upgrade"]["shield_after"] == "red":  # shown OFF: the user's tap starts it (a stop tap would start too)
+        start_shizuku_mode("upgrade: shield shows OFF after the update")
+        r = kstate("restarted", ui=True)
+        b1_check(r, "after the update and a shield tap every DB-blocked app is enforced", r["db_blocked"], "all DB-blocked apps blocked")
+        stop_fw("upgrade: stop"); time.sleep(15)
+        stop_check(kstate("stopped", ui=True))
+    else:
+        stop_fw("upgrade: stop"); time.sleep(15)
+        stop_check(kstate("stopped", ui=True))
+        start_shizuku_mode("upgrade: start")
+        r = kstate("restarted", ui=True)
+        b1_check(r, "after stop+start every DB-blocked app is enforced", r["db_blocked"], "all DB-blocked apps blocked")
 
 
 # ---- shizukudeath ----
