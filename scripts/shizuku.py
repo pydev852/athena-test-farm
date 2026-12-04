@@ -1461,26 +1461,28 @@ def clear_search():
     search_set(""); adb("input keyevent KEYCODE_BACK"); time.sleep(1)
 
 
-def rules_on(why, pre=PRE_RULES, block_ui=("pu",)):
-    """rows saved while OFF (pre), Shizuku mode started, then UI blocks while ON. Returns the last kstate."""
+def rules_on(why, pre=PRE_RULES, block_ui=("pu",), old=False):
+    """rows saved while OFF (pre), Shizuku mode started, then UI blocks while ON. Returns the last kstate.
+    old=True (upgrade): the steps measure the build installed before the update ('old-' tags, 'old build:' names)"""
+    tp, np = ("old-", "old build: ") if old else ("", "")
     if pre:
         db_write_rules(pre)
     set_wifi(True)
-    kstate("baseline")
+    kstate(tp + "baseline")
     ok = start_shizuku_mode(why)
-    check("start", "Shizuku mode turned on", ok, f"{sz_online()}", expect="firewall on")
-    r = kstate("started", ui=True)
+    check(tp + "start", np + "Shizuku mode turned on", ok, f"{sz_online()}", expect="firewall on")
+    r = kstate(tp + "started", ui=True)
     note_started(r)
     if pre:
-        b1_check(r, "rules saved before the start are enforced", [p for p in pre if p in UIDS], "pre-saved rows blocked at start")
+        b1_check(r, np + "rules saved before the start are enforced", [p for p in pre if p in UIDS], "pre-saved rows blocked at start")
     for p in block_ui:
         row_toggle(p, "block while ON"); time.sleep(2)
     if block_ui:
         clear_search()
     time.sleep(3)
-    r = kstate("on", ui=True)
+    r = kstate(tp + "on", ui=True)
     note_started(r)
-    b1_check(r, "every DB-blocked app is enforced while ON", r["db_blocked"], "all DB-blocked apps blocked")
+    b1_check(r, np + "every DB-blocked app is enforced while ON", r["db_blocked"], "all DB-blocked apps blocked")
     return r
 
 
@@ -1865,7 +1867,7 @@ def sc_sharedchain():
 def sc_upgrade():
     INFO["upgrade_from"] = A.upgrade_from
     INFO["version_from"] = INFO.get("version")
-    rules_on("upgrade: old build, rules set")
+    rules_on("upgrade: old build, rules set", old=True)
     stop_fw("upgrade: stop"); time.sleep(10)
     row_toggle("pn", "block while OFF"); clear_search()
     ok = start_shizuku_mode("upgrade: old build on again")
