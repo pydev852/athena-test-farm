@@ -587,6 +587,10 @@ def network_extra():
 def dns_custom():
     if sub_item("settings_dns", "dns_set_custom", "custom dns", 3):
         nodes = shot("dns-custom-dialog")
+        n = find_scroll(["dns_custom"], 4, exact=True)
+        if n:
+            tapn(n, "custom DNS entry"); time.sleep(SETTLE[0] + 1)
+            nodes = shot("dns-custom-fields")
         eds = [x for x in nodes if x.get("class") == "android.widget.EditText" and x.get("package") == PKG]
         P["custom_dns_fields"] = len(eds)
         if eds:
@@ -641,13 +645,48 @@ def behavior_logs():
 
 
 def privacy_lock(key, nm):
-    if sub_item("settings_privacy", key, nm, 3):
-        if PKG in focus():
-            nodes = shot(nm)
-            if "passcode" in nm:
-                P["passcode_keys"] = [(label(x), x.get("bounds")) for x in nodes if x.get("package") == PKG and re.fullmatch(r"\d", label(x))]
-        else:
-            shot(nm + "-foreign")
+    """Privacy > App lock (dialog) > Passcode/Pattern: the setup screen."""
+    if not sub_item("settings_privacy", "privacy_app_lock", "app lock", 3):
+        return
+    nodes = shot("privacy-app-lock-dialog") if "passcode" in nm else dump()
+    n = find(nodes, st(key))
+    if not n:
+        P["missing"].append(key); close_dialogs(1); return
+    tapn(n, nm); time.sleep(SETTLE[0] + 1)
+    nodes = shot(nm)
+    if "passcode" in nm:
+        P["passcode_setup_keys"] = keypad(nodes)
+
+
+def keypad(nodes):
+    k = {}
+    for x in nodes:
+        if x.get("package") == PKG and re.fullmatch(r"\d", label(x)):
+            b = x["b"]; k[label(x)] = {"bounds": x.get("bounds"), "on_screen": b[3] <= H[0] and b[1] >= 0 and b[3] > b[1]}
+    return k
+
+
+def passcode_flow():
+    """Sets PIN 123456 on the setup screen, then reopens Athena: the lock screen is the start screen."""
+    if not sub_item("settings_privacy", "privacy_app_lock", "app lock (pin)", 3):
+        return
+    n = find(dump(), st("privacy_passcode"))
+    if not n:
+        return
+    tapn(n, "passcode"); time.sleep(SETTLE[0] + 1)
+    nodes = dump(); k = keypad(nodes)
+    for d in "123456":
+        if d in k and k[d]["on_screen"]:
+            x1, y1, x2, y2 = [int(v) for v in re.findall(r"-?\d+", k[d]["bounds"])]
+            adb(f"input tap {(x1 + x2) // 2} {(y1 + y2) // 2}"); time.sleep(0.4)
+    time.sleep(1.5)
+    shot("pin-set")
+    adb(f"am force-stop {PKG}"); time.sleep(1)
+    adb(f"am start -W -n {PKG}/{ACT}", 60); time.sleep(4 + SETTLE[0])
+    nodes = shot("lock-screen-at-start")
+    P["lock_screen_keys"] = keypad(nodes)
+    P["lock_screen_texts"] = [label(x)[:40] for x in nodes if label(x)][:30]
+    log(f"LOCK keys {P['lock_screen_keys']}")
 
 
 def settings_tour(premium):
@@ -660,9 +699,11 @@ def settings_tour(premium):
     extras = [behavior_logs, network_extra, dns_custom, dns_domains, dns_blocklist, dns_autoupdate,
               lambda: privacy_lock("privacy_passcode", "privacy-passcode-setup"),
               lambda: privacy_lock("privacy_pattern", "privacy-pattern-setup"), colors_language]
+    if not premium:
+        pass
     if premium:
         subs = [("settings_behavior", "behavior")]
-        extras = [dns_blocklist, blocklist_add]
+        extras = [dns_blocklist, blocklist_add, passcode_flow]
     for key, name in subs:
         if open_sub(key, pre + name):
             pages(pre + name)
