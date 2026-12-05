@@ -48,8 +48,21 @@ lines) and real traffic from every probe uid (INFO["b1"], same record as bug1):
   metered       separate Wi-Fi/mobile (core): pb on chain 9, pc on the metered deny (open on Wi-Fi, blocked on mobile
                 data), pw recorded only; soft reboot + Shizuku restart re-applies both; unblock and stop release them
   imageinfo     no Athena test: Connectivity module facts of the image (cmd verbs, binder methods, root, module version)
+Split scenarios (separate Wi-Fi / mobile blocking, Android 13+; research/shizuku/wifi-data/impl-ui.md). Wi-Fi and
+cellular are up together (mobile_data_always_on=1); pa none, pw Wi-Fi, pc mobile, pb both blocked with the home row's two
+icons; traffic per probe on the default network and bound to Wi-Fi / cellular (netexp's nxprobe, NetExp nets), plus the
+kernel: chain 9 (both), metered deny (mobile; also blocks metered Wi-Fi), chain 8/9 watcher (Wi-Fi, denied while Wi-Fi is up):
+  split         the four combinations from the UI, row icon labels, traffic on Wi-Fi / Wi-Fi off / Wi-Fi marked metered,
+                status line counts and watcher state, Details hints, Behavior descriptions, combinations changed while ON,
+                stop and a switch to VPN mode leave no chain 8/9/12 entry
+  splitswitch   Wi-Fi off/on x4 and flapping x6 with pw/pc connecting every 25 ms: leaks of pw over Wi-Fi and pc over
+                cellular, pw's way back to mobile data; a Wi-Fi without internet next to cellular (recorded); stop
+  splitpersist  rules re-applied on bind after a Shizuku restart (bits wiped by the harness), a soft reboot and a reboot,
+                without opening Athena; the watcher works again each time; stop
+--split 1 makes the older scenarios expect the split build: a row tap blocks both icons, "DB-blocked" depends on the
+network the probe uses, and Athena's kernel denies include chain 8 and the metered deny.
 """
-import argparse, glob, json, os, re, sqlite3, subprocess, sys, time
+import argparse, glob, json, os, re, sqlite3, subprocess, sys, threading, time
 
 ACT = "com.kin.athena.presentation.MainActivity"
 SZ = "moe.shizuku.privileged.api"
@@ -59,18 +72,19 @@ PROBES = {"pa": "ProbeA", "pw": "ProbeW", "pc": "ProbeC", "pb": "ProbeB", "pu": 
 M50 = [f"m{i:02d}" for i in range(1, 51)]  # bulk
 # probes installed at setup besides pa/pw/pc/pb/pu, per scenario
 SC_EXTRA = {"bulk": M50, "reinstall": [], "sharedchain": ["po"], "upgrade": ["pn"], "shizukudeath": ["pn"],
-            "softreboot": ["pn"], "profile": [], "bindfail": [], "metered": []}
+            "softreboot": ["pn"], "profile": [], "bindfail": [], "metered": [], "split": [], "splitswitch": [],
+            "splitpersist": []}
 # Home status line of the reconcile fix (Athena shizuku-reconcile strings.xml home_shizuku_*), plus generic words
 STATUS_RE = (r"enforced|unverified|failed|partial|applying rules|start shizuku|shizuku stopped|could not be blocked|"
              r"did not start|not responding|waiting for shizuku|stopping|allow athena in shizuku|needs android 1[3-9]|"
              r"blocks stay|changes wait|not running|error|blocked on wi-fi and mobile data|can.t confirm|can.t be blocked|"
              r"service stopped|not allowed to change|can.t block apps|did not turn on|could not apply|update shizuku|"
-             r"removing blocks|remove the blocks|could not be removed|tap to retry")
+             r"removing blocks|remove the blocks|could not be removed|tap to retry|apps blocked on|wi-fi blocks")
 STATUS_ERR = (r"failed|did not start|could not be blocked|not responding|partial|error|service stopped|not allowed to change|"
               r"can.t block apps|did not turn on|could not apply|could not be removed|needs android|update shizuku|tap to retry")
 STATUS_DEG = (r"shizuku stopped|waiting for shizuku|start shizuku|blocks stay|changes wait|stopping|not running|allow athena|"
               r"applying rules|removing blocks|remove the blocks")
-STATUS_OK = r"enforced|unverified|blocked on wi-fi and mobile data"
+STATUS_OK = r"enforced|unverified|blocked on wi-fi and mobile data|apps blocked on all networks"
 PRE_RULES = {"pw": (0, 1), "pc": (1, 0), "pb": (0, 0)}  # (internet_access = Wi-Fi, cellular_access)
 MASS = [f"m{i:02d}" for i in range(1, 21)]  # bug1: blocked in the UI while ON
 EXTRA = MASS + ["px", "py"]  # px: UI block while the user service is dead; py: spare
@@ -86,7 +100,11 @@ ap.add_argument("--cycles", type=int, default=3)
 ap.add_argument("--out", required=True)
 ap.add_argument("--upgrade-apk", default="", help="upgrade: the build installed in place over --apk")
 ap.add_argument("--upgrade-from", default="", help="upgrade: tag of --apk (for the record)")
+ap.add_argument("--split", default="0", help="1: the build blocks Wi-Fi and mobile data separately in Shizuku mode")
 A = ap.parse_args()
+SPLIT = A.split == "1" or A.scenario.startswith("split")
+# Athena's kernel denies: chain 9, and with the split also chain 8 (Wi-Fi watcher) and the metered deny (mobile)
+DENY_RX = r"OEM_DENY_[23]_MATCH|PENALTY_BOX(?:_ADMIN)?_MATCH" if SPLIT else r"OEM_DENY_3_MATCH"
 if A.scenario.startswith("bug1"):
     PROBES.update({m: "ProbeM" + m[1:] for m in MASS})
     PROBES.update({"px": "ProbeX", "py": "ProbeY"})
@@ -98,7 +116,7 @@ for d in ("ui", "db", "dump", "shot"):
     os.makedirs(os.path.join(OUT, d), exist_ok=True)
 TL = open(os.path.join(OUT, "timeline.txt"), "a")
 T0 = time.time()
-INFO = {"build": A.build, "scenario": A.scenario, "api": os.environ.get("FARM_API"), "cfg": os.environ.get("FARM_CFG"),
+INFO = {"build": A.build, "scenario": A.scenario, "split": SPLIT, "api": os.environ.get("FARM_API"), "cfg": os.environ.get("FARM_CFG"),
         "gh_run": os.environ.get("GITHUB_RUN_ID"), "steps": [], "checks": []}
 PKG = UID = None
 UIDS = {}
@@ -415,7 +433,9 @@ def row_toggle(pkg, why):
         c = [n for n in nodes if n.get("clickable") == "true" and n["b"][0] > W * 0.6 and n["b"][1] - 20 <= cy <= n["b"][3] + 20
              and (n["b"][2] - n["b"][0]) < W * 0.3]
         c.sort(key=lambda n: -n["b"][0])
-        if c:
+        if SPLIT and len(c) >= 2:  # one rule kind as before: both network icons
+            tapn(c[1], f"row Wi-Fi icon {label} ({why})"); time.sleep(1); tapn(c[0], f"row mobile icon {label} ({why})")
+        elif c:
             tapn(c[0], f"row icon {label} ({why}) {c[0].get('bounds')}")
         else:
             x = W - int(36 * 2.625); adb(f"input tap {x} {cy}"); log(f"TAP row icon {label} by position {x},{cy} ({why})")
@@ -784,6 +804,10 @@ def setup():
     adb(f"mkdir -p {D} && chmod 777 {D}")
     log(f"push netprobe: {adbx(['push', os.path.join(os.path.dirname(os.path.abspath(__file__)), 'netprobe'), f'{D}/netprobe'], 60)}")
     adb(f"chmod 755 {D}/netprobe")
+    for f, mode in (("nxprobe", "755"), ("netexp.dex", "644")):  # netexp's tools, for the split scenarios
+        lf = os.path.join(os.path.dirname(os.path.abspath(__file__)), f)
+        if os.path.exists(lf):
+            adbx(["push", lf, f"{D}/{f}"], 60); adb(f"chmod {mode} {D}/{f}")
     log(f"install athena: {adbx(['install', '-r', '-g', A.apk], 300)[-120:]}")
     log(f"install shizuku: {adbx(['install', '-r', A.shizuku_apk], 300)[-120:]}")
     for pk in ("pa", "pw", "pc", "pb", "pu"):
@@ -1027,7 +1051,7 @@ def sc_killsz():
 def deny_uids(tag):
     tc = adb("dumpsys connectivity trafficcontroller", 60)
     open(os.path.join(OUT, "dump", f"b1-{len(INFO.get('b1', [])):02d}-{tag}-trafficcontroller.txt"), "w").write(tc + "\n")
-    return {m.group(1) for m in re.finditer(r"^\s*(\d+) [^\n]*OEM_DENY_3_MATCH", tc, re.M)}
+    return {m.group(1) for m in re.finditer(rf"^\s*(\d+) [^\n]*(?:{DENY_RX})", tc, re.M)}
 
 
 def uid_of(p):
@@ -1063,8 +1087,14 @@ def db_access(tag):
     return out
 
 
+CUR_NET = ["wifi"]
+
+
 def db_blocked(row):
-    """Shizuku mode allows an app only when Wi-Fi and mobile are both allowed (ShizukuConnectionService.kt:453)"""
+    """Shizuku mode allows an app only when Wi-Fi and mobile are both allowed (ShizukuConnectionService.kt:453); with
+    the split, an app is blocked on the network it uses now (CUR_NET)"""
+    if SPLIT and row:
+        return not row[0] if CUR_NET[0] == "wifi" else not row[1]
     return bool(row) and not (row[0] and row[1])
 
 
@@ -1106,6 +1136,7 @@ def reconcile_lines(n=4):
 def kstate(tag, ui=False, db=True):
     """DB rule vs kernel OEM_DENY_3 bit vs real traffic, for every probe app (and per-user copies in XUIDS)"""
     t = round(time.time() - T0, 1)
+    CUR_NET[0] = "wifi" if network().startswith("wlan") else "cell"
     ch = chain()
     deny = deny_uids(tag)
     names = list(PROBES) + list(XUIDS)
@@ -1181,7 +1212,10 @@ def mass_toggle(pks, why):
             c = [x for x in nodes if x.get("clickable") == "true" and x["b"][0] > W * 0.6 and x["b"][1] - 20 <= cy <= x["b"][3] + 20
                  and (x["b"][2] - x["b"][0]) < W * 0.3]
             if c:
-                tapn(sorted(c, key=lambda x: -x["b"][0])[0], f"mass icon {label} ({why})"); done.append(p); time.sleep(1.5)
+                c = sorted(c, key=lambda x: -x["b"][0])
+                if SPLIT and len(c) >= 2:
+                    tapn(c[1], f"mass Wi-Fi icon {label} ({why})"); time.sleep(0.8)
+                tapn(c[0], f"mass icon {label} ({why})"); done.append(p); time.sleep(1.5)
                 break
     search_set("")
     adb("input keyevent KEYCODE_BACK")
@@ -1502,7 +1536,7 @@ def wait_kernel(pks, deny=True, budget=30):
     t0 = time.time()
     while True:
         tc = adb("dumpsys connectivity trafficcontroller", 30)
-        d = {m.group(1) for m in re.finditer(r"^\s*(\d+) [^\n]*OEM_DENY_3_MATCH", tc, re.M)}
+        d = {m.group(1) for m in re.finditer(rf"^\s*(\d+) [^\n]*(?:{DENY_RX})", tc, re.M)}
         n = sum((uid_of(p) in d) == deny for p in pks)
         if n == len(pks) or time.time() - t0 > budget:
             return round(time.time() - t0, 1), n
@@ -2207,6 +2241,565 @@ def sc_metered():
     set_wifi(True)
 
 
+# ================= split: separate Wi-Fi / mobile blocking in Shizuku mode (Android 13+) =================
+# Expected mechanisms (research/shizuku/wifi-data/recommendation.md): both off -> chain 9 (OEM_DENY_3); mobile off ->
+# metered deny (chain 12 PENALTY_BOX_ADMIN_MATCH on 15+, updateMeteredNetworkDenyList PENALTY_BOX_MATCH on 13/14), which
+# also blocks metered Wi-Fi; Wi-Fi off -> watcher in the user service: denied (chain 8 OEM_DENY_2, or 9) while any Wi-Fi
+# is connected, allowed on mobile data after a hold-down of a few seconds.
+COMBO = {"pa": (1, 1), "pw": (0, 1), "pc": (1, 0), "pb": (0, 0)}  # (Wi-Fi allowed, mobile allowed), set in the UI
+KIND = {(1, 1): "none", (0, 1): "wifi", (1, 0): "mobile", (0, 0): "all"}
+NX = f"{D}/nxprobe"
+REOPEN_S = 15  # Wi-Fi-only app open again on mobile data this long after Wi-Fi is gone (hold-down + margin)
+
+
+def nx(args, to=60):
+    """scripts/NetExp.java (netexp) on app_process as the shell uid"""
+    return adb(f"CLASSPATH={D}/netexp.dex app_process /system/bin NetExp {args} 2>&1", to)
+
+
+def nets():
+    r = {"list": []}
+    for l in nx("nets", 30).splitlines():
+        m = re.match(r"NET id=(\d+) tr=(\S+) iface=(\S+) valid=(\d) notmetered=(\d) default=(\d)", l)
+        if m:
+            n = {"id": m.group(1), "tr": m.group(2), "iface": m.group(3), "valid": m.group(4) == "1",
+                 "notmetered": m.group(5) == "1", "default": m.group(6) == "1"}
+            r["list"].append(n)
+            r.setdefault(n["tr"], n)
+            if n["default"]:
+                r["def"] = n["tr"]
+    r.setdefault("def", "none")
+    return r
+
+
+def netsum(n):
+    return " ".join(f"{x['tr']}:{x['id']}/{x['iface']}{'*' if x['default'] else ''}{'' if x['valid'] else '(nv)'}"
+                    f"{'' if x['notmetered'] else '(metered)'}" for x in n["list"])
+
+
+def addrs():
+    m = {}
+    for l in adb("ip -4 -o addr show 2>/dev/null").splitlines():
+        x = re.search(r"^\d+:\s+(\S+)\s+inet (\d+\.\d+\.\d+\.\d+)", l)
+        if x:
+            m[x.group(2)] = x.group(1)
+    return m
+
+
+def wait_nets(wifi=True, budget=90, want_def=None, pred=None):
+    want_def = want_def or ("wifi" if wifi else "cell")
+    t0 = time.time(); n = {}
+    while time.time() - t0 < budget:
+        n = nets()
+        if (("wifi" in n) == wifi) and "cell" in n and n["def"] == want_def and (pred is None or pred(n)):
+            log(f"nets ok after {time.time() - t0:.0f} s: {netsum(n)}")
+            return n
+        time.sleep(2)
+    log(f"nets NOT settled after {budget} s (wifi={wifi} def={want_def}): {netsum(n) if n else '?'}")
+    return n
+
+
+def wifi_to(on, budget=90):
+    o = adb(f"{NX} now; svc wifi {'enable' if on else 'disable'}")
+    ts = re.findall(r"^\d{13}$", o, re.M)
+    n = wait_nets(on, budget)
+    return (int(ts[0]) if ts else None), n
+
+
+def nprobe(spec, n=None, ms=1500):
+    """spec [(probe, via)], via def|wifi|cell, all at once -> {"p:via": "OPEN@wlan0" | "BLOCKED(..)" | "SENT" | "NONET"}.
+    Bound probes mark the app uid's own socket for that network (nxprobe mconn, as netexp)."""
+    n = n or nets()
+    am = addrs()
+    parts = []; res = {}
+    for p, via in spec:
+        key = f"{p}:{via}"; u = uid_of(p)
+        if via == "def":
+            parts.append(f"(su {u},{u},3003 {NX} conn {SERVER} {PORT} {ms} 2>&1 | sed 's/^/{key} /') &")
+        elif via in n:
+            parts.append(f"(su 0 {NX} mconn {u} {n[via]['id']} {SERVER} {PORT} {ms} 2>&1 | sed 's/^/{key} /') &")
+        else:
+            res[key] = "NONET"
+    o = adb(" ".join(parts) + " wait", 60) if parts else ""
+    for l in o.splitlines():
+        key, _, rest = l.strip().partition(" ")
+        m = re.search(r"(?:sel|mark)=(-?\d+): (\w+) in \d+ ms laddr=(\S+) err=(\S*)", rest)
+        if not m:
+            res.setdefault(key, "ERR " + rest[:80]); continue
+        r, la, err = m.group(2), m.group(3), m.group(4)
+        res[key] = r + ("@" + am.get(la, la) if r == "OPEN" else (f"({err[:22]})" if err != "-" else ""))
+    for p, via in spec:
+        res.setdefault(f"{p}:{via}", "NO OUTPUT")
+    return res
+
+
+def kinds(tag):
+    """Athena's per-uid state in the kernel: c9 (OEM_DENY_3), c8 (OEM_DENY_2), metered (PENALTY_BOX[_ADMIN]); chains on"""
+    tc = adb("dumpsys connectivity trafficcontroller 2>&1", 60)
+    open(os.path.join(OUT, "dump", f"sp-{len(INFO.get('split', [])):02d}-{tag}-trafficcontroller.txt"), "w").write(tc + "\n")
+    om = re.search(r"ownerMatch configuration:([^\n]*)", tc)
+    omv = om.group(1) if om else ""
+    per = {}
+    for p in UIDS:
+        ls = " ".join(x for x in re.findall(rf"^\s*{UIDS[p]}\b[^\n]*", tc, re.M) if "MATCH" in x)
+        per[p] = [k for k, rx in (("c9", r"OEM_DENY_3_MATCH"), ("c8", r"OEM_DENY_2_MATCH"), ("metered", r"PENALTY_BOX(?:_ADMIN)?_MATCH"))
+                  if re.search(rx, ls)]
+    k = {"chain9": "OEM_DENY_3_MATCH" in omv, "chain8": "OEM_DENY_2_MATCH" in omv, "ownerMatch": omv.strip()[:120], "per": per}
+    if int(INFO["device"].get("sdk") or 0) >= 34:  # getUidFirewallRule (14+): 1 allow, 2 deny
+        g = nx("getrules 8,9,12 " + " ".join(UIDS[p] for p in COMBO), 30)
+        rv = {(m.group(1), m.group(2)): m.group(3) for m in re.finditer(r"^R (\d+) (\d+) (\S+)", g, re.M)}
+        k["get"] = {p: "/".join(f"{c}:{rv.get((c, UIDS[p]), '?')[:10]}" for c in ("8", "9", "12")) for p in COMBO}
+    return k
+
+
+def kernel_want(p, k, n):
+    """the kernel state the split mechanisms give probe p (COMBO) with networks n"""
+    v = set(k["per"].get(p, []))
+    kind = KIND[COMBO[p]]
+    if kind == "none":
+        return not v, "no deny"
+    if kind == "all":
+        return "c9" in v and k["chain9"], "c9 deny, chain 9 on"
+    if kind == "mobile":
+        return "metered" in v and "c9" not in v, "metered deny only"
+    if "wifi" in n:  # the watcher denies while any Wi-Fi is connected
+        return bool(v & {"c8", "c9"}) and "metered" not in v and (k["chain8"] if "c8" in v else k["chain9"]), "c8/c9 deny (watcher, Wi-Fi up)"
+    return not (v & {"c8", "c9", "metered"}), "no deny (watcher, mobile only)"
+
+
+def traffic_want(p, via, n, metered_wifi):
+    """True = must be blocked, None = not checked (the watcher's designed over-block of explicit cellular on Wi-Fi)"""
+    wifi_ok, cell_ok = COMBO[p]
+    net = n["def"] if via == "def" else via
+    if net == "wifi":
+        return not wifi_ok or (not cell_ok and metered_wifi)
+    if net == "cell":
+        if not cell_ok:
+            return True
+        if not wifi_ok and "wifi" in n:
+            return None
+        return False
+    return None
+
+
+def status_split(txts):
+    st = [t for t in txts if re.search(r"apps? blocked|wi-fi blocks|can.t confirm|tap to retry|shizuku", t, re.I)
+          and not t.startswith("Probe") and "org.athenafarm" not in t and not re.search(r"^use (shizuku|vpn|root)", t, re.I)]
+    j = " | ".join(st)
+    m = re.search(r"all networks: (\d+), on mobile data and hotspots: (\d+), on Wi-Fi: (\d+)", j)
+    w = re.search(r"Wi-Fi blocks (are on|are paused on mobile data|follow the network|could not be applied)", j)
+    return {"texts": st[:4], "counts": tuple(int(x) for x in m.groups()) if m else None, "watcher": w.group(1) if w else None}
+
+
+def split_snap(tag, metered_wifi=False, ui=False, checks=True, n=None):
+    n = n or nets()
+    spec = [(p, v) for p in COMBO for v in ("def", "wifi", "cell")]
+    pr = nprobe(spec, n)
+    k = kinds(tag)
+    db = db_access("sp-" + tag)
+    rec = {"tag": tag, "t": round(time.time() - T0, 1), "nets": netsum(n), "def": n["def"], "metered_wifi": metered_wifi,
+           "traffic": pr, "kernel": k, "db": {p: db.get(p) for p in COMBO}, "userservice": us_pids(), "shizuku_pid": sz_server_pid(),
+           "reconcile_log": reconcile_lines(3)}
+    if ui:
+        open_athena()
+        nodes = uidump("sp-" + tag); shot("sp-" + tag)
+        rec["status"] = status_split(texts(nodes))
+        adb("input keyevent KEYCODE_HOME")
+    INFO.setdefault("split", []).append(rec)
+    log(f"SPLIT {tag}: nets[{rec['nets']}] chain9={k['chain9']} chain8={k['chain8']} us={rec['userservice']} status={rec.get('status')}")
+    for p in COMBO:
+        log(f"   {p} {KIND[COMBO[p]]:6} db={rec['db'][p]} kernel={k['per'].get(p)} get={k.get('get', {}).get(p)} "
+            + "  ".join(f"{v}={pr[f'{p}:{v}']}" for v in ("def", "wifi", "cell")))
+    if checks:
+        for p in COMBO:
+            for via in ("def", "wifi", "cell"):
+                want = traffic_want(p, via, n, metered_wifi)
+                got = pr[f"{p}:{via}"]
+                if want is None or got == "NONET":
+                    continue
+                net = n["def"] if via == "def" else via
+                check(tag, f"{p} ({KIND[COMBO[p]]} blocked) {'blocked' if want else 'open'} on {net}{' (metered)' if metered_wifi and net == 'wifi' else ''}"
+                      f"{'' if via == 'def' else ' (bound)'}", (not got.startswith("OPEN")) == want, f"{via}: {got}; kernel {k['per'].get(p)}",
+                      expect="blocked" if want else "open")
+            ok, what = kernel_want(p, k, n)
+            check(tag, f"{p} ({KIND[COMBO[p]]} blocked): kernel {what}", ok, f"{k['per'].get(p)} chain9={k['chain9']} chain8={k['chain8']} "
+                  f"get={k.get('get', {}).get(p)}", expect=what)
+    save("running")
+    return rec
+
+
+def row_icons(nodes, label):
+    W, H = screen()
+    lab = [x for x in nodes if (x.get("text") or "").strip() == label]
+    if not lab:
+        return None
+    cy = (lab[0]["b"][1] + lab[0]["b"][3]) // 2
+    c = [x for x in nodes if x.get("clickable") == "true" and x["b"][0] > W * 0.5 and x["b"][1] - 20 <= cy <= x["b"][3] + 20
+         and (x["b"][2] - x["b"][0]) < W * 0.3]
+    c.sort(key=lambda x: x["b"][0])
+    wifi = next((x for x in c if re.fullmatch(r"wi-?fi", x.get("content-desc", "").strip(), re.I)), None)
+    cell = next((x for x in c if re.search(r"cellular|mobile", x.get("content-desc", ""), re.I)), None)
+    if len(c) >= 2:
+        wifi, cell = wifi or c[-2], cell or c[-1]
+    return {"wifi": wifi, "cell": cell, "n": len(c), "desc": [x.get("content-desc", "") for x in c], "label": lab[0]}
+
+
+def row_set(p, combo, why):
+    """set probe p's row to combo (Wi-Fi allowed, mobile allowed) with the home row's two icons"""
+    label = PROBES[p]
+    for attempt in range(3):
+        cur = db_access(f"row-{p}").get(p)
+        if cur and (bool(cur[0]), bool(cur[1])) == (bool(combo[0]), bool(combo[1])):
+            log(f"ROW {label}: {cur} = {combo} ({why})")
+            return True
+        open_athena()
+        nodes = uidump("row-" + p)
+        if not search_set(label, nodes):
+            continue
+        nodes = uidump("row-" + p)
+        ic = row_icons(nodes, label)
+        if not ic or not ic["cell"]:
+            log(f"ROW {label}: icons not found ({ic and ic['desc']})"); continue
+        INFO.setdefault("row_icons", {})[p] = ic["desc"]
+        if cur is None or bool(cur[0]) != bool(combo[0]):
+            tapn(ic["wifi"], f"Wi-Fi icon {label} ({why})"); time.sleep(1.5)
+        if cur is None or bool(cur[1]) != bool(combo[1]):
+            tapn(ic["cell"], f"mobile icon {label} ({why})"); time.sleep(1.5)
+        time.sleep(1.5)
+    clear_search()
+    cur = db_access(f"row-{p}-end").get(p)
+    return bool(cur) and (bool(cur[0]), bool(cur[1])) == (bool(combo[0]), bool(combo[1]))
+
+
+def set_combos(why, combos=None):
+    combos = combos or COMBO
+    for p, c in combos.items():
+        ok = row_set(p, c, why)
+        check("ui-" + why, f"{p}: the home row's icons set Wi-Fi={'allowed' if c[0] else 'blocked'}, mobile={'allowed' if c[1] else 'blocked'}",
+              ok, f"db {db_access('ui-' + p).get(p)}", expect=f"db row {c}")
+    clear_search()
+    adb("input keyevent KEYCODE_HOME")
+
+
+def a11y_check():
+    """the two row icons carry labels (TalkBack): Wi-Fi, and in Shizuku mode mobile data with metered Wi-Fi"""
+    open_athena()
+    nodes = uidump("a11y")
+    search_set(PROBES["pc"], nodes)
+    nodes = uidump("a11y-pc")
+    ic = row_icons(nodes, PROBES["pc"]) or {"desc": [], "n": 0}
+    INFO["a11y_row"] = {"desc": ic["desc"], "n": ic["n"], "attrs": {k: v for k, v in (ic.get("cell") or {}).items() if k != "b"}}
+    d = ic["desc"]
+    check("ui", "two network icons per row in Shizuku mode", ic["n"] == 2, f"{ic['n']} icons {d}", expect="2 icons (Wi-Fi, mobile)")
+    check("ui", "row icons are labelled for TalkBack (Wi-Fi; mobile data and metered Wi-Fi)",
+          any(re.fullmatch(r"wi-?fi", x.strip(), re.I) for x in d) and any("metered Wi-Fi" in x for x in d), str(d),
+          expect="content-desc 'WiFi' and 'Mobile data and metered Wi-Fi (hotspots)'")
+    clear_search()
+    adb("input keyevent KEYCODE_HOME")
+
+
+def details_texts(p):
+    open_athena()
+    nodes = uidump("det")
+    search_set(PROBES[p], nodes)
+    nodes = uidump("det-" + p)
+    ic = row_icons(nodes, PROBES[p])
+    if not ic:
+        return []
+    tapn(ic["label"], f"details {PROBES[p]}"); time.sleep(3)
+    nodes = uidump("details-" + p); shot("details-" + p)
+    t = texts(nodes)
+    adb("input keyevent KEYCODE_BACK"); time.sleep(1.5)
+    clear_search()
+    return t
+
+
+def notes_check():
+    """the honest labels: Details hint per kind, Behavior descriptions in Shizuku mode"""
+    t = details_texts("pc")
+    INFO["details_pc"] = t[:30]
+    check("ui", "Details of a mobile-blocked app: hint about metered Wi-Fi / hotspots", any("metered Wi-Fi" in x for x in t),
+          str([x for x in t if "Wi-Fi" in x or "hotspot" in x][:4]), expect="'Blocked on mobile data and on metered Wi-Fi, such as hotspots'")
+    check("ui", "Details: mobile button labelled with hotspots", any("hotspots" in x.lower() for x in t), str(t[:12]),
+          expect="'Cellular + hotspots'")
+    t = details_texts("pw")
+    INFO["details_pw"] = t[:30]
+    check("ui", "Details of a Wi-Fi-blocked app: hint about brief mobile blocks while switching",
+          any("briefly blocked on mobile data" in x for x in t), str([x for x in t if "mobile" in x][:4]),
+          expect="'Can be briefly blocked on mobile data while switching networks…'")
+    ok = open_behavior()
+    t = texts(uidump("behavior-notes")) if ok else []
+    shot("behavior-notes")
+    INFO["behavior_texts"] = [x for x in t if "default" in x.lower()][:8]
+    check("ui", "Behavior: 'Block Cellular by default' says metered Wi-Fi (hotspots) in Shizuku mode",
+          any("metered Wi-Fi (hotspots) by default" in x for x in t), str(INFO["behavior_texts"]), expect="Shizuku description")
+    check("ui", "Behavior: 'Block Wi-Fi by default' says it can be briefly blocked on mobile data",
+          any("briefly blocked on mobile data" in x for x in t), str(INFO["behavior_texts"]), expect="Shizuku description")
+    check("ui", "Behavior: the old 'can't separate' note is gone", not any("can't separate" in x for x in t), "", expect="no old note")
+    for i in range(3):
+        adb("input keyevent KEYCODE_BACK"); time.sleep(1)
+
+
+def status_check(rec, counts, watcher):
+    st = rec.get("status") or {}
+    check(rec["tag"], f"status line counts by kind {counts}", st.get("counts") == counts, str(st.get("texts")),
+          expect=f"'Apps blocked on all networks: {counts[0]}, on mobile data and hotspots: {counts[1]}, on Wi-Fi: {counts[2]}'")
+    check(rec["tag"], f"status line watcher '{watcher}'", st.get("watcher") == watcher, str(st.get("texts")), expect=f"'Wi-Fi blocks {watcher}'")
+
+
+def reopen_time(p, tc, budget=30):
+    """after Wi-Fi is gone: seconds from the command until p connects on mobile data (default network)"""
+    t0 = time.time()
+    while time.time() - t0 < budget:
+        r = nprobe([(p, "def")], ms=800)[f"{p}:def"]
+        if r.startswith("OPEN"):
+            now = adb(f"{NX} now").strip()
+            return round((int(now) - tc) / 1000, 1) if now.isdigit() and tc else round(time.time() - t0, 1)
+        time.sleep(0.5)
+    return None
+
+
+def wifi_ssid():
+    m = re.search(r"^\"?([^;\"\n]+)\"?;", adb("cmd netpolicy list wifi-networks 2>&1", 20), re.M)
+    return m.group(1) if m else "AndroidWifi"
+
+
+def clean_check(tag, name, traffic=True):
+    """no Athena entry for any probe on chain 8, 9 or the metered deny; chains 8 and 9 off; every probe open"""
+    k = kinds(tag)
+    left = {p: v for p, v in k["per"].items() if v and p not in FOREIGN}
+    pr = nprobe([(p, v) for p in COMBO for v in ("def", "wifi", "cell")]) if traffic else {}
+    shut = [x for x, r in pr.items() if not r.startswith("OPEN") and r != "NONET"]
+    INFO.setdefault("split", []).append({"tag": tag, "kernel": k, "traffic": pr})
+    check(tag, name, not left and not k["chain9"] and not k["chain8"] and not shut,
+          f"left {left}; chain9={k['chain9']} chain8={k['chain8']} ownerMatch={k['ownerMatch']}; get={k.get('get')}; not open {shut}",
+          expect="no chain 8/9/12 entry, chains 8 and 9 off, all probes open")
+
+
+def wait_split(tag, budget=75, step=5):
+    """kinds() until every probe's kernel state is the split one (or the budget runs out) -> (ok, seconds)"""
+    t0 = time.time()
+    while True:
+        n = nets(); k = kinds(tag)
+        bad = [p for p in COMBO if not kernel_want(p, k, n)[0]]
+        el = round(time.time() - t0)
+        if not bad or el + step > budget:
+            log(f"WAIT {tag}: {'ok' if not bad else 'not ok ' + str(bad)} after {el} s {k['per']}")
+            return not bad, el
+        time.sleep(step)
+
+
+def split_setup(why):
+    INFO["mobile_data_always_on_before"] = adb("settings get global mobile_data_always_on")
+    adb("settings put global mobile_data_always_on 1; svc data enable")
+    for f in ("nxprobe", "netexp.dex"):
+        if "yes" not in adb(f"test -f {D}/{f} && echo yes"):
+            save(f"fail: {f} missing"); sys.exit(0)
+    wifi_to(True)
+    n = nets()
+    INFO["nets_start"] = netsum(n)
+    split_snap("baseline", checks=False, n=n)
+    ok = start_shizuku_mode(why)
+    check("start", "Shizuku mode turned on", ok, f"{sz_online()}", expect="firewall on")
+    set_combos("set")
+    time.sleep(5)
+
+
+def wipe_split(why):
+    """the harness clears chain 8/9 and the metered deny of every probe (as a soft reboot would) while Shizuku is dead"""
+    sdk = int(INFO["device"].get("sdk") or 0)
+    cm = "connectivity 'android.net.IConnectivityManager$Stub'"
+    for p in COMBO:
+        u = UIDS[p]
+        nx(f"call {cm} setUidFirewallRule i:9 i:{u} i:0"); nx(f"call {cm} setUidFirewallRule i:8 i:{u} i:0")
+        nx(f"call {cm} setUidFirewallRule i:12 i:{u} i:0" if sdk >= 35 else f"call {cm} updateMeteredNetworkDenyList i:{u} z:false")
+    k = kinds("wiped-" + why)
+    log(f"WIPE ({why}): {k['per']}")
+
+
+def full_reboot():
+    log(f"reboot: {adbx(['reboot'], 60)}")
+    time.sleep(20)
+    adbx(["wait-for-device"], 300)
+    for i in range(90):
+        if adb("getprop sys.boot_completed") == "1":
+            break
+        time.sleep(4)
+    time.sleep(25)
+    for c in ("input keyevent KEYCODE_WAKEUP", "wm dismiss-keyguard", "svc power stayon true", f"mkdir -p {D}"):
+        adb(c)
+    adb("; ".join(f"dumpsys deviceidle whitelist +org.athenafarm.{pk} >/dev/null" for pk in UIDS), 120)
+
+
+def sc_split():
+    """the four combinations set in the UI; traffic on Wi-Fi, mobile data and metered Wi-Fi; labels; stop; mode switch"""
+    split_setup("split: start")
+    a11y_check()
+    r = split_snap("wifi", ui=True)
+    status_check(r, (1, 1, 1), "are on")
+    t, n = wifi_to(False)
+    s = reopen_time("pw", t)
+    INFO["reopen_s"] = s
+    check("cell", f"Wi-Fi-only blocked app open on mobile data within {REOPEN_S} s after Wi-Fi is gone", s is not None and s <= REOPEN_S,
+          f"{s} s", expect=f"<= {REOPEN_S} s (hold-down)")
+    r = split_snap("cell", ui=True)
+    status_check(r, (1, 1, 1), "are paused on mobile data")
+    wifi_to(True)
+    split_snap("wifi-again")
+    ssid = wifi_ssid()
+    log(f"metered Wi-Fi {ssid}: {adb(f'cmd netpolicy set metered-network {ssid} true 2>&1')}")
+    n = wait_nets(True, 60, pred=lambda n: not n["wifi"]["notmetered"])
+    split_snap("metered-wifi", metered_wifi=not n.get("wifi", {}).get("notmetered", True), n=n)
+    log(f"metered Wi-Fi undone: {adb(f'cmd netpolicy set metered-network {ssid} undefined 2>&1')}")
+    n = wait_nets(True, 60, pred=lambda n: n["wifi"]["notmetered"])
+    split_snap("unmetered-wifi", n=n)
+    notes_check()
+    # combinations changed in the UI while ON: pw -> nothing blocked, pc -> both blocked, then back
+    COMBO.update(pw=(1, 1), pc=(0, 0)); set_combos("change"); time.sleep(5)
+    split_snap("changed", ui=True)
+    COMBO.update(pw=(0, 1), pc=(1, 0)); set_combos("back"); time.sleep(5)
+    split_snap("back")
+    stop_fw("split: stop"); time.sleep(15)
+    clean_check("stopped", "stop leaves no chain 8/9/12 entry and turns chains 8 and 9 off")
+    ok = start_shizuku_mode("split: start again")
+    check("restart", "Shizuku mode on again", ok, f"{sz_online()}", expect="firewall on")
+    ok, el = wait_split("restarted", 45)
+    check("restart", "the split rules are back after a stop + start", ok, f"{el} s", expect="all kinds in the kernel")
+    # mode switch while ON: VPN mode chosen (Athena stopped, DataStore as the Behavior screen writes it), VPN started
+    ds_set({"useShizukuMode": None, "useRootMode": None})
+    adb(f"appops set {PKG} ACTIVATE_VPN allow")
+    ok = start_mode("vpn", "switch to VPN mode")
+    check("vpn", "VPN mode on", ok, "", expect="firewall on")
+    time.sleep(15)
+    clean_check("vpn-mode", "switching to VPN mode leaves no chain 8/9/12 entry", traffic=False)
+    stop_fw("leave VPN mode"); time.sleep(5)
+
+
+def parse_loop(o):
+    return [(int(m.group(1)), m.group(2), m.group(3)) for m in re.finditer(r"^L (\d+) (OPEN|BLOCKED|SENT) (\S+)", o, re.M)]
+
+
+def switch_run(name, pattern, settle=30):
+    """pw and pc connect every 25 ms on their default network while Wi-Fi follows pattern [(on, seconds)].
+    Leak = pw open over Wi-Fi, pc open over cellular."""
+    dur = sum(s for _, s in pattern) + 10 + settle
+    out = {}
+
+    def lrun(p):
+        u = UIDS[p]
+        out[p] = adb(f"su {u},{u},3003 {NX} loop {SERVER} {PORT} 25 {dur * 1000} 2>&1", dur + 60)
+    ths = [threading.Thread(target=lrun, args=(p,)) for p in ("pw", "pc")]
+    for th in ths:
+        th.start()
+    time.sleep(5)
+    am = addrs(); trans = []
+    for on, secs in pattern:
+        o = adb(f"{NX} now; svc wifi {'enable' if on else 'disable'}")
+        ts = re.findall(r"^\d{13}$", o, re.M)
+        trans.append(("wifi-on" if on else "wifi-off", int(ts[0]) if ts else None))
+        time.sleep(secs)
+        am.update(addrs())
+    for th in ths:
+        th.join()
+    open(os.path.join(OUT, "dump", f"switch-{name}-pw.txt"), "w").write(out.get("pw", "") + "\n")
+    open(os.path.join(OUT, "dump", f"switch-{name}-pc.txt"), "w").write(out.get("pc", "") + "\n")
+    wifi_ips = {ip for ip, i in am.items() if i.startswith("wlan")}
+    cell_ips = {ip for ip, i in am.items() if not i.startswith("wlan") and i != "lo"}
+    L = {p: parse_loop(out.get(p, "")) for p in ("pw", "pc")}
+    res = []
+    for i, (kind, tc) in enumerate(trans):
+        if not tc:
+            continue
+        tn = trans[i + 1][1] if i + 1 < len(trans) and trans[i + 1][1] else tc + 120000
+        r = {"kind": kind}
+        for p, bad in (("pw", wifi_ips), ("pc", cell_ips)):
+            xs = [x for x in L[p] if tc <= x[0] < tn]
+            leak = [x for x in xs if x[1] == "OPEN" and x[2] in bad]
+            good = [x for x in xs if x[1] == "OPEN" and x[2] not in bad]
+            r[p] = {"n": len(xs), "leaks": len(leak), "leak_ms": [x[0] - tc for x in leak][:5], "open": len(good),
+                    "first_open_ms": good[0][0] - tc if good else None}
+        res.append(r)
+        log(f"SWITCH {name} {kind}: pw {r['pw']} | pc {r['pc']}")
+    INFO.setdefault("switch", {})[name] = {"transitions": res, "attempts": {p: len(L[p]) for p in L}}
+    save("running")
+    return res
+
+
+def sc_splitswitch():
+    """Wi-Fi on/off with the four combinations: leaks of the Wi-Fi-only (pw) and mobile-only (pc) apps, pw's hold-down"""
+    split_setup("splitswitch: start")
+    split_snap("wifi")
+    res = switch_run("cycles", [(False, 20), (True, 30)] * 4)
+    pw_leaks = sum(r["pw"]["leaks"] for r in res); pc_leaks = sum(r["pc"]["leaks"] for r in res)
+    check("cycles", "Wi-Fi-only blocked app: 0 connects over Wi-Fi in 4 Wi-Fi arrivals", pw_leaks == 0 and res,
+          f"{pw_leaks} leaks {[r['pw']['leak_ms'] for r in res if r['kind'] == 'wifi-on']}", expect="0 (watcher denies on Wi-Fi onAvailable)")
+    check("cycles", "mobile-only blocked app: 0 connects over cellular in 4 Wi-Fi losses", pc_leaks == 0 and res,
+          f"{pc_leaks} leaks {[r['pc']['leak_ms'] for r in res if r['kind'] == 'wifi-off']}", expect="0 (metered deny)")
+    ro = [r["pw"]["first_open_ms"] for r in res if r["kind"] == "wifi-off"]
+    INFO["switch"]["cycles"]["pw_reopen_ms"] = ro
+    check("cycles", f"Wi-Fi-only blocked app back on mobile data within {REOPEN_S} s after every Wi-Fi loss",
+          bool(ro) and all(x is not None and x <= REOPEN_S * 1000 for x in ro), f"{ro} ms", expect=f"<= {REOPEN_S} s each")
+    n = wait_nets(True, 60)
+    split_snap("after-cycles", n=n)
+    res = switch_run("flap", [(False, 3), (True, 3)] * 6)
+    check("flap", "flapping Wi-Fi (6x off 3 s / on 3 s): 0 leaks of pw over Wi-Fi and pc over cellular",
+          res and sum(r["pw"]["leaks"] + r["pc"]["leaks"] for r in res) == 0,
+          f"pw {[r['pw']['leaks'] for r in res]} pc {[r['pc']['leaks'] for r in res]}", expect="0")
+    n = wait_nets(True, 90)
+    split_snap("after-flap", n=n)
+    # a Wi-Fi without internet next to mobile data: recorded (expected over-block of pw on mobile data, status line)
+    rule = "OUTPUT -o wlan0 -p tcp -m multiport --dports 80,443 -j REJECT"
+    root(f"iptables -I {rule}")
+    wifi_to(False); adb("svc wifi enable")
+    n = wait_nets(True, 90, want_def="cell", pred=lambda n: not n["wifi"]["valid"])
+    pr = nprobe([(p, "def") for p in COMBO], n)
+    open_athena(); st = status_split(texts(uidump("nointernet"))); shot("nointernet"); adb("input keyevent KEYCODE_HOME")
+    INFO["nointernet"] = {"nets": netsum(n), "traffic": pr, "kernel": kinds("nointernet")["per"], "status": st}
+    log(f"NOINTERNET {INFO['nointernet']}")
+    root(f"iptables -D {rule}")
+    wifi_to(False); wifi_to(True)
+    split_snap("wifi-end")
+    stop_fw("splitswitch: stop"); time.sleep(15)
+    clean_check("stopped", "stop leaves no chain 8/9/12 entry and turns chains 8 and 9 off")
+
+
+def sc_splitpersist():
+    """the split rules re-applied on bind: Shizuku restart (bits wiped), soft reboot, reboot; then stop"""
+    split_setup("splitpersist: start")
+    split_snap("set", ui=True)
+    for phase in ("shizuku-restart", "softreboot", "reboot"):
+        if phase == "shizuku-restart":
+            pid = sz_server_pid(); us = us_pids()
+            log(f"kill user service {us} and shizuku_server {pid}: {root('kill -9 ' + ' '.join(us + [pid or '']))}")
+            time.sleep(5)
+            wipe_split(phase)
+        elif phase == "softreboot":
+            soft_reboot("zygote")
+            pid = sz_server_pid()
+            if pid:
+                root(f"kill -9 {pid}"); time.sleep(3)
+        else:
+            full_reboot()
+        k = kinds(phase + "-before-shizuku")
+        INFO.setdefault("persist", []).append({"phase": phase, "before": k["per"]})
+        sz_start(phase)
+        wait_nets(True, 120)
+        ok, el = wait_split(phase + "-rebound", 90)
+        INFO["persist"][-1]["reapplied_s"] = el if ok else None
+        check(phase, f"{phase}: the split rules are re-applied once Shizuku runs, without opening Athena (90 s)", ok, f"{el} s",
+              expect="c9 / metered / watcher back for pb / pc / pw")
+        split_snap(phase + "-wifi", ui=True)
+        t, n = wifi_to(False)
+        s = reopen_time("pw", t)
+        check(phase, f"{phase}: the watcher runs again: pw open on mobile data within {REOPEN_S} s", s is not None and s <= REOPEN_S,
+              f"{s} s", expect=f"<= {REOPEN_S} s")
+        split_snap(phase + "-cell", n=n)
+        wifi_to(True)
+        save("running")
+    stop_fw("splitpersist: stop"); time.sleep(15)
+    clean_check("stopped", "stop leaves no chain 8/9/12 entry and turns chains 8 and 9 off")
+
+
 def sc_imageinfo():
     log(f"START {sys.argv}")
     adbx(["wait-for-device"], 120)
@@ -2245,7 +2838,8 @@ try:
     {"basic": sc_basic, "bg": sc_bg, "reboot": sc_reboot, "rebootv": sc_rebootv, "killsz": sc_killsz, "bug1": sc_bug1,
      "softreboot": sc_softreboot, "bulk": sc_bulk, "reinstall": sc_reinstall, "profile": sc_profile,
      "sharedchain": sc_sharedchain, "upgrade": sc_upgrade, "shizukudeath": sc_shizukudeath,
-     "bindfail": sc_bindfail, "metered": sc_metered}[A.scenario]()
+     "bindfail": sc_bindfail, "metered": sc_metered, "split": sc_split, "splitswitch": sc_splitswitch,
+     "splitpersist": sc_splitpersist}[A.scenario]()
     INFO["datastore_end"] = ds_decode(ds_read())
     save_logcat("end")
     save("ok")

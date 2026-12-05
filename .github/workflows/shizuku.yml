@@ -14,6 +14,8 @@ name: shizuku
 # Reconcile scenarios (Shizuku reconcile fix; see scripts/shizuku.py): softreboot, bulk (50 apps), reinstall, profile,
 #   sharedchain, upgrade (from the upgrade_from release to the config's tag, in place), shizukudeath, bindfail.
 #   imageinfo: only the image's Connectivity module facts (cmd verbs, binder methods, root).
+# Split scenarios (separate Wi-Fi / mobile blocking, Android 13+): split, splitswitch, splitpersist (scripts/shizuku.py).
+#   split=1 runs the older scenarios with the split build's expectations.
 # api may name another image target: "34-ext12:google_apis_playstore" (default target google_apis).
 
 on:
@@ -37,6 +39,9 @@ on:
       upgrade_from:
         description: "upgrade scenario: release tag installed first (same package and signer as the config's tag)"
         default: "integ-71e7485-rel"
+      split:
+        description: "1: the build blocks Wi-Fi and mobile data separately (older scenarios expect that)"
+        default: "0"
       max_parallel:
         description: "Maximum emulator jobs at once"
         default: "10"
@@ -112,6 +117,7 @@ jobs:
           FROM: ${{ inputs.upgrade_from }}
         run: |
           gcc -O2 -static -o scripts/netprobe scripts/netprobe.c
+          gcc -O2 -static -o scripts/nxprobe scripts/nxprobe.c
           mkdir -p apk "$OUT"
           gh release download "$TAG" -R "$GITHUB_REPOSITORY" -p '*.apk' -D apk
           mv apk/*.apk apk/app.apk
@@ -141,6 +147,10 @@ jobs:
           # chain 9 through IConnectivityManager binder calls (app_process), for images without the cmd verbs
           mkdir -p c9 && javac --release 8 -d c9 scripts/Chain9.java && "$BT/d8" --min-api 26 --output c9 c9/Chain9.class \
             && mv c9/classes.dex scripts/chain9.dex && ls -l scripts/chain9.dex || echo "chain9.dex not built"
+          # netexp's NetExp (networks, chain 8/12 getters) for the split scenarios
+          mkdir -p nx && javac -source 8 -target 8 -nowarn -cp "$JAR" -d nx scripts/NetExp.java \
+            && "$BT/d8" --lib "$JAR" --min-api 26 --output nx nx/*.class && mv nx/classes.dex scripts/netexp.dex \
+            && ls -l scripts/netexp.dex || echo "netexp.dex not built"
 
       - name: Boot emulator
         id: boot
@@ -157,7 +167,7 @@ jobs:
             UP="--apk apk/app.apk"
           fi
           python3 -I scripts/shizuku.py $UP --shizuku-apk apk/shizuku.apk --probe-dir apk --build ${{ matrix.tag }} \
-            --scenario ${{ matrix.scenario }} --bg-minutes ${{ inputs.bg_minutes }} --cycles ${{ inputs.cycles }} --out "$OUT"
+            --scenario ${{ matrix.scenario }} --bg-minutes ${{ inputs.bg_minutes }} --cycles ${{ inputs.cycles }} --split ${{ inputs.split }} --out "$OUT"
 
       - name: Stop emulator
         if: always()
