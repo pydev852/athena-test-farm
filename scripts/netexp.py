@@ -1274,6 +1274,50 @@ def x_split():
         X["root"] = [r1, r2, r3]
         S.append(f"root: blocking {r1}s, cell->allowing {r2}s, wifi->blocking {r3}s; stopped c8={c['c8_uids']}/{c['c8_on']} prop={c['prop']}")
         wait_nets(True, True)
+
+        # 11. the shell app (uid 2000, like the user service) frozen: Android 16 holds back callbacks of a frozen uid
+        if SDK[0] >= 34:
+            if not adb("pidof com.android.shell"):
+                adb("am broadcast -n com.android.shell/.HeapDumpReceiver 2>&1")
+                time.sleep(3)
+            spid = adb("pidof com.android.shell")
+            root("am unfreeze --sticky com.android.shell 2>&1")
+            time.sleep(1)
+            h = Split()
+            h.cmd(f"update {pw}")
+            g0 = h.wait_state("blocking", 15)
+            fo = root("am freeze --sticky com.android.shell 2>&1")
+            time.sleep(3)
+            fr = {}
+            fz_dur = 95
+
+            def zrun():
+                fr["pw"] = adb(f"{su_of('pw')} {D}/nxprobe loop {SERVER} {PORT} 25 {fz_dur * 1000} 2>&1", fz_dur + 40)
+            th = threading.Thread(target=zrun)
+            th.start()
+            time.sleep(1)
+            z = []
+            for k in range(2):
+                wifi_cmd(False)
+                wait_nets(False, True, 40)
+                z.append(h.wait_state("allowing", 30))
+                ton = wifi_cmd(True)
+                z.append(h.wait_state("blocking", 30))
+                time.sleep(6)
+            th.join()
+            am = {**am, **addrs()}
+            wifi_ips = {ip for ip, i in am.items() if i.startswith("wlan")}
+            Lz = parse_loop(fr.get("pw", ""))
+            zleak = len([x for x in Lz if x[1] == "OPEN" and x[2] in wifi_ips])
+            root("am unfreeze --sticky com.android.shell 2>&1")
+            h.cmd("stop")
+            h.wait(lambda: any(e == "STOPPED" for t, e, r in h.ev()), 20)
+            h.close()
+            zlog = [l[19:] for l in adb("logcat -d -s Athena 2>&1", 30).splitlines() if "frozen" in l][-6:]
+            X["frozen"] = {"shell_pid": spid, "freeze": fo, "states": [g0] + z, "leak_n": zleak, "attempts": len(Lz), "log": zlog}
+            log(f"SPLIT frozen {X['frozen']}")
+            S.append(f"frozen shell (pid {spid}, freeze: {fo[-60:]}): states {z} (allowing/blocking s), leak={zleak}/{len(Lz)}, log={zlog[-2:]}")
+            wait_nets(True, True)
     finally:
         INFO["summary"]["split"] = " ;; ".join(S)
         save("running")
