@@ -30,7 +30,9 @@ JOBS = {
              dict(name="en-dark", night=True, static_dark=True, rotate_consent=True)],
     "zh": [dict(name="zh-default", locale="zh-CN"), dict(name="zh-360x640", locale="zh-CN", size="720x1280", density=320)],
     "de": [dict(name="de-default", locale="de-DE"), dict(name="de-320dp", locale="de-DE", size="640x1136", density=320)],
-    "rtl": [dict(name="rtl-portrait", rtl=True), dict(name="rtl-landscape", rtl=True, land=True)],
+    # force RTL is only picked up when the app's configuration is recomputed, so an app locale is set too:
+    # en-US (force RTL) and ar (Arabic: the APK has no ar strings, so the text stays English, layout RTL)
+    "rtl": [dict(name="rtl-portrait", rtl=True, locale="en-US"), dict(name="rtl-ar-landscape", rtl=True, land=True, locale="ar")],
     "a11y": [dict(name="font2-largest", font=2.0, density=540), dict(name="bold-contrast", bold=True, contrast=True)],
     "api30": [dict(name="api30-dark", night=True), dict(name="api30-font13-largest", font=1.3, density=540)],
     "fr": [dict(name="fr-default", locale="fr-FR"), dict(name="fr-landscape-dark", locale="fr-FR", land=True, night=True)],
@@ -240,6 +242,10 @@ def top_buttons(nodes):
     """Clickable Athena nodes in the top bar, sorted from the start side."""
     c = [n for n in nodes if n.get("clickable") == "true" and n.get("package") == PKG and n["b"][1] < H[0] * 0.25
          and (n["b"][2] - n["b"][0]) < W[0] * 0.3 and (n["b"][3] - n["b"][1]) < H[0] * 0.15]
+    if c:
+        # keep only the topmost row (the search bar), not the first list row's toggles
+        top = min((n["b"][1] + n["b"][3]) // 2 for n in c)
+        c = [n for n in c if abs((n["b"][1] + n["b"][3]) // 2 - top) < 40]
     c.sort(key=lambda n: n["b"][0], reverse=bool(P.get("cfg", {}).get("rtl")))
     return c
 
@@ -790,6 +796,9 @@ def run_pass(cfg):
     log(f"===== PASS {cfg['name']} {cfg} loc={LOC}")
     adb("logcat -c -b all")
     adb(f"am force-stop {PKG}; pm clear {PKG}", 60)
+    # forget the VPN consent and the notification grant of the previous pass, so the first-run sheet shows again
+    P["appops_reset"] = adb(f"appops set {PKG} ACTIVATE_VPN default; pm revoke {PKG} android.permission.POST_NOTIFICATIONS 2>&1; "
+                            f"pm clear-permission-flags {PKG} android.permission.POST_NOTIFICATIONS user-set user-fixed 2>&1")
     reset_device()
     P["device"] = apply(cfg)
     if cfg.get("locale"):
