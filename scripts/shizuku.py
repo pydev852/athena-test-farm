@@ -2183,7 +2183,8 @@ def m_wait(tag, pks, budget=75, step=10):
     t0 = time.time()
     while True:
         r = mstate(tag, "mobile data", db=False)
-        if all(m_blocked(r, p) for p in pks) or time.time() - t0 + step > budget:
+        # the control app open too: right after a soft reboot every uid fails until the network is back
+        if (all(m_blocked(r, p) for p in pks) and not m_blocked(r, "pa")) or time.time() - t0 + step > budget:
             return r, round(time.time() - t0)
         time.sleep(step)
 
