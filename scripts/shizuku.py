@@ -1150,7 +1150,7 @@ def kstate(tag, ui=False, db=True):
         per[p] = {"db_blocked": db_blocked(dbr.get(p.split("@")[0])), "kernel_deny": uid_of(p) in deny,
                   "traffic_blocked": tr[p] != "PASS"}
     dbb = sorted(p for p, v in per.items() if v["db_blocked"])
-    rec = {"tag": tag, "t": t, "chain3": ch, "chain_on": chain_on(ch), "fw": fw_status_log(), "userservice": userservice_up(),
+    rec = {"tag": tag, "t": t, "net": CUR_NET[0], "chain3": ch, "chain_on": chain_on(ch), "fw": fw_status_log(), "userservice": userservice_up(),
            "shizuku_pid": sz_server_pid(), "athena": athena_proc(), "vpn": vpn_nets(), "shell": "PASS" if shell_ok else "FAIL",
            "deny_uids_total": len(deny), "db": {k: v for k, v in dbr.items()}, "per": per, "traffic": tr,
            "db_blocked": dbb,
@@ -1248,10 +1248,19 @@ def pm_order():
 
 
 def b1_check(rec, name, want, expect):
-    """want: list of probes a firewall must block now"""
+    """want: list of probes a firewall must block now. With the split a pre-saved rule counts only on the network the
+    record was taken on (pw on Wi-Fi, pc on mobile data, pb on both); the other one is only recorded"""
+    other = ""
+    if SPLIT:
+        side = 0 if rec.get("net") == "wifi" else 1
+        skip = [p for p in want if p in PRE_RULES and PRE_RULES[p][side]]
+        want = [p for p in want if p not in skip]
+        if skip:
+            other = f"; not blocked on {rec.get('net')} by design: " + ", ".join(
+                f"{p} {'blocked' if rec['per'].get(p, {}).get('traffic_blocked') else 'open'}" for p in skip)
     got = [p for p in want if rec["per"].get(p, {}).get("traffic_blocked")]
     check(rec["tag"], name, len(got) == len(want), f"{len(got)}/{len(want)} blocked; kernel {sum(rec['per'][p]['kernel_deny'] for p in want if p in rec['per'])}/{len(want)}; "
-          f"open: {[p for p in want if p not in got][:24]}; chain3 {rec['chain3']}", expect=expect)
+          f"open: {[p for p in want if p not in got][:24]}; chain3 {rec['chain3']}{other}", expect=expect)
 
 
 def enforced(rec):
