@@ -2367,6 +2367,21 @@ def kinds(tag):
     return k
 
 
+def freeze_overblock(tag, p, n):
+    """Android 16: the watcher denies (fail-closed) for ~4 s when the shell app (same uid) freezes. Allowed when such a
+    freeze was logged in the last 10 s and the deny is gone within 10 s"""
+    o = adb("now=$(date +%s); logcat -d -v epoch -s Athena:W 2>/dev/null | grep -F 'frozen, watching networks again' | tail -1; echo NOW $now", 30)
+    m = re.search(r"^\s*(\d+)\.\d+ .*frozen", o, re.M); now = re.search(r"NOW (\d+)", o)
+    age = int(now.group(1)) - int(m.group(1)) if m and now else None
+    if age is None or age > 10:
+        return False, ""
+    for i in range(10):
+        time.sleep(1)
+        if kernel_want(p, kinds(f"{tag}-thaw"), n)[0]:
+            return True, f"; shell uid froze {age} s before (watcher re-registers, by design), released {i + 1} s later"
+    return False, f"; shell uid froze {age} s before, still denied 10 s later"
+
+
 def kernel_want(p, k, n):
     """the kernel state the split mechanisms give probe p (COMBO) with networks n"""
     v = set(k["per"].get(p, []))
@@ -2437,8 +2452,11 @@ def split_snap(tag, metered_wifi=False, ui=False, checks=True, n=None):
                       f"{'' if via == 'def' else ' (bound)'}", (not got.startswith("OPEN")) == want, f"{via}: {got}; kernel {k['per'].get(p)}",
                       expect="blocked" if want else "open")
             ok, what = kernel_want(p, k, n)
+            note = ""
+            if not ok and KIND[COMBO[p]] == "wifi" and "wifi" not in n:
+                ok, note = freeze_overblock(tag, p, n)
             check(tag, f"{p} ({KIND[COMBO[p]]} blocked): kernel {what}", ok, f"{k['per'].get(p)} chain9={k['chain9']} chain8={k['chain8']} "
-                  f"get={k.get('get', {}).get(p)}", expect=what)
+                  f"get={k.get('get', {}).get(p)}{note}", expect=what)
     save("running")
     return rec
 
