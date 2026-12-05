@@ -2152,6 +2152,8 @@ def mstate(tag, net, ui=False, db=True):
     mt = metered_tokens(tag)
     r["net"] = net
     r["metered"] = {p: mt.get(str(uid_of(p)), []) for p in r["per"]}
+    c9 = {m.group(1) for m in re.finditer(r"^\s*(\d+) [^\n]*OEM_DENY_3_MATCH", open(os.path.join(OUT, "dump", f"m-{tag}-trafficcontroller.txt")).read(), re.M)}
+    r["chain9"] = {p: str(uid_of(p)) in c9 for p in r["per"]}
     log(f"M {tag} ({net}): metered {dict((p, v) for p, v in r['metered'].items() if v)}")
     return r
 
@@ -2170,8 +2172,8 @@ def m_checks(r, cell, pc_mobile=True):
         check(r["tag"], f"on {net}: the mobile-only app is {'blocked' if cell else 'open'}", m_blocked(r, "pc") == cell,
               f"pc {r['traffic'].get('pc')}", expect="pc " + ("blocked" if cell else "open"))
         check(r["tag"], "the mobile-only app has the metered deny and no chain-9 bit",
-              bool(r["metered"].get("pc")) and not r["per"]["pc"]["kernel_deny"],
-              f"pc metered {r['metered'].get('pc')} chain9 {r['per']['pc']['kernel_deny']}",
+              bool(r["metered"].get("pc")) and not r["chain9"]["pc"],
+              f"pc metered {r['metered'].get('pc')} chain9 {r['chain9']['pc']}",
               expect="PENALTY_BOX(_ADMIN)_MATCH, no OEM_DENY_3_MATCH")
     check(r["tag"], "the both-networks app is not on the metered deny", not r["metered"].get("pb"),
           f"pb metered {r['metered'].get('pb')}", expect="pb only on chain 9")
