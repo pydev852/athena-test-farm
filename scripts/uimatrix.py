@@ -1,0 +1,684 @@
+#!/usr/bin/env python3
+"""uimatrix: screenshot tour of Athena's UI under one display/language/accessibility configuration per pass.
+
+usage: uimatrix.py --apk athena.apk --out DIR --job NAME [--build TAG]
+
+Each job runs a fixed list of passes (JOBS below). A pass:
+  1. resets the device settings, then applies the pass config (locale, force RTL, font scale, display size/density,
+     bold text, high-contrast text, dark mode, landscape, animation scales);
+  2. clears Athena's data (fresh first run) and opens it;
+  3. tour, free tier: home (first run), shield -> permission sheet -> "Use VPN" -> system dialogs (VPN consent,
+     notifications), home ON, home scrolled, an app's details, Settings and every sub-settings page (all pages of
+     each), Network > Manage IPs, DNS > Domain management, DNS > Custom blocklist (premium dialog), Behavior > Logs
+     switch (premium dialog), the premium row, the "Disable firewall" sheet;
+  4. tour, premium: premiumUnlocked + logs set in DataStore, Athena reopened: home, the menu sheet, Logs, a log entry,
+     Settings, DNS > Custom blocklist, Colors.
+Every screen: a screenshot (JPEG if Pillow is there) and a uiautomator dump, listed in result.json -> passes[].shots.
+Crashes/ANRs: logcat crash buffer and am_anr events per pass.
+"""
+import argparse, json, os, re, subprocess, sys, time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+PKG = "com.kin.athena"
+ACT = "com.kin.athena.presentation.MainActivity"
+S = json.load(open(os.path.join(HERE, "uistrings.json"), encoding="utf-8"))
+
+# pass config keys: name, locale (app locale, API 33+), rtl, font (font_scale), density, size ("WxH"), bold, contrast,
+# night (True/False/None), land, anim (animation scale)
+JOBS = {
+    "base": [dict(name="en-light-anim1", night=False, anim=1.0), dict(name="en-dark", night=True)],
+    "zh": [dict(name="zh-default", locale="zh-CN"), dict(name="zh-360x640", locale="zh-CN", size="720x1280", density=320)],
+    "de": [dict(name="de-default", locale="de-DE"), dict(name="de-320dp", locale="de-DE", size="640x1136", density=320)],
+    "rtl": [dict(name="rtl-portrait", rtl=True), dict(name="rtl-landscape", rtl=True, land=True)],
+    "a11y": [dict(name="font2-largest", font=2.0, density=540), dict(name="bold-contrast", bold=True, contrast=True)],
+    "api30": [dict(name="api30-default"), dict(name="api30-font13-largest", font=1.3, density=540)],
+    "fr": [dict(name="fr-default", locale="fr-FR"), dict(name="fr-landscape-dark", locale="fr-FR", land=True, night=True)],
+    "es": [dict(name="es-default", locale="es-ES"), dict(name="ptbr-default", locale="pt-BR")],
+    "smoke": [dict(name="smoke")],
+}
+
+ap = argparse.ArgumentParser()
+ap.add_argument("--apk", required=True)
+ap.add_argument("--out", required=True)
+ap.add_argument("--job", required=True)
+ap.add_argument("--build", default="")
+A = ap.parse_args()
+
+OUT = os.path.abspath(A.out)
+os.makedirs(OUT, exist_ok=True)
+TL = open(os.path.join(OUT, "timeline.txt"), "a")
+T0 = time.time()
+API = int(float(os.environ.get("FARM_API", "34").split("-")[0]))
+INFO = {"build": A.build, "api": API, "job": A.job, "cfg": os.environ.get("FARM_CFG"),
+        "gh_run": os.environ.get("GITHUB_RUN_ID"), "passes": []}
+try:
+    from PIL import Image
+except Exception:
+    Image = None
+
+
+def log(msg):
+    l = f"{time.time():.3f} {time.strftime('%H:%M:%S')} {msg}"
+    print(l, flush=True)
+    TL.write(l + "\n"); TL.flush()
+
+
+def adb(cmd, to=60):
+    try:
+        r = subprocess.run(["adb", "shell", cmd], capture_output=True, text=True, timeout=to, stdin=subprocess.DEVNULL)
+        return (r.stdout + r.stderr).replace("\r", "").strip()
+    except subprocess.TimeoutExpired:
+        return "TIMEOUT"
+
+
+def adbx(args, to=120, out=None):
+    try:
+        if out:
+            with open(out, "wb") as f:
+                return subprocess.run(["adb"] + args, stdout=f, stderr=subprocess.DEVNULL, timeout=to, stdin=subprocess.DEVNULL).returncode
+        r = subprocess.run(["adb"] + args, capture_output=True, text=True, timeout=to, stdin=subprocess.DEVNULL)
+        return (r.stdout + r.stderr).strip()
+    except subprocess.TimeoutExpired:
+        return "TIMEOUT"
+
+
+def root(cmd, to=60):
+    return adb("su 0 sh -c '" + cmd.replace("'", "'\\''") + "'", to)
+
+
+def save(status):
+    INFO["status"] = status
+    INFO["elapsed_s"] = round(time.time() - T0, 1)
+    json.dump(INFO, open(os.path.join(OUT, "result.json"), "w"), indent=1, ensure_ascii=False)
+
+
+# ---------------- strings ----------------
+LOC = ["en"]
+
+
+def st(key):
+    """The key's text in the pass locale, plus English (fallback when a translation is missing)."""
+    d = S.get(key, {})
+    out = []
+    for l in LOC + ["en"]:
+        if d.get(l) and d[l] not in out:
+            out.append(d[l])
+    return out
+
+
+# ---------------- UI helpers ----------------
+W = [1080]; H = [2400]
+
+
+def screen_size():
+    o = adb("wm size"); m = re.findall(r"(\d+)x(\d+)", o)
+    w, h = (int(m[-1][0]), int(m[-1][1])) if m else (1080, 2400)
+    rot = adb("dumpsys input 2>/dev/null | grep -m1 -E 'SurfaceOrientation|orientation='")
+    if re.search(r"SurfaceOrientation: [13]|orientation=[13]", rot):
+        w, h = h, w
+    W[0], H[0] = w, h
+
+
+def focus():
+    return adb("dumpsys window 2>/dev/null | grep -m1 mCurrentFocus")
+
+
+def parse(x):
+    nodes = []
+    for m in re.finditer(r"<node ([^>]*?)/?>", x):
+        a = dict(re.findall(r'([\w-]+)="([^"]*)"', m.group(1)))
+        b = re.match(r"\[(-?\d+),(-?\d+)\]\[(-?\d+),(-?\d+)\]", a.get("bounds", ""))
+        if b:
+            a["b"] = tuple(int(v) for v in b.groups())
+            nodes.append(a)
+    return nodes
+
+
+def dump(path=None):
+    for i in range(3):
+        o = adb("uiautomator dump /sdcard/ui.xml 2>&1", 40)
+        if "dumped" in o:
+            break
+        log(f"uiautomator dump failed: {o[-120:]}"); time.sleep(1.5)
+    x = adb("cat /sdcard/ui.xml", 30)
+    adb("rm -f /sdcard/ui.xml")
+    if path:
+        open(path, "w", encoding="utf-8").write(x + "\n")
+    return parse(x)
+
+
+def unesc(s):
+    return s.replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", '"').replace("&#10;", "\n").replace("&apos;", "'")
+
+
+def label(n):
+    return unesc(n.get("text") or n.get("content-desc") or "").strip()
+
+
+def find(nodes, texts, exact=False, pkg=PKG):
+    """First node whose text/desc equals (or starts with) one of texts. Exact matches win."""
+    for t in texts:
+        for n in nodes:
+            if pkg and n.get("package") != pkg:
+                continue
+            if label(n).lower() == t.lower():
+                return n
+    if exact:
+        return None
+    for t in texts:
+        for n in nodes:
+            if pkg and n.get("package") != pkg:
+                continue
+            if label(n).lower().startswith(t.lower()) and len(t) >= 2:
+                return n
+    return None
+
+
+def tapn(n, why):
+    x1, y1, x2, y2 = n["b"]
+    adb(f"input tap {(x1 + x2) // 2} {(y1 + y2) // 2}")
+    log(f"TAP {why} '{label(n)[:40]}' at {(x1 + x2) // 2},{(y1 + y2) // 2}")
+
+
+def back(why=""):
+    adb("input keyevent KEYCODE_BACK"); log(f"BACK {why}"); time.sleep(SETTLE[0])
+
+
+def swipe_up():
+    x = W[0] // 2
+    adb(f"input swipe {x} {int(H[0] * 0.72)} {x} {int(H[0] * 0.30)} 350"); time.sleep(SETTLE[0])
+
+
+def swipe_down(n=1):
+    x = W[0] // 2
+    for _ in range(n):
+        adb(f"input swipe {x} {int(H[0] * 0.30)} {x} {int(H[0] * 0.80)} 200")
+    time.sleep(SETTLE[0])
+
+
+SETTLE = [1.2]
+P = {}   # current pass record
+SEEN = {}
+
+
+def shot(name, nodes_needed=True):
+    """Screenshot + dump of the current screen as <pass>/<nn>-<name>."""
+    i = len(P["shots"])
+    base = f"{i:02d}-{name}"
+    d = P["dir"]
+    time.sleep(0.4)
+    png = os.path.join(d, base + ".png")
+    adbx(["exec-out", "screencap", "-p"], 60, png)
+    f = base + ".png"
+    if Image is not None and os.path.exists(png):
+        try:
+            im = Image.open(png).convert("RGB")
+            im.save(os.path.join(d, base + ".jpg"), quality=82)
+            os.remove(png); f = base + ".jpg"
+        except Exception as e:
+            log(f"jpeg: {e}")
+    nodes = dump(os.path.join(d, base + ".xml"))
+    fo = focus()
+    alive = adb(f"pidof {PKG}")
+    rec = {"name": name, "file": f, "xml": base + ".xml", "focus": fo, "pid": alive, "t": round(time.time() - T0, 1),
+           "texts": [label(n)[:80] for n in nodes if label(n)][:60]}
+    P["shots"].append(rec)
+    log(f"SHOT {P['name']}/{base} focus={fo[-70:]} pid={alive} texts={rec['texts'][:12]}")
+    save("running")
+    return nodes
+
+
+def ensure_app():
+    if PKG not in focus():
+        log("Athena not in front: relaunch")
+        adb(f"am start -W -n {PKG}/{ACT}", 60); time.sleep(3)
+
+
+def top_buttons(nodes):
+    """Clickable Athena nodes in the top bar, sorted from the start side."""
+    c = [n for n in nodes if n.get("clickable") == "true" and n.get("package") == PKG and n["b"][1] < H[0] * 0.25
+         and (n["b"][2] - n["b"][0]) < W[0] * 0.3 and (n["b"][3] - n["b"][1]) < H[0] * 0.15]
+    c.sort(key=lambda n: n["b"][0], reverse=bool(P.get("cfg", {}).get("rtl")))
+    return c
+
+
+def pages(name, maxp=5):
+    """Shot of the current screen and of every page below it (stops when the dump stops changing)."""
+    nodes = shot(name)
+    prev = [label(n) for n in nodes]
+    for p in range(2, maxp + 1):
+        swipe_up()
+        nodes = shot(f"{name}-p{p}")
+        cur = [label(n) for n in nodes]
+        if cur == prev:
+            P["shots"][-1]["dup"] = True
+            break
+        prev = cur
+    swipe_down(6)
+    return nodes
+
+
+def find_scroll(keys, tries=6, exact=False):
+    texts = []
+    for k in keys:
+        texts += st(k) if not k.startswith("=") else [k[1:]]
+    for i in range(tries):
+        nodes = dump()
+        n = find(nodes, texts, exact)
+        if n:
+            return n
+        swipe_up()
+    log(f"NOT FOUND {keys} {texts}")
+    P["missing"].append(keys[0])
+    return None
+
+
+def system_dialogs(rounds=8, tag="sys"):
+    """Answers VPN consent, runtime permission and battery dialogs (shot of each first)."""
+    for r in range(rounds):
+        f = focus()
+        nodes = dump()
+        if "com.android.vpndialogs" in f or any(n.get("package") == "com.android.vpndialogs" for n in nodes):
+            shot(f"{tag}-vpn-consent")
+            n = next((n for n in nodes if n.get("resource-id") == "android:id/button1"), None) or find(nodes, ["OK", "Allow"], pkg=None)
+            if n: tapn(n, "vpn consent")
+        elif "permissioncontroller" in f or "GrantPermissions" in f:
+            shot(f"{tag}-permission")
+            n = next((n for n in nodes if n.get("resource-id", "").endswith("permission_allow_button")), None) \
+                or next((n for n in nodes if n.get("resource-id", "").endswith("permission_allow_foreground_only_button")), None)
+            if n: tapn(n, "permission allow")
+        elif "RequestIgnoreBatteryOptimizations" in f or ("com.android.settings" in f and "Battery" in f):
+            shot(f"{tag}-battery")
+            n = next((n for n in nodes if n.get("resource-id") == "android:id/button1"), None)
+            if n: tapn(n, "battery allow")
+        elif any("isn't responding" in label(n) or "keeps stopping" in label(n) for n in nodes):
+            shot(f"{tag}-anr-or-crash")
+            P["events"].append("system ANR/crash dialog: " + "; ".join(label(n) for n in nodes if label(n))[:300])
+            n = find(nodes, ["Wait", "Close app", "Close"], pkg=None)
+            if n: tapn(n, "anr/crash dialog")
+        else:
+            return
+        time.sleep(2)
+
+
+def vpn_up():
+    return "tun" in adb("ip -o -4 addr show 2>/dev/null | grep tun")
+
+
+# ---------------- settings ----------------
+def setting(ns, k, v):
+    if v is None:
+        adb(f"settings delete {ns} {k}")
+    else:
+        adb(f"settings put {ns} {k} {v}")
+
+
+def reset_device():
+    adb("wm size reset; wm density reset")
+    setting("system", "font_scale", "1.0")
+    setting("secure", "font_weight_adjustment", None)
+    setting("secure", "high_text_contrast_enabled", "0")
+    setting("global", "debug.force_rtl", "0")
+    adb("setprop debug.force_rtl 0")
+    adb("cmd uimode night no")
+    setting("system", "accelerometer_rotation", "0")
+    setting("system", "user_rotation", "0")
+    for k in ("window_animation_scale", "transition_animation_scale", "animator_duration_scale"):
+        setting("global", k, "0")
+    if API >= 33:
+        adb(f"cmd locale set-app-locales {PKG} --locales ''")
+
+
+def apply(cfg):
+    if cfg.get("size"):
+        adb(f"wm size {cfg['size']}")
+    if cfg.get("density"):
+        adb(f"wm density {cfg['density']}")
+    if cfg.get("font"):
+        setting("system", "font_scale", str(cfg["font"]))
+    if cfg.get("bold"):
+        setting("secure", "font_weight_adjustment", "300")
+    if cfg.get("contrast"):
+        setting("secure", "high_text_contrast_enabled", "1")
+    if cfg.get("rtl"):
+        setting("global", "debug.force_rtl", "1")
+        adb("setprop debug.force_rtl 1")
+    if cfg.get("night") is not None:
+        adb("cmd uimode night " + ("yes" if cfg["night"] else "no"))
+    if cfg.get("land"):
+        setting("system", "user_rotation", "1")
+    a = cfg.get("anim", 0)
+    for k in ("window_animation_scale", "transition_animation_scale", "animator_duration_scale"):
+        setting("global", k, str(a))
+    SETTLE[0] = 2.5 if a else 1.2
+    time.sleep(3)
+    screen_size()
+    st_ = {"wm_size": adb("wm size"), "wm_density": adb("wm density"), "font_scale": adb("settings get system font_scale"),
+           "font_weight_adjustment": adb("settings get secure font_weight_adjustment"),
+           "high_text_contrast": adb("settings get secure high_text_contrast_enabled"),
+           "force_rtl": adb("settings get global debug.force_rtl") + "/" + adb("getprop debug.force_rtl"),
+           "night": adb("cmd uimode night"), "user_rotation": adb("settings get system user_rotation"),
+           "anim": adb("settings get global animator_duration_scale"), "screen_px": f"{W[0]}x{H[0]}"}
+    log(f"APPLIED {cfg} -> {st_}")
+    return st_
+
+
+# ---------------- DataStore (Preferences protobuf; as in shizuku.py) ----------------
+D = "/data/local/tmp/ui"
+
+
+def varint(b, i):
+    r = s = 0
+    while True:
+        c = b[i]; i += 1
+        r |= (c & 0x7F) << s; s += 7
+        if not c & 0x80:
+            return r, i
+
+
+def enc_varint(n):
+    o = bytearray()
+    while True:
+        c = n & 0x7F; n >>= 7
+        o.append(c | (0x80 if n else 0))
+        if not n:
+            return bytes(o)
+
+
+def pb_entries(b):
+    out = []; i = 0
+    while i < len(b):
+        tag, i = varint(b, i)
+        n, i = varint(b, i); e = b[i:i + n]; i += n
+        if tag >> 3 != 1:
+            continue
+        j = 0; k = v = None
+        while j < len(e):
+            t, j = varint(e, j); m, j = varint(e, j); x = e[j:j + m]; j += m
+            if t >> 3 == 1:
+                k = x.decode(errors="replace")
+            elif t >> 3 == 2:
+                v = x
+        out.append((k, v))
+    return out
+
+
+def pb_build(entries):
+    o = bytearray()
+    for k, v in entries:
+        kb = k.encode()
+        e = b"\x0a" + enc_varint(len(kb)) + kb + b"\x12" + enc_varint(len(v)) + v
+        o += b"\x0a" + enc_varint(len(e)) + e
+    return bytes(o)
+
+
+def ds_path():
+    return f"/data/data/{PKG}/files/datastore/settings.preferences_pb"
+
+
+def ds_set(changes):
+    adb(f"am force-stop {PKG}"); time.sleep(1)
+    root(f"mkdir -p {D}; cp {ds_path()} {D}/sp.cur && chmod 666 {D}/sp.cur")
+    lp = os.path.join(OUT, "sp.cur")
+    adbx(["pull", f"{D}/sp.cur", lp], 30)
+    b = open(lp, "rb").read() if os.path.exists(lp) else b""
+    ent = [(k, v) for k, v in pb_entries(b) if k not in changes]
+    for k, v in changes.items():
+        ent.append((k, b"\x08" + (b"\x01" if v else b"\x00")))
+    np = os.path.join(OUT, "sp.new"); open(np, "wb").write(pb_build(ent))
+    adbx(["push", np, f"{D}/sp.new"], 30)
+    o = root(f"am force-stop {PKG}; cat {D}/sp.new > {ds_path()} && restorecon {ds_path()}; am force-stop {PKG}")
+    log(f"DATASTORE {changes}: {o[-100:]} keys={[k for k, _ in ent]}")
+
+
+# ---------------- the tour ----------------
+def tour_free():
+    adb(f"am start -W -n {PKG}/{ACT}", 60); time.sleep(4 + SETTLE[0])
+    system_dialogs(3, "launch")
+    nodes = shot("home-first-run")
+    # shield (start side of the top bar)
+    tb = top_buttons(nodes)
+    log(f"top bar buttons: {[n.get('bounds') for n in tb]}")
+    if tb:
+        tapn(tb[0], "shield"); time.sleep(SETTLE[0] + 1)
+        nodes = shot("permission-sheet")
+        n = find(nodes, st("method_use_vpn"))
+        if not n:
+            swipe_up(); nodes = shot("permission-sheet-scrolled"); n = find(nodes, st("method_use_vpn"))
+        if n:
+            tapn(n, "Use VPN"); time.sleep(2)
+            for _ in range(4):
+                system_dialogs(6, "start")
+                if vpn_up():
+                    break
+                time.sleep(2)
+                nodes = dump(); n = find(nodes, st("method_use_vpn"))
+                if n: tapn(n, "again")
+        else:
+            P["missing"].append("method_use_vpn")
+    P["vpn_up"] = vpn_up()
+    log(f"VPN up: {P['vpn_up']}")
+    ensure_app(); time.sleep(2)
+    system_dialogs(3, "home")
+    nodes = shot("home-on")
+    swipe_up(); shot("home-scrolled"); swipe_down(3)
+    # an app's details: first app row (wide clickable in the list area)
+    nodes = dump()
+    rows = [n for n in nodes if n.get("clickable") == "true" and n.get("package") == PKG and n["b"][1] > H[0] * 0.15
+            and (n["b"][2] - n["b"][0]) > W[0] * 0.6 and (n["b"][3] - n["b"][1]) < H[0] * 0.2]
+    rows.sort(key=lambda n: n["b"][1])
+    if rows:
+        x1, y1, x2, y2 = rows[0]["b"]
+        x = x2 - (x2 - x1) // 4 if P["cfg"].get("rtl") else x1 + (x2 - x1) // 4
+        adb(f"input tap {x} {(y1 + y2) // 2}"); log(f"TAP first app row at {x},{(y1 + y2) // 2}"); time.sleep(SETTLE[0] + 1)
+        pages("details", 3)
+        back("details")
+    else:
+        P["missing"].append("app row")
+    ensure_app()
+    # the shield while ON: disable sheet
+    nodes = dump(); tb = top_buttons(nodes)
+    if tb and P["vpn_up"]:
+        tapn(tb[0], "shield (ON)"); time.sleep(SETTLE[0] + 0.5)
+        nodes = shot("disable-sheet")
+        n = find(nodes, st("common_cancel"))
+        if n: tapn(n, "cancel"); time.sleep(SETTLE[0])
+        else: back("disable sheet")
+    # settings (end side of the top bar)
+    ensure_app()
+    nodes = dump(); tb = top_buttons(nodes)
+    if len(tb) >= 2:
+        tapn(tb[-1], "settings button"); time.sleep(SETTLE[0] + 0.5)
+    settings_tour(premium=False)
+
+
+def open_settings_sub(key, name, extra=None):
+    swipe_down(6)
+    n = find_scroll([key])
+    if not n:
+        return
+    tapn(n, name); time.sleep(SETTLE[0] + 0.5)
+    pages(name)
+    if extra:
+        extra()
+    back(name)
+
+
+def network_extra():
+    n = find_scroll(["network_manage_ips"], 3)
+    if n:
+        tapn(n, "manage ips"); time.sleep(SETTLE[0] + 0.5); shot("network-manage-ips"); back("ips")
+
+
+def dns_extra():
+    n = find_scroll(["dns_domain_management_title"], 5)
+    if n:
+        tapn(n, "domain mgmt"); time.sleep(SETTLE[0] + 0.5); pages("dns-domain-management", 3); back("domains")
+    swipe_down(6)
+    n = find_scroll(["blocklist_custom"], 5)
+    if n:
+        tapn(n, "custom blocklist"); time.sleep(SETTLE[0] + 1); pages("dns-custom-blocklist", 2); back("custom blocklist")
+        if PKG in focus() and find(dump(), st("settings_dns"), exact=True) is None:
+            back("custom blocklist 2")
+    swipe_down(6)
+    n = find_scroll(["dns_auto_update_title"], 5)
+    if n:
+        tapn(n, "auto update"); time.sleep(SETTLE[0] + 0.5); shot("dns-auto-update-dialog"); back("auto update dialog")
+
+
+def behavior_extra():
+    swipe_down(6)
+    n = find_scroll(["common_logs"], 2)
+    if n and not P["premium"]:
+        tapn(n, "logs switch"); time.sleep(SETTLE[0] + 0.5); shot("behavior-logs-premium-dialog"); back("logs dialog")
+
+
+def colors_extra():
+    # language picker (API 33+ uses the system per-app picker; older: in-app dialog)
+    pass
+
+
+def privacy_extra():
+    pass
+
+
+def settings_tour(premium):
+    nodes = dump()
+    if find(nodes, st("common_settings"), exact=True) is None:
+        log("settings title not found after tap"); P["missing"].append("settings screen")
+    pre = "p-" if premium else ""
+    pages(pre + "settings", 4)
+    subs = [("settings_colors", "colors", None), ("settings_behavior", "behavior", behavior_extra),
+            ("settings_network", "network", network_extra), ("settings_dns", "dns", dns_extra),
+            ("settings_privacy", "privacy", privacy_extra), ("settings_notifications", "notifications", None),
+            ("about_title", "about", None)]
+    if premium:
+        subs = [("settings_dns", "dns", dns_extra), ("settings_behavior", "behavior", None)]
+    for key, name, extra in subs:
+        ensure_app()
+        open_settings_sub(key, pre + name, extra)
+    if not premium:
+        swipe_down(6)
+        n = find_scroll(["premium_lifetime"], 2)
+        if n:
+            tapn(n, "premium row"); time.sleep(4); system_dialogs(2, "premium"); shot("premium-row-tapped")
+            if PKG not in focus():
+                back("premium")
+    ensure_app()
+    back("settings")
+
+
+def tour_premium():
+    ds_set({"premiumUnlocked": True, "logs": True})
+    for i in range(3):
+        adb("ping -c 2 -W 2 1.1.1.1 >/dev/null 2>&1; ping -c 1 -W 2 example.com >/dev/null 2>&1", 30)
+    adb(f"am start -W -n {PKG}/{ACT}", 60); time.sleep(4 + SETTLE[0])
+    system_dialogs(3, "premium-launch")
+    if not vpn_up():
+        nodes = dump(); tb = top_buttons(nodes)
+        if tb:
+            tapn(tb[0], "shield (premium relaunch)"); time.sleep(3); system_dialogs(4, "premium-start")
+    for i in range(2):
+        adb("ping -c 2 -W 2 1.1.1.1 >/dev/null 2>&1; ping -c 1 -W 2 example.com >/dev/null 2>&1", 30)
+    nodes = shot("p-home")
+    tb = top_buttons(nodes)
+    if len(tb) >= 2:
+        tapn(tb[-1], "menu button"); time.sleep(SETTLE[0] + 0.5)
+        nodes = shot("p-menu-sheet")
+        n = find(nodes, st("common_logs"), exact=True)
+        if n:
+            tapn(n, "logs"); time.sleep(SETTLE[0] + 1)
+            nodes = pages("p-logs", 3)
+            rows = [n for n in nodes if n.get("clickable") == "true" and n.get("package") == PKG and n["b"][1] > H[0] * 0.15
+                    and (n["b"][2] - n["b"][0]) > W[0] * 0.6]
+            rows.sort(key=lambda n: n["b"][1])
+            if rows:
+                tapn(rows[0], "first log row"); time.sleep(SETTLE[0] + 0.5); pages("p-log-detail", 2); back("log detail")
+            back("logs")
+        else:
+            P["missing"].append("menu logs"); back("menu")
+        ensure_app()
+        nodes = dump(); tb = top_buttons(nodes)
+        tapn(tb[-1], "menu button"); time.sleep(SETTLE[0] + 0.5)
+        nodes = dump(); n = find(nodes, st("common_settings"), exact=True)
+        if n:
+            tapn(n, "settings"); time.sleep(SETTLE[0] + 0.5)
+            settings_tour(premium=True)
+        else:
+            back("menu")
+
+
+def logcat_pass(tag):
+    p = os.path.join(P["dir"], "logcat-crash.txt")
+    adbx(["logcat", "-d", "-v", "time", "-b", "crash"], 60, p)
+    ev = adbx(["logcat", "-d", "-v", "time", "-b", "events", "-e", "am_anr|am_crash|am_proc_died.*athena"], 60)
+    main = adbx(["logcat", "-d", "-v", "time", "-b", "main,system", "-e", "FATAL|ANR in|AndroidRuntime|com.kin.athena.*(Exception|Error)"], 60)
+    open(os.path.join(P["dir"], "logcat-events.txt"), "w").write(ev + "\n\n" + main[-20000:] + "\n")
+    crash = open(p, errors="replace").read() if os.path.exists(p) else ""
+    P["crash_lines"] = [l for l in crash.splitlines() if "com.kin.athena" in l or "FATAL" in l][:40]
+    P["anr"] = [l for l in ev.splitlines() if "am_anr" in l][:10]
+    P["app_crash"] = [l for l in ev.splitlines() if "am_crash" in l][:10]
+    adb("logcat -c -b all")
+
+
+def run_pass(cfg):
+    global P
+    P = {"name": cfg["name"], "cfg": cfg, "shots": [], "missing": [], "events": [], "premium": False}
+    P["dir"] = os.path.join(OUT, cfg["name"])
+    os.makedirs(P["dir"], exist_ok=True)
+    INFO["passes"].append(P)
+    LOC[:] = [cfg.get("locale", "en").replace("-DE", "").replace("-ES", "").replace("-FR", "")]
+    log(f"===== PASS {cfg['name']} {cfg} loc={LOC}")
+    adb("logcat -c -b all")
+    adb(f"am force-stop {PKG}; pm clear {PKG}", 60)
+    reset_device()
+    P["device"] = apply(cfg)
+    if cfg.get("locale"):
+        if API >= 33:
+            P["locale_set"] = adb(f"cmd locale set-app-locales {PKG} --locales {cfg['locale']}") or "ok"
+            P["locale_get"] = adb(f"cmd locale get-app-locales {PKG}")
+        else:
+            P["locale_set"] = "unsupported below API 33"
+    try:
+        tour_free()
+    except Exception as e:
+        import traceback
+        P["error_free"] = traceback.format_exc()[-1500:]; log("ERROR " + P["error_free"])
+    P["premium"] = True
+    try:
+        tour_premium()
+    except Exception as e:
+        import traceback
+        P["error_premium"] = traceback.format_exc()[-1500:]; log("ERROR " + P["error_premium"])
+    logcat_pass(cfg["name"])
+    adb(f"am force-stop {PKG}")
+    save("running")
+
+
+def main():
+    log(f"api={API} job={A.job}")
+    adb("mkdir -p " + D)
+    o = adbx(["install", "-r", A.apk], 240)
+    log(f"install: {o[-200:]}")
+    INFO["install"] = o[-200:]
+    INFO["device"] = {"model": adb("getprop ro.product.model"), "release": adb("getprop ro.build.version.release"),
+                      "wm_size": adb("wm size"), "wm_density": adb("wm density")}
+    for cfg in JOBS[A.job]:
+        run_pass(cfg)
+    reset_device()
+    adb(f"am force-stop {PKG}")
+    save("ok")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception:
+        import traceback
+        INFO["error"] = traceback.format_exc()[-3000:]
+        log("FATAL " + INFO["error"])
+        try:
+            reset_device()
+        except Exception:
+            pass
+        save("error")

@@ -1,0 +1,2656 @@
+{
+"about_build_type": {
+"de": "Versionstyp",
+"en": "Build type",
+"es": "Tipo de compilación",
+"fr": "Type de build",
+"pt-BR": "Tipo de compilação",
+"zh-CN": "构建类型"
+},
+"about_discord": {
+"de": "Discord",
+"en": "Discord",
+"es": "Descartar",
+"fr": "Discord",
+"pt-BR": "Discord",
+"zh-CN": "Discord"
+},
+"about_email": {
+"de": "E-Mail",
+"en": "Email",
+"es": "Correo electrónico",
+"fr": "Courriel",
+"pt-BR": "E-mail",
+"zh-CN": "邮箱"
+},
+"about_feature": {
+"de": "Funktionsanfrage",
+"en": "Feature Request",
+"es": "Solicitud de función",
+"fr": "Demande de fonctionnalité",
+"pt-BR": "Solicitação de recurso",
+"zh-CN": "功能请求"
+},
+"about_instagram": {
+"de": "Instagram - Schnellster Support",
+"en": "Instagram - Fastest Support",
+"es": "Instagram - Soporte más rápido",
+"fr": "Instagram - Support le plus rapide",
+"pt-BR": "Instagram - Suporte mais rápido",
+"zh-CN": "Instagram - 最快速的支持"
+},
+"about_latest_release": {
+"de": "Neueste Version",
+"en": "Latest Release",
+"es": "Último lanzamiento",
+"fr": "Dernière version",
+"pt-BR": "Lançamento mais recente",
+"zh-CN": "最新发布"
+},
+"about_maintained_by": {
+"de": "Verwaltet von",
+"en": "Maintained by",
+"es": "Mantenida por",
+"fr": "Maintenu par",
+"pt-BR": "Mantido por",
+"zh-CN": "维护者"
+},
+"about_rate_app": {
+"de": "App bewerten",
+"en": "Rate App",
+"es": "Califica la app",
+"fr": "Noter l'app",
+"pt-BR": "Avalie o App",
+"zh-CN": "评价应用"
+},
+"about_rate_desc": {
+"de": "Bewerte uns im Play Store",
+"en": "Rate us on the Play Store",
+"es": "Califícanos en Play Store",
+"fr": "Évaluez-nous sur le Play Store",
+"pt-BR": "Avalie-nos na Play Store",
+"zh-CN": "在 Play 商店评价"
+},
+"about_source_code": {
+"de": "Quellcode",
+"en": "Source Code",
+"es": "Código fuente",
+"fr": "Code Source",
+"pt-BR": "Código Fonte",
+"zh-CN": "源代码"
+},
+"about_title": {
+"de": "Über",
+"en": "About",
+"es": "Acerca de",
+"fr": "A propos",
+"pt-BR": "Sobre",
+"zh-CN": "关于"
+},
+"about_translate": {
+"de": "Hilf beim Übersetzen",
+"en": "Help Translate",
+"es": "Ayuda a traducir",
+"fr": "Aide à la traduction",
+"pt-BR": "Ajude a traduzir",
+"zh-CN": "帮助翻译"
+},
+"about_translate_desc": {
+"de": "Übersetzungen beitragen",
+"en": "Contribute translations",
+"es": "Contribuir con traducciones",
+"fr": "Contribuer aux traductions",
+"pt-BR": "Contribuir com traduções",
+"zh-CN": "贡献翻译"
+},
+"about_translator": {
+"de": "Übersetzer",
+"en": "Translator",
+"es": "Traductor",
+"fr": "Traducteur",
+"pt-BR": "Tradutor",
+"zh-CN": "译者"
+},
+"about_verified_build": {
+"de": "Als offizielle Version verifiziert!",
+"en": "Verified as official build!",
+"es": "¡Verificada como versión oficial!",
+"fr": "Version officielle vérifiée !",
+"pt-BR": "Compilação oficial verificada!",
+"zh-CN": "已验证为官方构建！"
+},
+"about_your_name": {
+"de": "Vexzure99",
+"en": "Vexzure99",
+"es": "Vexzure99",
+"fr": "Vexzure99",
+"pt-BR": "Vexzure99",
+"zh-CN": "Vexzure99"
+},
+"backup_export": {
+"de": "Exportiere Sicherung",
+"en": "Export Backup",
+"es": "Exportar copia de seguridad",
+"fr": "Export Backup",
+"zh-CN": "导出备份"
+},
+"backup_export_desc": {
+"de": "Sichere Einstellungen, Domains und Sperrlisten",
+"en": "Backup settings, domains, and blocklists",
+"es": "Copia de seguridad de configuraciones, dominios y listas de bloqueo",
+"fr": "Sauvegarde des paramètres, domaines et listes de blocage",
+"zh-CN": "备份设置、域名和屏蔽列表"
+},
+"backup_export_failed": {
+"de": "Sicherungswiederherstellung fehlgeschlagen: %s",
+"en": "Backup export failed: %s",
+"es": "Error en la exportación de copia de seguridad: %s",
+"fr": "Échec de l'export de sauvegarde : %s",
+"zh-CN": "备份导出失败：%s"
+},
+"backup_export_success": {
+"de": "Sicherung erfolgreich exportiert",
+"en": "Backup exported successfully",
+"es": "Copia de seguridad exportada existosamente",
+"fr": "Sauvegarde exportée avec succès",
+"zh-CN": "备份导出成功"
+},
+"backup_import": {
+"de": "Importire Sicherung",
+"en": "Import Backup",
+"es": "Importar copia de seguridad",
+"fr": "Importation de sauvegarde",
+"zh-CN": "导入备份"
+},
+"backup_import_desc": {
+"de": "Stelle von einer vorherigen Sicherung wieder her",
+"en": "Restore from a previous backup",
+"es": "Restaurar a partir de una copia de seguridad anterior",
+"fr": "Restauration à partir d'une sauvegarde précédente",
+"zh-CN": "从先前备份恢复"
+},
+"backup_import_failed": {
+"de": "Sicherungswiederherstellung fehlgeschlagen: %s",
+"en": "Backup import failed: %s",
+"es": "Error en la importación de copia de seguridad: %s",
+"fr": "Échec de l'importation de sauvegarde : %s",
+"zh-CN": "备份导入失败：%s"
+},
+"backup_import_success": {
+"de": "Sicherung erfolgreich wiederhergestellt",
+"en": "Backup imported successfully",
+"es": "Copia de seguridad importada exitosamente",
+"fr": "Sauvegarde importée avec succès",
+"zh-CN": "备份导入成功"
+},
+"backup_option_applications": {
+"en": "App Rules",
+"es": "Reglas de App",
+"fr": "Règles d'applications",
+"zh-CN": "应用规则"
+},
+"backup_option_blocklists": {
+"en": "Blocklists",
+"es": "Listado de bloqueos",
+"fr": "Listes de blocage",
+"zh-CN": "屏蔽列表"
+},
+"backup_option_domains": {
+"en": "Custom Domains",
+"es": "Dominios Personales",
+"fr": "Domaines personnalisés",
+"zh-CN": "自定义域名"
+},
+"backup_option_settings": {
+"en": "Settings",
+"es": "Ajustes",
+"fr": "Paramètres",
+"zh-CN": "设置"
+},
+"backup_selection_description": {
+"en": "Select what to include in the backup",
+"fr": "Sélectionnez ce qu'inclure dans la sauvegarde",
+"zh-CN": "选择要备份的内容"
+},
+"behavior_block_cellular_default": {
+"de": "Mobilfunk standardmäßig blockieren",
+"en": "Block Cellular by default",
+"es": "Bloquear datos móviles por defecto",
+"fr": "Bloquer les données mobiles par défaut",
+"pt-BR": "Bloquear dados do celular por padrão",
+"zh-CN": "默认阻止移动网络"
+},
+"behavior_block_cellular_default_desc": {
+"de": "Neue Apps werden standardmäßig über Mobilfunk blockiert",
+"en": "New apps blocked on cellular by default",
+"es": "Bloquear datos móviles de aplicaciones nuevas por defecto",
+"fr": "Bloquer les nouvelles apps sur les données mobiles par défaut",
+"pt-BR": "Novos aplicativos bloqueados em dados móveis por padrão",
+"zh-CN": "默认阻止新应用通过移动网络连接"
+},
+"behavior_block_wifi_default": {
+"de": "WLAN standardmäßig blockieren",
+"en": "Block Wi-Fi by default",
+"es": "Bloquear Wi-Fi por defecto",
+"fr": "Bloquer le Wi-Fi par défaut",
+"pt-BR": "Bloquear Wi-Fi por padrão",
+"zh-CN": "默认阻止 Wi-Fi"
+},
+"behavior_block_wifi_default_desc": {
+"de": "Neue Apps werden standardmäßig über WLAN blockiert",
+"en": "New apps blocked on Wi-Fi by default",
+"es": "Bloquear Wi-Fi de aplicaciones nuevas por defecto",
+"fr": "Nouvelles apps bloquées sur Wi-Fi par défaut",
+"pt-BR": "Novos aplicativos bloqueados no Wi-Fi por padrão",
+"zh-CN": "默认阻止新应用通过 Wi-Fi 连接"
+},
+"behavior_logs_desc": {
+"de": "Protokollierung von Verbindungen aktivieren",
+"en": "Enable logging connections",
+"fr": "Activer la journalisation des connexions",
+"pt-BR": "Ativar registro de conexões",
+"zh-CN": "启用连接日志记录"
+},
+"behavior_notify_install": {
+"de": "Bei Installation benachrichtigen",
+"en": "Notify on install",
+"es": "Notificar al instalar",
+"fr": "Notifier à l’installation",
+"pt-BR": "Notificar na instalação",
+"zh-CN": "安装通知"
+},
+"behavior_notify_install_desc": {
+"de": "Benachrichtigung anzeigen, wenn Apps installiert werden",
+"en": "Show notification when apps are installed",
+"es": "Mostrar notificación cuando son instaladas las aplicaciones",
+"fr": "Notifier lors de l’installation des applications",
+"pt-BR": "Mostrar notificação quando os aplicativos forem instalados",
+"zh-CN": "应用安装后显示通知"
+},
+"behavior_permanent_notification": {
+"de": "Dauerhafte Benachrichtigung",
+"en": "Permanent Notification",
+"es": "Notificación permanente",
+"fr": "Notification Permanente",
+"pt-BR": "Notificação Permanente",
+"zh-CN": "常驻通知"
+},
+"behavior_permanent_notification_desc": {
+"de": "Benachrichtigungen stumm und nicht farbig anzeigen",
+"en": "Make notification silent and not colored",
+"es": "Hacer que las notificaciones sean silenciosas y sin color",
+"fr": "Rendre la notification silencieuse et sans couleur",
+"pt-BR": "Tornar a notificação silenciosa e sem cores",
+"zh-CN": "将通知设为静音且无颜色"
+},
+"behavior_root_disabled_message": {
+"de": "Bitte deaktiviere zuerst die Firewall, um die Root-Einstellungen zu ändern.",
+"en": "Please disable the Firewall first to change root settings.",
+"fr": "Désactivez d’abord le pare-feu pour changer les paramètres root.",
+"pt-BR": "Por favor, desative o firewall primeiro para alterar as configurações de root.",
+"zh-CN": "请先禁用防火墙以更改 Root 设置。"
+},
+"behavior_shizuku_needs_android13": {
+"en": "Needs Android 13 or newer"
+},
+"behavior_shizuku_networks": {
+"en": "Shizuku mode can't separate Wi-Fi and mobile data: an app blocked on either is blocked on both"
+},
+"behavior_show_offline_apps": {
+"de": "Offline-Apps anzeigen",
+"en": "Show Offline Apps",
+"es": "Mostrar aplicaciones sin conexión",
+"fr": "Afficher apps hors ligne",
+"pt-BR": "Mostrar Aplicativos Offline",
+"zh-CN": "显示离线应用"
+},
+"behavior_show_offline_apps_desc": {
+"de": "Apps ohne Netzwerkberechtigung anzeigen",
+"en": "Display apps without network permission",
+"es": "Mostrar aplicaciones sin permiso de red",
+"fr": "Afficher les apps sans permission réseau",
+"pt-BR": "Mostrar aplicativos sem permissão de rede",
+"zh-CN": "显示无需网络权限的应用"
+},
+"behavior_show_system_apps": {
+"de": "System-Apps anzeigen",
+"en": "Show System Apps",
+"es": "Mostrar aplicaciones del sistema",
+"fr": "Afficher les applications système",
+"pt-BR": "Mostrar Aplicativos do Sistema",
+"zh-CN": "显示系统应用"
+},
+"behavior_show_system_apps_desc": {
+"de": "System-Apps in der App-Liste anzeigen",
+"en": "Display system apps in app list",
+"es": "Mostrar las aplicaciones del sistema en la lista de aplicaciones",
+"fr": "Afficher apps système dans la liste",
+"pt-BR": "Mostrar aplicativos do sistema na lista",
+"zh-CN": "在应用列表中显示系统应用"
+},
+"behavior_start_on_boot": {
+"de": "Beim Start starten",
+"en": "Start on Boot",
+"fr": "Lancement automatique au démarrage",
+"pt-BR": "Começar na Inicialização",
+"zh-CN": "开机启动"
+},
+"behavior_start_on_boot_desc": {
+"de": "­Firewall beim Start des Geräts starten",
+"en": "Start firewall when device boots",
+"fr": "Démarrer le pare-feu au démarrage de l'appareil",
+"pt-BR": "Iniciar o firewall quando o dispositivo ligar",
+"zh-CN": "设备启动时启动防火墙"
+},
+"behavior_use_root": {
+"de": "Root verwenden",
+"en": "Use Root",
+"es": "Utilizar Raíz",
+"fr": "Utiliser Root",
+"pt-BR": "Usar Root",
+"zh-CN": "使用 Root"
+},
+"behavior_use_root_desc": {
+"de": "Verwende die Root-Methode für die Firewall",
+"en": "Use root method for firewall",
+"es": "Utilizar método raíz para cortafuegos",
+"fr": "Utiliser la méthode root pour le pare-feu",
+"pt-BR": "Usar método root para o firewall",
+"zh-CN": "使用 Root 方法启用防火墙"
+},
+"behavior_use_shizuku": {
+"de": "Shizuku verwenden",
+"en": "Use Shizuku",
+"es": "Utilizar Shizuku",
+"fr": "Utiliser Shizuku",
+"pt-BR": "Usar Shizuku",
+"zh-CN": "使用 Shizuku"
+},
+"behavior_use_shizuku_desc": {
+"de": "Verwende Shizuku für die Firewall",
+"en": "Use Shizuku for firewall",
+"es": "Utiliza Shizuku para cortafuegos",
+"fr": "Utiliser Shizuku pour le pare-feu",
+"pt-BR": "Usar Shizuku para o firewall",
+"zh-CN": "使用 Shizuku 启用防火墙"
+},
+"blocklist_add": {
+"de": "Benutzerdefinierte Blockliste hinzufügen",
+"en": "Add Custom Blocklist",
+"es": "Añadir lista de bloqueo",
+"fr": "Ajouter une liste de blocage personnalisée",
+"pt-BR": "Adicionar lista de bloqueio personalizada",
+"zh-CN": "添加自定义屏蔽列表"
+},
+"blocklist_category": {
+"de": "Kategorie",
+"en": "Category",
+"es": "Categoría",
+"fr": "Categorie",
+"pt-BR": "Categoria",
+"zh-CN": "类别"
+},
+"blocklist_custom": {
+"de": "Benutzerdefinierte Blockliste",
+"en": "Custom Blocklist",
+"es": "Lista de bloqueados personalizada",
+"fr": "Liste de blocage personnalisée",
+"pt-BR": "Lista de bloqueio personalizada",
+"zh-CN": "自定义屏蔽列表"
+},
+"blocklist_custom_desc": {
+"de": "Benutzerdefinierte Blockliste hinzufügen",
+"en": "Add custom blocklists",
+"es": "Añadir lista de bloqueados personalizada",
+"fr": "Ajouter des listes de blocage personnalisées",
+"pt-BR": "Adicionar listas de bloqueio personalizadas",
+"zh-CN": "添加自定义屏蔽列表"
+},
+"blocklist_delete_confirm": {
+"de": "Bist du sicher, dass du diese Blockliste löschen möchtest?",
+"en": "Are you sure you want to delete this blocklist?",
+"es": "¿Estás segurx de que quieres eliminar esta lista de bloqueo?",
+"fr": "Êtes-vous sûr de vouloir supprimer cette liste de blocage ?",
+"pt-BR": "Tem certeza de que deseja excluir esta lista de bloqueio?",
+"zh-CN": "确定要删除此屏蔽列表吗？"
+},
+"blocklist_delete_title": {
+"de": "Blockliste löschen",
+"en": "Delete Blocklist",
+"es": "Eliminar lista de bloqueo",
+"fr": "Supprimer la liste de blocage",
+"pt-BR": "Excluir lista de bloqueio",
+"zh-CN": "删除屏蔽列表"
+},
+"blocklist_deselect_all": {
+"de": "Alle abwählen",
+"en": "Deselect All",
+"es": "Deseleccionar todo",
+"fr": "Désélectionner tout",
+"pt-BR": "Desselecionar Tudo",
+"zh-CN": "取消全选"
+},
+"blocklist_edit": {
+"de": "Blockliste bearbeiten",
+"en": "Edit Blocklist",
+"es": "Editar lista de bloqueo",
+"fr": "Modifier la liste de blocage",
+"pt-BR": "Editar lista de bloqueio",
+"zh-CN": "编辑屏蔽列表"
+},
+"blocklist_enter_url": {
+"de": "URL zur Validierung eingeben",
+"en": "Enter URL to validate",
+"es": "Introduzca la URL para validar",
+"fr": "Saisir l'URL à valider",
+"pt-BR": "Insira o URL para validar",
+"zh-CN": "输入要验证的 URL"
+},
+"blocklist_entries": {
+"de": "%d Einträge",
+"en": "%d entries",
+"es": "%d entradas",
+"fr": "%d entrées",
+"pt-BR": "%d entradas",
+"zh-CN": "%d 个条目"
+},
+"blocklist_error_no_domains": {
+"en": "No domains found in this list",
+"zh-CN": "此列表中未找到任何域名"
+},
+"blocklist_error_web_page": {
+"en": "This address is a web page, not a blocklist",
+"zh-CN": "此地址是网页，而非屏蔽列表"
+},
+"blocklist_found_urls": {
+"de": "%d gültige URLs gefunden",
+"en": "Found %d valid URLs",
+"es": "Se encontraron %d URLs válidas",
+"fr": "%d URLs valides trouvées",
+"pt-BR": "Foram encontradas %d URLs válidas",
+"zh-CN": "找到 %d 个有效 URL"
+},
+"blocklist_import_file": {
+"de": "Aus Datei importieren",
+"en": "Import from File",
+"es": "Importar desde archivo",
+"fr": "Importer depuis un fichier",
+"pt-BR": "Importar de arquivo",
+"zh-CN": "从文件导入"
+},
+"blocklist_import_multiple": {
+"de": "Mehrere importieren",
+"en": "Import Multiple",
+"es": "Importar varias",
+"fr": "Importation multiple",
+"pt-BR": "Importar Várias",
+"zh-CN": "批量导入"
+},
+"blocklist_import_presets": {
+"de": "Ausgewählte Voreinstellungen importieren",
+"en": "Import Selected Presets",
+"es": "Importar ajustes preestablecidos seleccionados",
+"fr": "Importer les préréglages sélectionnés",
+"pt-BR": "Importar predefinições selecionadas",
+"zh-CN": "导入所选预设"
+},
+"blocklist_import_selected": {
+"de": "Ausgewählte importieren (%1$d)",
+"en": "Import Selected (%1$d)",
+"es": "Importar seleccionadas (%1$d)",
+"fr": "Importer la sélection (%1$d)",
+"pt-BR": "Importar Seleção %1$d",
+"zh-CN": "导入所选内容（%1$d）"
+},
+"blocklist_import_title": {
+"de": "Mehrere Blocklisten importieren",
+"en": "Import Multiple Blocklists",
+"es": "Importar múltiples listas de bloqueo",
+"fr": "Importer plusieurs listes de blocage",
+"pt-BR": "Importar várias listas de bloqueio",
+"zh-CN": "批量导入屏蔽列表"
+},
+"blocklist_imported_category": {
+"de": "Importiert",
+"en": "Imported",
+"es": "Importada",
+"fr": "Importé",
+"pt-BR": "Importada",
+"zh-CN": "已导入"
+},
+"blocklist_name_placeholder": {
+"de": "Blocklistenname (optional)",
+"en": "Blocklist Name (Optional)",
+"es": "Nombre de la lista de bloqueo (Opcional)",
+"fr": "Nom de la liste de blocage (optionnel)",
+"pt-BR": "Nome da lista de bloqueio (opcional)",
+"zh-CN": "屏蔽列表名称（选填）"
+},
+"blocklist_no_lists": {
+"de": "Keine benutzerdefinierte Blockliste",
+"en": "No custom blocklists",
+"es": "Sin listas de bloqueo personalizadas",
+"fr": "Aucune liste de blocage personnalisée",
+"pt-BR": "Sem listas de bloqueio personalizadas",
+"zh-CN": "没有自定义屏蔽列表"
+},
+"blocklist_parsing": {
+"de": "URLs analysieren…",
+"en": "Parsing URLs…",
+"es": "Analizando URLs…",
+"fr": "Analyse des URLs…",
+"pt-BR": "Analisando URLs…",
+"zh-CN": "正在解析 URL…"
+},
+"blocklist_paste_placeholder": {
+"de": "URLs der Blocklisten hier einfügen…",
+"en": "Paste blocklist URLs here…",
+"es": "Pegue las URL de la lista de bloqueo aquí…",
+"fr": "Coller les URLs des listes de blocage ici…",
+"pt-BR": "Cole aqui os URLs da lista de bloqueio…",
+"zh-CN": "在此处粘贴屏蔽列表 URL…"
+},
+"blocklist_paste_urls": {
+"de": "URLs einfügen",
+"en": "Paste URLs",
+"es": "Pegar las URL",
+"fr": "Coller les URLs",
+"pt-BR": "Cole os URLs",
+"zh-CN": "粘贴 URL"
+},
+"blocklist_popular_presets": {
+"de": "Beliebte Voreinstellungslisten",
+"en": "Popular Preset Lists",
+"fr": "Listes prédéfinies populaires",
+"pt-BR": "Listas Populares Predefinidas",
+"zh-CN": "热门预设列表"
+},
+"blocklist_select_all": {
+"de": "Alle auswählen",
+"en": "Select All",
+"es": "Seleccionar todo",
+"fr": "Sélectionner tout",
+"pt-BR": "Selecionar Tudo",
+"zh-CN": "全选"
+},
+"blocklist_valid": {
+"de": "Gültige Blockliste",
+"en": "Valid blocklist",
+"es": "Lista de bloqueo válida",
+"fr": "Liste de blocage valide",
+"pt-BR": "Validar lista de bloqueio",
+"zh-CN": "有效的屏蔽列表"
+},
+"blocklist_validating": {
+"de": "Validieren…",
+"en": "Validating…",
+"es": "Validando…",
+"fr": "En cours de validation…",
+"pt-BR": "Validando…",
+"zh-CN": "正在验证…"
+},
+"blocklist_validation_failed": {
+"de": "Validierung fehlgeschlagen",
+"en": "Validation failed",
+"es": "Validación fallida",
+"fr": "Échec de la validation",
+"pt-BR": "Validação falhou",
+"zh-CN": "验证失败"
+},
+"colors_accent_color": {
+"de": "Akzent Farbe",
+"en": "Accent Color",
+"es": "Color de acento",
+"fr": "Couleur d'accent",
+"zh-CN": "强调色"
+},
+"colors_accent_color_desc": {
+"de": "Wähle eine eigene Akzent Frabe für das Design",
+"en": "Choose a custom accent color for the theme",
+"es": "Elija un color de acento personalizado para el tema",
+"fr": "Choisir une couleur d'accent personnalisée pour le thème",
+"zh-CN": "为主题选择自定义强调色"
+},
+"colors_amoled": {
+"de": "AMOLED-Farben",
+"en": "AMOLED Colors",
+"es": "Colores AMOLED",
+"fr": "Couleurs AMOLED",
+"pt-BR": "Cores AMOLED",
+"zh-CN": "AMOLED 配色"
+},
+"colors_amoled_desc": {
+"de": "Rein schwarzer Hintergrund",
+"en": "Pure black background",
+"es": "Fondo en blanco puro",
+"fr": "Fond noir pur",
+"pt-BR": "Fundo preto puro",
+"zh-CN": "纯黑背景"
+},
+"colors_dark_theme": {
+"de": "Dunkles Thema",
+"en": "Dark Theme",
+"es": "Tema oscuro",
+"fr": "Thème sombre",
+"pt-BR": "Tema escuro",
+"zh-CN": "深色主题"
+},
+"colors_dark_theme_desc": {
+"de": "Dunkles Thema verwenden",
+"en": "Use dark theme",
+"es": "Usar tema oscuro",
+"fr": "Utiliser le thème sombre",
+"pt-BR": "Usar tema escuro",
+"zh-CN": "使用深色主题"
+},
+"colors_dynamic": {
+"de": "Dynamische Farben",
+"en": "Dynamic Colors",
+"es": "Colores dinámicos",
+"fr": "Couleurs dynamiques",
+"pt-BR": "Cores dinâmicas",
+"zh-CN": "动态配色"
+},
+"colors_dynamic_desc": {
+"de": "Material You-Farben verwenden",
+"en": "Use Material You colors",
+"fr": "Utiliser les couleurs Material You",
+"pt-BR": "Usar cores do Material You",
+"zh-CN": "使用 Material You 配色"
+},
+"colors_dynamic_icons": {
+"de": "Dynamische Icons",
+"en": "Dynamic Icons",
+"es": "Íconos dinámicos",
+"fr": "Icônes dynamiques",
+"pt-BR": "Ícones dinâmicos",
+"zh-CN": "动态图标"
+},
+"colors_dynamic_icons_desc": {
+"de": "Thematische App-Icons",
+"en": "Themed app icons",
+"es": "Iconos de aplicaciones temáticos",
+"fr": "Icônes d'applications thématisées",
+"pt-BR": "ícones de aplicativos temáticos",
+"zh-CN": "主题化应用图标"
+},
+"colors_language": {
+"de": "Sprache",
+"en": "Language",
+"fr": "Langue",
+"pt-BR": "Linguagem",
+"zh-CN": "语言"
+},
+"colors_or_choose_custom": {
+"de": "Oder wähle eine eigene Farbe:",
+"en": "Or choose a custom color:",
+"es": "O elige un color personalizado:",
+"fr": "Ou choisissez une couleur personnalisée :",
+"zh-CN": "或选择自定义颜色："
+},
+"colors_select_accent_color": {
+"de": "Wähle eine Akzent Farbe",
+"en": "Select Accent Color",
+"es": "Seleccionar color de acento",
+"fr": "Sélectionner la couleur d'accent",
+"zh-CN": "选择强调色"
+},
+"colors_show_disable_dialog": {
+"de": "Deaktivieren-Dialog anzeigen",
+"en": "Show Disable Dialog",
+"fr": "Afficher la boîte de dialogue de désactivation",
+"pt-BR": "Mostrar caixa de diálogo de desativação",
+"zh-CN": "显示禁用对话框"
+},
+"colors_show_disable_dialog_desc": {
+"de": "Vor dem Deaktivieren der Firewall bestätigen",
+"en": "Confirm before disabling firewall",
+"es": "Confirmar antes de deshabilitar el firewall",
+"fr": "Confirmer avant de désactiver le pare-feu",
+"pt-BR": "Confirme antes de desativar o firewall",
+"zh-CN": "禁用防火墙前请确认"
+},
+"colors_system_language": {
+"de": "Systemsprache",
+"en": "System Language",
+"es": "Idioma de sistema",
+"fr": "Langue du système",
+"pt-BR": "Linguagem do sistema",
+"zh-CN": "系统语言"
+},
+"colors_system_theme": {
+"de": "System-Thema",
+"en": "System Theme",
+"es": "Tema del sistema",
+"fr": "Thème système",
+"pt-BR": "Tema do sistema",
+"zh-CN": "系统主题"
+},
+"colors_system_theme_desc": {
+"de": "System-Thema folgen",
+"en": "Follow system theme",
+"es": "Seguir tema del sistema",
+"fr": "Suivre le thème système",
+"pt-BR": "Seguir o tema do sistema",
+"zh-CN": "跟随系统主题"
+},
+"colors_use_system_colors": {
+"de": "Benutze Systemfarben (Hintergrundbild)",
+"en": "Use System Colors (Wallpaper)",
+"es": "Usar colores del sistema",
+"fr": "Utiliser les couleurs du système (papier peint)",
+"zh-CN": "使用系统配色（壁纸）"
+},
+"common_allow": {
+"de": "Erlauben",
+"en": "Allow",
+"es": "Permitir",
+"fr": "Autoriser",
+"pt-BR": "Permitir",
+"zh-CN": "允许"
+},
+"common_cancel": {
+"de": "Abbrechen",
+"en": "Cancel",
+"es": "Cancelar",
+"fr": "Annuler",
+"pt-BR": "Cancelar",
+"zh-CN": "取消"
+},
+"common_clear": {
+"de": "Leeren",
+"en": "Clear",
+"es": "Limpiar",
+"fr": "Effacer",
+"pt-BR": "Limpar",
+"zh-CN": "清除"
+},
+"common_confirm": {
+"en": "Confirm",
+"es": "Confirmar",
+"fr": "Confirmer",
+"zh-CN": "确认"
+},
+"common_delete": {
+"de": "Löschen",
+"en": "Delete",
+"es": "Borrar",
+"fr": "Supprimer",
+"pt-BR": "Deletar",
+"zh-CN": "删除"
+},
+"common_disable": {
+"de": "Deaktivieren",
+"en": "Disable",
+"es": "Deshabilitar",
+"fr": "Désactiver",
+"pt-BR": "Desabilitar",
+"zh-CN": "禁用"
+},
+"common_done": {
+"de": "Fertig",
+"en": "Done",
+"es": "Hecho",
+"fr": "Fait",
+"pt-BR": "Feito",
+"zh-CN": "完成"
+},
+"common_enable": {
+"de": "Aktivieren",
+"en": "Enable",
+"es": "Habilitar",
+"fr": "Activer",
+"pt-BR": "Habilitar",
+"zh-CN": "启用"
+},
+"common_logs": {
+"de": "Protokolle",
+"en": "Logs",
+"es": "Registros",
+"fr": "Journaux",
+"pt-BR": "Registros",
+"zh-CN": "日志"
+},
+"common_retry": {
+"de": "Erneut versuchen",
+"en": "Retry",
+"es": "Reintentar",
+"fr": "Réessayer",
+"pt-BR": "Tentar novamente",
+"zh-CN": "重试"
+},
+"common_search": {
+"de": "Suchen",
+"en": "Search",
+"es": "Buscar",
+"fr": "Recherche",
+"pt-BR": "Pesquisa",
+"zh-CN": "搜索"
+},
+"common_settings": {
+"de": "Einstellungen",
+"en": "Settings",
+"es": "Configuración",
+"fr": "Paramètres",
+"pt-BR": "Configurações",
+"zh-CN": "设置"
+},
+"debug_clear_hosts_desc": {
+"de": "Alle benutzerdefinierten Hosts entfernen",
+"en": "Remove all custom hosts",
+"fr": "Supprimer tous les hôtes personnalisés",
+"pt-BR": "Remover todos os hosts personalizados",
+"zh-CN": "移除所有自定义 hosts"
+},
+"debug_clear_hosts_title": {
+"de": "Hosts-Datei leeren",
+"en": "Clear hosts file",
+"es": "Vaciar archivo de los host",
+"fr": "Vider le fichier hosts",
+"pt-BR": "Limpar arquivo hosts",
+"zh-CN": "清除 hosts 文件"
+},
+"debug_delete_iptables": {
+"de": "Iptables-Kette löschen",
+"en": "Delete iptables chain",
+"fr": "Supprimer la chaîne iptables",
+"pt-BR": "Excluir cadeia de iptables",
+"zh-CN": "删除 iptables 链"
+},
+"debug_remove_hosts": {
+"de": "Alle Hosts entfernen",
+"en": "Remove all hosts",
+"es": "Quitar todos los hosts",
+"fr": "Supprimer tous les hôtes",
+"pt-BR": "Remover todos os hosts",
+"zh-CN": "移除所有 hosts"
+},
+"debug_title": {
+"de": "Debuggen",
+"en": "Debug",
+"es": "Depurar",
+"fr": "Débogage",
+"pt-BR": "Depurar",
+"zh-CN": "调试"
+},
+"details_installation_time": {
+"de": "Installationszeit",
+"en": "Installation Time",
+"es": "Tiempo de instalación",
+"fr": "Temps d'installation",
+"pt-BR": "Tempo de Instalação",
+"zh-CN": "安装时间"
+},
+"details_installed": {
+"de": "Installiert",
+"en": "Installed",
+"es": "Instalado",
+"fr": "Installé",
+"pt-BR": "Instalado",
+"zh-CN": "安装来源"
+},
+"details_last_updated": {
+"de": "Zuletzt aktualisiert",
+"en": "Last Updated",
+"es": "Última actualización",
+"fr": "Dernière mise à jour",
+"pt-BR": "Última Atualização",
+"zh-CN": "上次更新"
+},
+"details_most_connections": {
+"de": "Meist Hergestellte Verbindungen",
+"en": "Most Established Connections",
+"es": "Muchas Conexiones Habilitadas",
+"fr": "Connexions établies les plus nombreuses",
+"pt-BR": "Conexões mais estabelecidas",
+"zh-CN": "最多连接"
+},
+"details_permissions": {
+"de": "Berechtigungen",
+"en": "Permissions",
+"es": "Permisos",
+"fr": "Permissions",
+"pt-BR": "Permissões",
+"zh-CN": "权限"
+},
+"details_pin": {
+"en": "Pin App",
+"fr": "Épingler l'App",
+"zh-CN": "置顶应用"
+},
+"details_pin_desc": {
+"en": "Pin this app to the top of the list",
+"fr": "Épingler cette app en haut de la liste",
+"zh-CN": "将此应用固定在列表顶部"
+},
+"details_pinned_desc": {
+"en": "App is pinned to the top of the list",
+"fr": "L’app est épinglée en haut de la liste",
+"zh-CN": "应用已固定在列表顶部"
+},
+"details_title": {
+"de": "Details",
+"en": "Details",
+"es": "Detalles",
+"fr": "Détails",
+"pt-BR": "Detalhes",
+"zh-CN": "详情"
+},
+"details_unpin": {
+"en": "Unpin App",
+"fr": "Désépingler l'App",
+"zh-CN": "取消置顶应用"
+},
+"details_version": {
+"de": "Version",
+"en": "Version",
+"es": "Versión",
+"fr": "Version",
+"pt-BR": "Versão",
+"zh-CN": "版本"
+},
+"dialog_add_ip": {
+"de": "IP hinzufügen",
+"en": "Add IP",
+"es": "Añadir IP",
+"fr": "Ajouter IP",
+"pt-BR": "Adicionar IP",
+"zh-CN": "添加 IP"
+},
+"dialog_copied": {
+"de": "In Zwischenablage kopiert",
+"en": "Copied to clipboard",
+"es": "Copiado a portapapeles",
+"fr": "Copié dans le presse-papiers",
+"pt-BR": "Copiado para a área de transferência",
+"zh-CN": "已复制到剪贴板"
+},
+"dialog_invalid_ip": {
+"de": "Ungültige IP-Adresse",
+"en": "Invalid IP address",
+"es": "Dirección IP inválida",
+"fr": "Adresse IP invalide",
+"pt-BR": "Endereço IP inválido",
+"zh-CN": "无效的 IP 地址"
+},
+"dns_ad_blocker_desc": {
+"de": "­Werbe-Domains blockieren",
+"en": "Block advertising domains",
+"es": "Bloquear dominios publicitarios",
+"fr": "Bloquer les domaines publicitaires",
+"pt-BR": "Bloquear domínios de publicidade",
+"zh-CN": "拦截广告域名"
+},
+"dns_ad_protection": {
+"de": "Werbe-Schutz",
+"en": "Ad Protection",
+"es": "Protección de anuncios",
+"fr": "Protection contre la publicité",
+"pt-BR": "Proteção de anúncios",
+"zh-CN": "广告保护"
+},
+"dns_add_domain": {
+"de": "Domain hinzufügen",
+"en": "Add Domain",
+"es": "Añadir dominio",
+"fr": "Ajouter un domaine",
+"pt-BR": "Adicionar domínio",
+"zh-CN": "添加域名"
+},
+"dns_ads_extreme": {
+"de": "Werbung-Extrem",
+"en": "Ads Extreme",
+"es": "Ads Extremo",
+"fr": "Protection extrême contre les publicités",
+"pt-BR": "Anúncios Extremos",
+"zh-CN": "广告拦截强化"
+},
+"dns_ads_extreme_desc": {
+"de": "Zusätzliche aggressive Werbeblockierung",
+"en": "Additional aggressive ad blocking",
+"es": "Bloqueo agresivo adicional de anuncios",
+"fr": "Blocage supplémentaire agressif des publicités",
+"pt-BR": "Bloqueio agressivo de anúncios adicional",
+"zh-CN": "增强型广告拦截"
+},
+"dns_adult_content": {
+"de": "Inhalte für Erwachsene",
+"en": "Adult Content",
+"es": "Contenido para adultos",
+"fr": "Contenu pour adultes",
+"pt-BR": "Conteúdo Adulto",
+"zh-CN": "成人内容"
+},
+"dns_allowlist_title": {
+"de": "Zulassungsliste",
+"en": "Allowlist",
+"es": "Lista de permitidos",
+"fr": "Liste blanche",
+"pt-BR": "Lista de permissões",
+"zh-CN": "允许列表"
+},
+"dns_auto_update_desc": {
+"de": "Aktuelles Intervall: %1$s",
+"en": "Current interval: %1$s",
+"es": "Intervalo actual: %1$s",
+"fr": "Intervalle actuel : %1$s",
+"pt-BR": "Intervalo atual: %1$s",
+"zh-CN": "当前间隔：%1$s"
+},
+"dns_auto_update_description_template": {
+"de": "Aktualisiere Blocklisten alle %1$s",
+"en": "Update blocklists every %1$s",
+"es": "Actualizar las listas de bloqueo cada %1$s",
+"fr": "Mettre à jour les listes de blocage toutes les %1$s",
+"pt-BR": "Atualizar listas de bloqueio a cada %1$s",
+"zh-CN": "每 %1$s更新一次屏蔽列表"
+},
+"dns_auto_update_dialog_title": {
+"de": "Auto. Aktualisierungsintervall",
+"en": "Auto-update Interval",
+"fr": "Intervalle de mise à jour automatique",
+"pt-BR": "Intervalo de atualização automática",
+"zh-CN": "自动更新间隔"
+},
+"dns_auto_update_enabled_desc": {
+"en": "Automatically update filter lists",
+"fr": "Mettre à jour automatiquement les listes de filtres",
+"zh-CN": "自动更新过滤列表"
+},
+"dns_auto_update_enabled_title": {
+"en": "Enable Auto-update",
+"fr": "Activer la mise à jour automatique",
+"zh-CN": "启用自动更新"
+},
+"dns_auto_update_interval_12h": {
+"de": "12 Stunden",
+"en": "12 hours",
+"es": "12 horas",
+"fr": "12 heures",
+"pt-BR": "12 horas",
+"zh-CN": "12 小时"
+},
+"dns_auto_update_interval_1w": {
+"de": "1 Woche",
+"en": "1 week",
+"es": "1 semana",
+"fr": "1 semaine",
+"pt-BR": "1 semana",
+"zh-CN": "1 周"
+},
+"dns_auto_update_interval_24h": {
+"de": "24 Stunden",
+"en": "24 hours",
+"es": "24 horas",
+"fr": "24 heures",
+"pt-BR": "24 horas",
+"zh-CN": "24 小时"
+},
+"dns_auto_update_interval_3d": {
+"de": "3 Tage",
+"en": "3 days",
+"es": "3 días",
+"fr": "3 jours",
+"pt-BR": "3 dias",
+"zh-CN": "3 天"
+},
+"dns_auto_update_interval_6h": {
+"de": "6 Stunden",
+"en": "6 hours",
+"es": "6 horas",
+"fr": "6 heures",
+"pt-BR": "6 horas",
+"zh-CN": "6 小时"
+},
+"dns_auto_update_title": {
+"de": "Auto. Aktualisierung der Listen",
+"en": "Auto-update Lists",
+"es": "Actualizar automáticamente las listas",
+"fr": "Mettre à jour automatiquement les listes",
+"pt-BR": "Listas de atualização automática",
+"zh-CN": "自动更新列表"
+},
+"dns_block_adult": {
+"de": "Inhalt für Erwachsene blockieren",
+"en": "Block adult content",
+"es": "Bloquear contenido para adultos",
+"fr": "Bloquer le contenu pour adultes",
+"pt-BR": "Bloquear conteúdo adulto",
+"zh-CN": "拦截成人内容"
+},
+"dns_block_gambling": {
+"de": "Glücksspiel-Seiten blockieren",
+"en": "Block gambling sites",
+"es": "Bloquear sitios de apuestas",
+"fr": "Bloquer les sites de jeux d'argent",
+"pt-BR": "Bloquear sites de jogos de azar",
+"zh-CN": "拦截赌博网站"
+},
+"dns_block_trackers": {
+"de": "Tracker blockieren",
+"en": "Block Trackers",
+"es": "Bloquear rastreadores",
+"fr": "Bloquer les traqueurs",
+"pt-BR": "Rastreadores de Blocos",
+"zh-CN": "拦截跟踪器"
+},
+"dns_block_trackers_desc": {
+"de": "Tracking-Domains blockieren",
+"en": "Block tracking domains",
+"es": "Bloquear dominios de rastreo",
+"fr": "Bloquer les domaines de suivi",
+"pt-BR": "Domínios de rastreamento de bloqueio",
+"zh-CN": "拦截跟踪域名"
+},
+"dns_blocked_domains": {
+"de": "Blockierte Domains",
+"en": "Blocked Domains",
+"es": "Dominios bloqueados",
+"fr": "Domaines bloqués",
+"pt-BR": "Domínios Bloqueados",
+"zh-CN": "已屏蔽的域名"
+},
+"dns_blocking_title": {
+"de": "DNS-Blockierung",
+"en": "DNS Blocking",
+"es": "Bloqueo DNS",
+"fr": "Blocage DNS",
+"pt-BR": "Bloqueio de DNS",
+"zh-CN": "DNS 拦截"
+},
+"dns_blocklist_title": {
+"de": "Blockliste",
+"en": "Blocklist",
+"es": "Lista de bloqueados",
+"fr": "Liste noire",
+"pt-BR": "Lista de bloqueio",
+"zh-CN": "屏蔽列表"
+},
+"dns_custom": {
+"de": "Benutzerdefiniertes DNS",
+"en": "Custom DNS",
+"es": "DNS Personalizado",
+"fr": "DNS personnalisé",
+"pt-BR": "DNS Customizado",
+"zh-CN": "自定义 DNS"
+},
+"dns_domain_error_empty": {
+"en": "Please enter a domain",
+"zh-CN": "请输入域名"
+},
+"dns_domain_error_in_allowlist": {
+"en": "This domain is already in the allowlist",
+"zh-CN": "此域名已经在允许列表中"
+},
+"dns_domain_error_in_blocklist": {
+"en": "This domain is already in the blocklist",
+"zh-CN": "此域名已经在屏蔽列表中"
+},
+"dns_domain_error_invalid": {
+"en": "This is not a valid domain",
+"zh-CN": "这不是一个有效的域名"
+},
+"dns_domain_error_no_dot": {
+"en": "Enter a full domain such as example.com",
+"zh-CN": "请输入完整的域名，例如 example.com"
+},
+"dns_domain_error_regex": {
+"en": "Invalid regex pattern",
+"zh-CN": "无效的正则表达式模式"
+},
+"dns_domain_error_too_long": {
+"en": "Domain is too long (maximum 253 characters)",
+"zh-CN": "域名过长（最多 253 个字符）"
+},
+"dns_domain_management_desc": {
+"de": "Benutzerdefinierte Domain-Regeln verwalten",
+"en": "Manage custom domain rules",
+"es": "Administrar reglas de dominio personalizadas",
+"fr": "Gérer les règles de domaines personnalisées",
+"pt-BR": "Gerenciar regras de domínio personalizadas",
+"zh-CN": "管理自定义域名规则"
+},
+"dns_domain_management_disabled_message": {
+"de": "Bitte deaktiviere zuerst die Firewall, um auf die Domain-Verwaltung zugreifen zu können.",
+"en": "Please disable the Firewall first to access Domain Management.",
+"es": "Primero desactive el Firewall para acceder a la Gestión de Dominios.",
+"fr": "Veuillez désactiver le pare-feu en premier pour accéder à la gestion des domaines.",
+"pt-BR": "Por favor, desative o Firewall primeiro para acessar o Gerenciamento de Domínio.",
+"zh-CN": "请先禁用防火墙以访问域名管理。"
+},
+"dns_domain_management_title": {
+"de": "Domain-Verwaltung",
+"en": "Domain Management",
+"es": "Gestión de dominios",
+"fr": "Gestion des domaines",
+"pt-BR": "Gestão de Domínios",
+"zh-CN": "域名管理"
+},
+"dns_gambling": {
+"de": "Glücksspiel",
+"en": "Gambling",
+"es": "Apuestas",
+"fr": "Jeux d’argent",
+"pt-BR": "Apostas",
+"zh-CN": "赌博相关"
+},
+"dns_invalid": {
+"de": "Ungültiges DNS",
+"en": "Invalid DNS",
+"es": "DNS inválido",
+"fr": "DNS invalide",
+"pt-BR": "DNS inválido",
+"zh-CN": "无效的 DNS"
+},
+"dns_malware_protection": {
+"de": "Malware-Schutz",
+"en": "Malware Protection",
+"es": "Protección contra Malware",
+"fr": "Protection Anti-malwares",
+"pt-BR": "Proteção contra Malware",
+"zh-CN": "恶意软件保护"
+},
+"dns_malware_protection_desc": {
+"de": "Malware-Domains blockieren",
+"en": "Block malware domains",
+"es": "Bloquear dominios de malware",
+"fr": "Bloquer les domaines malveillants",
+"pt-BR": "Bloquear domínios de malware",
+"zh-CN": "拦截恶意软件域名"
+},
+"dns_no_domains_allowlist": {
+"de": "Keine Domains in der Zulassungsliste",
+"en": "No domains in allowlist",
+"es": "No hay dominios en la lista de permitidos",
+"fr": "Aucune domaine dans la liste blanche",
+"pt-BR": "Nenhum domínio na lista de permissões",
+"zh-CN": "允许列表中没有域名"
+},
+"dns_no_domains_blocklist": {
+"de": "Keine Domains in der Blockliste",
+"en": "No domains in blocklist",
+"es": "No hay dominios en la lista de bloqueados",
+"fr": "Aucun domaine dans la liste noire",
+"pt-BR": "Nenhum domínio na lista de bloqueio",
+"zh-CN": "屏蔽列表中没有域名"
+},
+"dns_protection_tile_label": {
+"de": "DNS-Schutz",
+"en": "DNS Protection",
+"es": "Protección DNS",
+"fr": "Protection DNS",
+"pt-BR": "Proteção de DNS",
+"zh-CN": "DNS 保护"
+},
+"dns_rebind_protection": {
+"de": "DNS-Rebinding-Schutz",
+"en": "DNS rebinding protection",
+"es": "Protección contra Revinculación de DNS",
+"fr": "Anti-rebinding DNS",
+"pt-BR": "Proteção contra DNS rebinding",
+"zh-CN": "DNS 重绑定保护"
+},
+"dns_set_custom": {
+"de": "Lege deinen eigenen DNS-Server fest",
+"en": "Set your own DNS server",
+"es": "Establece tu propio servidor DNS",
+"fr": "Définir votre propre serveur DNS",
+"pt-BR": "Configure seu próprio servidor DNS",
+"zh-CN": "设置您自己的 DNS 服务器"
+},
+"dns_set_custom_desc": {
+"de": "­Benutzerdefinierten DNS-Server konfigurieren",
+"en": "Configure custom DNS server",
+"es": "Configurar servidor DNS personalizado",
+"fr": "Configurer un serveur DNS personnalisé",
+"pt-BR": "Configurar servidor DNS personalizado",
+"zh-CN": "配置自定义 DNS 服务器"
+},
+"dns_social_media": {
+"de": "Soziale Medien",
+"en": "Social Media",
+"es": "Redes sociales",
+"fr": "Réseaux sociaux",
+"pt-BR": "Redes Sociais",
+"zh-CN": "社交媒体"
+},
+"dns_social_media_desc": {
+"de": "Soziale Medien-Seiten blockieren",
+"en": "Block social media sites",
+"es": "Bloquear sitios de redes sociales",
+"fr": "Bloquer les sites de médias sociaux",
+"pt-BR": "Bloquear sites de redes sociais",
+"zh-CN": "拦截社交媒体网站"
+},
+"dns_status_disabled": {
+"de": "DNS-Blockierung Deaktiviert",
+"en": "DNS Blocking Disabled",
+"es": "Bloqueo DNS Inhabilitado",
+"fr": "Blocage DNS désactivé",
+"pt-BR": "Bloqueio de DNS Desabilitado",
+"zh-CN": "DNS 拦截已禁用"
+},
+"dns_status_enabled": {
+"de": "DNS-Blockierung Aktiviert",
+"en": "DNS Blocking Enabled",
+"es": "Bloqueo DNS Habilitado",
+"fr": "Blocage DNS Activé",
+"pt-BR": "Bloqueio de DNS Habilitado",
+"zh-CN": "DNS 拦截已启用"
+},
+"download_check_internet": {
+"de": "Überprüfe deine Internetverbindung",
+"en": "Check your internet connection",
+"es": "Comprueba tu conexión a Internet",
+"fr": "Vérifiez votre connexion internet",
+"pt-BR": "Verifique sua conexão com a internet",
+"zh-CN": "请检查您的互联网连接"
+},
+"download_error_message": {
+"de": "Beim Herunterladen der Regeln ist ein Fehler aufgetreten",
+"en": "Something went wrong while downloading rules",
+"es": "Algo salió mal mientras se descargaban las reglas",
+"fr": "Une erreur s’est produite lors du téléchargement des règles",
+"pt-BR": "Algo deu errado durante o download das regras",
+"zh-CN": "下载规则时出了点问题"
+},
+"download_failed_title": {
+"de": "Download fehlgeschlagen",
+"en": "Download Failed",
+"es": "Descarga fallida",
+"fr": "Échec du téléchargement",
+"pt-BR": "Download Falhou",
+"zh-CN": "下载失败"
+},
+"download_network_error": {
+"de": "Netzwerkfehler",
+"en": "Network Error",
+"es": "Error de red",
+"fr": "Erreur réseau",
+"pt-BR": "Erro de rede",
+"zh-CN": "网络错误"
+},
+"download_please_wait": {
+"de": "Bitte warten…",
+"en": "Please wait…",
+"es": "Porfavor, espere…",
+"fr": "Veuillez patienter…",
+"pt-BR": "Por favor, aguarde…",
+"zh-CN": "请稍候…"
+},
+"download_processing": {
+"de": "Regeln verarbeiten…",
+"en": "Processing rules…",
+"es": "Procesando reglas…",
+"fr": "Traitement des règles…",
+"pt-BR": "Regras de processamento…",
+"zh-CN": "正在处理规则…"
+},
+"download_rules_downloaded": {
+"de": "Regeln erfolgreich heruntergeladen",
+"en": "Rules downloaded successfully",
+"es": "Reglas descargadas exitosamente",
+"fr": "Règles téléchargées avec succès",
+"pt-BR": "Regras baixadas com sucesso",
+"zh-CN": "规则下载成功"
+},
+"download_success": {
+"de": "Erfolg",
+"en": "Success",
+"es": "Éxito",
+"fr": "Succès",
+"pt-BR": "Sucesso",
+"zh-CN": "成功"
+},
+"error_dns_toggle_failed": {
+"de": "DNS-Blockierung konnte nicht umgeschaltet werden",
+"en": "Failed to toggle DNS blocking",
+"fr": "Échec de l’activation du blocage DNS",
+"pt-BR": "Falha ao ativar/desativar o bloqueio de DNS",
+"zh-CN": "无法切换 DNS 拦截"
+},
+"error_vpn_not_running": {
+"de": "VPN läuft nicht",
+"en": "VPN is not running",
+"es": "La VPN no se está ejecutando",
+"fr": "Le VPN n'est pas actif",
+"pt-BR": "A VPN não está funcionando",
+"zh-CN": "VPN 未运行"
+},
+"firewall_terminated_description": {
+"de": "Der Firewall-Dienst wurde unerwartet beendet. Lösche Daten und starte neu, um den Schutz weiter zu nutzen.",
+"en": "The firewall service has been terminated unexpectedly. Clear data and restart to continue using protection.",
+"es": "El servicio de cortafuegos se ha interrumpido inesperadamente. Borre los datos y reinicie para seguir usando la protección.",
+"fr": "Le service pare-feu a été interrompu de manière inattendue. Effacez les données et redémarrez pour continuer à utiliser la protection.",
+"pt-BR": "O serviço de firewall foi encerrado inesperadamente. Limpe os dados e reinicie para continuar usando a proteção.",
+"zh-CN": "防火墙服务已意外终止。请清除数据并重启以继续使用保护功能。"
+},
+"home_applying_rules": {
+"de": "Firewall-Regeln anwenden…",
+"en": "Applying firewall rules…",
+"es": "Aplicando reglas de cortafuegos…",
+"fr": "Application des règles du pare-feu…",
+"pt-BR": "Aplicando regras do firewall…",
+"zh-CN": "正在应用防火墙规则…"
+},
+"home_apps_load_failed": {
+"en": "Could not load the app list",
+"zh-CN": "无法加载应用列表"
+},
+"home_apps_none_shown": {
+"en": "No apps to show. System apps and apps without network permission are hidden unless the app list settings show them",
+"zh-CN": "没有要显示的应用。系统应用和没有网络权限的应用处于隐藏状态，除非应用列表设置显示它们"
+},
+"home_executing_commands": {
+"de": "Befehle ausführen…",
+"en": "Executing commands…",
+"es": "Ejecutando comandos…",
+"fr": "Exécution des commandes…",
+"pt-BR": "Executando comandos…",
+"zh-CN": "正在执行命令…"
+},
+"home_firewall_disable": {
+"de": "Firewall deaktivieren",
+"en": "Disable Firewall",
+"es": "Inhabilitar Cortafuegos",
+"fr": "Désactiver le pare-feu",
+"pt-BR": "Desativar o Firewall",
+"zh-CN": "禁用防火墙"
+},
+"home_firewall_permission_desc": {
+"de": "Bist du sicher, dass du die Firewall deaktivieren möchtest?",
+"en": "Are you sure you want to disable the firewall?",
+"es": "¿Estás seguro que quieres inhabilitar el cortafuegos?",
+"fr": "Êtes-vous sûr de vouloir désactiver le pare-feu ?",
+"pt-BR": "Você tem certeza que deseja desativar o firewall?",
+"zh-CN": "确定要禁用防火墙吗？"
+},
+"home_firewall_terminated": {
+"de": "Firewall beendet",
+"en": "Firewall Terminated",
+"es": "Cortafuegos Terminado",
+"fr": "Pare-feu arrêté",
+"pt-BR": "Firewall Encerrado",
+"zh-CN": "防火墙已终止"
+},
+"home_gms_warning": {
+"de": "Eingehende Nachrichten werden von Google Play Services empfangen und können nicht durch Blockieren dieser App blockiert werden",
+"en": "Incoming messages are received by Google Play Services and cannot be blocked by blocking this app",
+"es": "Los mensajes entrantes son recibidos por Servicios de Google Play y no pueden ser bloqueados bloqueando esta aplicación",
+"fr": "Les messages entrants sont reçus par Google Play Services et ne peuvent pas être bloqués en bloquant cette application",
+"pt-BR": "As mensagens recebidas são processadas pelo Google Play Services e não podem ser bloqueadas bloqueando este aplicativo",
+"zh-CN": "Google Play 服务接收传入消息，无法通过拦截此应用来阻止这些消息"
+},
+"home_preparing_commands": {
+"de": "Firewall-Befehle vorbereiten…",
+"en": "Preparing firewall commands…",
+"fr": "Préparation des commandes du pare-feu…",
+"pt-BR": "Preparando comandos de firewall…",
+"zh-CN": "正在准备防火墙命令…"
+},
+"home_rules_applied": {
+"de": "Firewall-Regeln erfolgreich angewendet",
+"en": "Firewall rules applied successfully",
+"es": "Las reglas del firewall se aplicaron correctamente",
+"fr": "Règles du pare-feu appliquées avec succès",
+"pt-BR": "As regras do firewall foram aplicadas com sucesso",
+"zh-CN": "防火墙规则已成功应用"
+},
+"home_setup_warning": {
+"de": "Einrichtung der Firewall kann einen Moment dauern. Bitte warten…",
+"en": "Firewall setup may take a moment. Please wait…",
+"es": "La configuración del firewall puede tardar un momento. Espere…",
+"fr": "La configuration du pare-feu peut prendre un moment. Veuillez patienter…",
+"pt-BR": "A configuração do firewall pode demorar alguns instantes. Aguarde…",
+"zh-CN": "防火墙设置可能需要一些时间，请稍候…"
+},
+"home_shizuku_applying": {
+"en": "Applying rules…"
+},
+"home_shizuku_failed": {
+"en": "Could not apply the rules. Tap to retry"
+},
+"home_shizuku_failed_api": {
+"en": "This Android version can't block apps through Shizuku"
+},
+"home_shizuku_failed_chain": {
+"en": "Android's firewall did not turn on. Tap to retry"
+},
+"home_shizuku_failed_permission": {
+"en": "Shizuku is not allowed to change the firewall. Tap to retry"
+},
+"home_shizuku_failed_stopped": {
+"en": "Athena's Shizuku service stopped. Tap to retry"
+},
+"home_shizuku_failed_timeout": {
+"en": "Shizuku did not start Athena's service. Tap to retry"
+},
+"home_shizuku_frozen": {
+"en": "Shizuku stopped. The blocks stay on until the phone restarts, and changes wait until Shizuku runs again"
+},
+"home_shizuku_needs_android13": {
+"en": "Shizuku mode needs Android 13 or newer"
+},
+"home_shizuku_not_responding": {
+"en": "Shizuku is not responding. Tap to retry"
+},
+"home_shizuku_permission": {
+"en": "Allow Athena in Shizuku. Tap to ask"
+},
+"home_shizuku_release_permission": {
+"en": "Allow Athena in Shizuku to remove the blocks. Tap to ask"
+},
+"home_shizuku_release_waiting": {
+"en": "Start or restart Shizuku to remove the blocks"
+},
+"home_shizuku_releasing": {
+"en": "Removing blocks…"
+},
+"home_shizuku_stop_failed": {
+"en": "Some blocks could not be removed. Tap to retry"
+},
+"home_shizuku_update_shizuku": {
+"en": "Update Shizuku to use it with Athena"
+},
+"home_shizuku_waiting": {
+"en": "Start or restart Shizuku to turn the firewall on"
+},
+"home_warning_title": {
+"de": "Wichtige Warnung",
+"en": "Important Warning",
+"es": "Aviso importante",
+"fr": "Avertissement important",
+"pt-BR": "Aviso Importante",
+"zh-CN": "重要警告"
+},
+"language_description": {
+"de": "Sprache ändern",
+"en": "Change language",
+"es": "Cambiar idioma",
+"fr": "Changer de langage",
+"pt-BR": "Escolha a língua",
+"zh-CN": "更改语言"
+},
+"lock_enter_password": {
+"de": "Passwort eingeben",
+"en": "Enter Password",
+"es": "Ingresar contraseña",
+"fr": "Saisir le mot de passe",
+"pt-BR": "Digite a senha",
+"zh-CN": "输入密码"
+},
+"lock_fingerprint": {
+"de": "Fingerabdruck",
+"en": "Fingerprint",
+"es": "Huellas",
+"fr": "Empreinte digitale",
+"pt-BR": "Impressão digital",
+"zh-CN": "指纹"
+},
+"lock_pattern": {
+"de": "Sperre Muster",
+"en": "Lock Pattern",
+"es": "Patrón de bloqueo",
+"fr": "Motif de verrouillage",
+"pt-BR": "Padrão de bloqueio",
+"zh-CN": "锁定图案"
+},
+"lock_setup_password": {
+"de": "Passwort einrichten",
+"en": "Setup Password",
+"es": "Configurar contraseña",
+"fr": "Configurer le mot de passe",
+"pt-BR": "Senha de configuração",
+"zh-CN": "设置密码"
+},
+"lock_setup_pattern": {
+"de": "Muster einrichten",
+"en": "Setup Pattern",
+"es": "Configurar patrón",
+"fr": "Configurer le motif",
+"pt-BR": "Padrão de configuração",
+"zh-CN": "设置图案"
+},
+"logs_allowed_desc": {
+"de": "Anfragen, die erlaubt wurden",
+"en": "Requests that were allowed",
+"es": "Solicitudes que fueron permitidas",
+"fr": "Requêtes qui ont été autorisées",
+"pt-BR": "Pedidos que foram permitidos",
+"zh-CN": "已被允许的请求"
+},
+"logs_allowed_requests": {
+"de": "Erlaubte Anfragen",
+"en": "Allowed Requests",
+"es": "Solicitudes permitidas",
+"fr": "Requêtes autorisées",
+"pt-BR": "Solicitações permitidas",
+"zh-CN": "允许的请求"
+},
+"logs_blocked_desc": {
+"de": "Anfrage, die blockiert wurden",
+"en": "Requests that were blocked",
+"es": "Solicitudes que fueron bloqueadas",
+"fr": "Requêtes qui ont été bloquées",
+"pt-BR": "Solicitações que foram bloqueadas",
+"zh-CN": "已被拦截的请求"
+},
+"logs_blocked_requests": {
+"de": "Blockierte Anfragen",
+"en": "Blocked Requests",
+"es": "Solicitudes bloqueadas",
+"fr": "Requêtes bloquées",
+"pt-BR": "Solicitações bloqueadas",
+"zh-CN": "拦截的请求"
+},
+"logs_dns": {
+"de": "DNS",
+"en": "DNS",
+"es": "DNS",
+"fr": "DNS",
+"pt-BR": "DNS",
+"zh-CN": "DNS"
+},
+"logs_no_dns_requests": {
+"de": "Keine DNS-Anfragen gefunden",
+"en": "No DNS requests found",
+"es": "No se encontraron solicitudes de DNS",
+"fr": "Aucune requête DNS trouvée",
+"pt-BR": "Nenhuma solicitação de DNS encontrada",
+"zh-CN": "未找到 DNS 请求"
+},
+"logs_no_logs": {
+"de": "Keine Logs gefunden",
+"en": "No logs found",
+"es": "No se encontraron registros",
+"fr": "Aucun journal trouvé",
+"pt-BR": "Nenhum registro encontrado",
+"zh-CN": "未找到日志"
+},
+"logs_packets": {
+"de": "Pakete",
+"en": "Packets",
+"es": "Paquetes",
+"fr": "Paquets",
+"pt-BR": "Pacotes",
+"zh-CN": "数据包"
+},
+"logs_search_packets": {
+"de": "Filter (App, IP, Domains)",
+"en": "Filter (app, ip, domains)",
+"es": "Filtrar (aplicación, ip, dominios)",
+"fr": "Filtrage (app, IP, domaines)",
+"pt-BR": "Filtros (app, ip, domínios)",
+"zh-CN": "过滤（应用、IP、域名）"
+},
+"logs_stats": {
+"de": "Statistiken",
+"en": "Stats",
+"es": "Estadísticas",
+"fr": "Statistiques",
+"pt-BR": "Estatísticas",
+"zh-CN": "统计"
+},
+"logs_stats_info": {
+"de": "Netzwerk-Statistiken Übersicht",
+"en": "Network statistics overview",
+"es": "Descripción general de las estadísticas de la red",
+"fr": "Aperçu des statistiques réseau",
+"pt-BR": "Visão geral das estatísticas da rede",
+"zh-CN": "网络统计数据概览"
+},
+"logs_total_activity": {
+"de": "Gesamte Aktivität",
+"en": "Total Activity",
+"es": "Actividad total",
+"fr": "Activité totale",
+"pt-BR": "Atividade total",
+"zh-CN": "总活动"
+},
+"magisk_steps": {
+"de": "Befolge diese Schritte, um das Magisk-Modul zu installieren",
+"en": "Follow these steps to install the Magisk module",
+"fr": "Suivez ces étapes pour installer le module Magisk",
+"pt-BR": "Siga estes passos para instalar o módulo Magisk",
+"zh-CN": "请按照以下步骤安装 Magisk 模块"
+},
+"magisk_title": {
+"de": "Magisk-Modul",
+"en": "Magisk Module",
+"fr": "Module Magisk",
+"pt-BR": "Módulo Magisk",
+"zh-CN": "Magisk 模块"
+},
+"method_use_vpn": {
+"de": "VPN verwenden",
+"en": "Use VPN",
+"es": "Usar VPN",
+"fr": "Utiliser le VPN",
+"pt-BR": "Usar VPN",
+"zh-CN": "使用 VPN"
+},
+"network_always_allow": {
+"de": "Lokale IPs erlauben",
+"en": "Allow Local IPs",
+"es": "Permitir IPs locales",
+"fr": "Autoriser les IP locales",
+"pt-BR": "Permitir IPs locais",
+"zh-CN": "允许本地 IP"
+},
+"network_always_allow_desc": {
+"de": "IPs, die die Firewall umgehen",
+"en": "IPs that bypass firewall",
+"es": "IPs que eluden el firewall",
+"fr": "IP contournant le pare-feu",
+"pt-BR": "IPs que ignoram o firewall",
+"zh-CN": "绕过防火墙的 IP"
+},
+"network_block_cellular_screen_off": {
+"de": "Mobilfunk Blockieren, Wenn Bildschirm Aus",
+"en": "Block Cellular When Screen Off",
+"es": "Bloquear datos móviles cuando la pantalla esté apagada",
+"fr": "Bloquer les données cellulaires quand l'écran est éteint",
+"pt-BR": "Bloquear dados móveis quando a tela estiver desligada",
+"zh-CN": "屏幕关闭时阻止移动网络"
+},
+"network_block_cellular_screen_off_desc": {
+"de": "Mobilfunk deaktivieren, wenn sich der Bildschirm ausschaltet",
+"en": "Disable cellular when screen turns off",
+"es": "Deshabilitar datos móviles cuando la pantalla se apague",
+"fr": "Désactiver les données cellulaires à l'extinction de l'écran",
+"pt-BR": "Desativar os dados móveis quando a tela desligar",
+"zh-CN": "屏幕关闭时禁用移动网络"
+},
+"network_block_wifi_screen_off": {
+"de": "WLAN Blockieren, Wenn Bildschirm Aus",
+"en": "Block WiFi When Screen Off",
+"es": "Bloquear WiFi cuando la pantalla esté apagada",
+"fr": "Bloquer le WiFi quand l'écran est éteint",
+"pt-BR": "Bloquear Wi-Fi quando a tela estiver desligada",
+"zh-CN": "屏幕关闭时阻止 Wi-Fi"
+},
+"network_block_wifi_screen_off_desc": {
+"de": "WLAN deaktivieren, wenn sich der Bildschirm ausschaltet",
+"en": "Disable WiFi when screen turns off",
+"es": "Deshabilitar WiFi cuando la pantalla se apague",
+"fr": "Bloquer le WiFi quand l'écran est éteint",
+"pt-BR": "Desativar o Wi-Fi quando a tela desligar",
+"zh-CN": "屏幕关闭时禁用 Wi-Fi"
+},
+"network_bypass_vpn": {
+"de": "VPN umgehen",
+"en": "Bypass VPN",
+"fr": "Contourner le VPN",
+"pt-BR": "Contornar VPN",
+"zh-CN": "绕过 VPN"
+},
+"network_cellular": {
+"de": "Mobilfunk",
+"en": "Cellular",
+"es": "Celular",
+"fr": "Données mobiles",
+"pt-BR": "Celular",
+"zh-CN": "移动网络"
+},
+"network_interface_ipv4": {
+"de": "Schnittstelle IPv4",
+"en": "Interface IPv4",
+"es": "Interfaz IPv4",
+"fr": "Interface IPv4",
+"pt-BR": "Interface IPv4",
+"zh-CN": "IPv4 接口"
+},
+"network_interface_ipv4_desc": {
+"de": "IPv4-Netzwerkschnittstelle",
+"en": "IPv4 network interface",
+"es": "Interfaz de red IPv4",
+"fr": "Interface réseau IPv4",
+"pt-BR": "Interface de rede IPv4",
+"zh-CN": "IPv4 网络接口"
+},
+"network_interface_ipv6": {
+"de": "Schnittstelle IPv6",
+"en": "Interface IPv6",
+"es": "Interfaz IPv6",
+"fr": "Interface réseau IPv6",
+"pt-BR": "Interface IPv6",
+"zh-CN": "IPv6 接口"
+},
+"network_interface_ipv6_desc": {
+"de": "IPv6-Netzwerkschnittstelle",
+"en": "IPv6 network interface",
+"es": "Interfaz de red IPv6",
+"fr": "Interface réseau IPv6",
+"pt-BR": "Interface de rede IPv6",
+"zh-CN": "IPv6 网络接口"
+},
+"network_kill_switch": {
+"de": "Kill Switch",
+"en": "Kill Switch",
+"es": "Matar intercambiador",
+"fr": "Interrupteur d'arrêt",
+"pt-BR": "Interruptor de segurança",
+"zh-CN": "断网开关"
+},
+"network_kill_switch_desc": {
+"de": "Den gesamten Datenverkehr blockieren, wenn die VPN-Verbindung unterbrochen wird",
+"en": "Block all traffic if VPN disconnects",
+"es": "Bloquear todo el tráfico si la VPN se desconecta",
+"fr": "Bloquer tout le trafic si le VPN se déconnecte",
+"pt-BR": "Bloquear todo o tráfego se a VPN for desconectada",
+"zh-CN": "VPN 断开连接时阻止所有流量"
+},
+"network_manage_ips": {
+"de": "IPs verwalten",
+"en": "Manage IPs",
+"es": "Administrar IPs",
+"fr": "Gérer les IP",
+"pt-BR": "Gerenciar IPs",
+"zh-CN": "管理 IP"
+},
+"network_manage_ips_desc": {
+"de": "Whitelist/Blacklist IPs",
+"en": "Whitelist/blacklist IPs",
+"es": "Lista blanca/lista negra de IPs",
+"fr": "Liste blanche/noire des IP",
+"pt-BR": "Lista branca/lista negra de IPs",
+"zh-CN": "IP 白名单/黑名单"
+},
+"network_no_ips": {
+"de": "Keine IPs gefunden",
+"en": "No IPs found",
+"es": "No se encontraron IPs",
+"fr": "Aucune IP trouvée",
+"pt-BR": "Nenhum endereço IP encontrado",
+"zh-CN": "未找到 IP"
+},
+"network_wifi": {
+"de": "WLAN",
+"en": "WiFi",
+"es": "WiFi",
+"fr": "WiFi",
+"pt-BR": "Wi-Fi",
+"zh-CN": "Wi-Fi"
+},
+"notification_allowed_blocked": {
+"de": "Erlaubt %1$s, Blockiert %2$s",
+"en": "Allowed %1$s, Blocked %2$s",
+"es": "Permitidas %1$s, Bloqueadas %2$s",
+"fr": "Autorisé(s) %1$s, Bloqué{s} %2$s",
+"pt-BR": "Permitido %1$s, Bloqueado %2$s",
+"zh-CN": "已允许 %1$s，已拦截 %2$s"
+},
+"notification_install_channel": {
+"de": "Installations-Benachrichtigungen",
+"en": "Installation Notifications",
+"fr": "Notifications d'installation",
+"pt-BR": "Notificações de Instalação",
+"zh-CN": "安装通知"
+},
+"notification_install_channel_desc": {
+"de": "­Benachrichtigungen für App-Installationen",
+"en": "Notifications for app installations",
+"fr": "Notifications pour installations d'applications",
+"pt-BR": "Notificações para instalações de aplicativos",
+"zh-CN": "应用安装通知"
+},
+"notification_install_message": {
+"de": "Wurde installiert",
+"en": "Has been installed",
+"es": "Ha sido instalada",
+"fr": "A été installé",
+"pt-BR": "Foi instalado",
+"zh-CN": "已安装"
+},
+"notification_network_speed_channel": {
+"de": "Netzwerkgeschwindigkeitsmonitor",
+"en": "Network Speed Monitor",
+"es": "Monitor de velocidad de red",
+"fr": "Surveillance de la vitesse réseau",
+"pt-BR": "Monitor de velocidade da rede",
+"zh-CN": "网速监控"
+},
+"notification_network_speed_channel_desc": {
+"de": "Zeigt die Netzwerkgeschwindigkeit in Echtzeit an",
+"en": "Shows real-time network speed",
+"es": "Muestra la velocidad de la red en tiempo real",
+"fr": "Affiche la vitesse réseau en temps réel",
+"pt-BR": "Mostra a velocidade da rede em tempo real",
+"zh-CN": "显示实时网络速度"
+},
+"onboarding_tap_security": {
+"de": "­Tippe auf das Sicherheitssymbol, um fortzufahren",
+"en": "Tap the security icon to continue",
+"es": "Toque el icono de seguridad para continuar",
+"fr": "Appuyez sur l'icône de sécurité pour continuer",
+"pt-BR": "Toque no ícone de segurança para continuar",
+"zh-CN": "点击安全图标继续"
+},
+"packet_block": {
+"de": "Blockieren",
+"en": "Block",
+"es": "Bloquear",
+"fr": "Bloquer",
+"pt-BR": "Bloquear",
+"zh-CN": "拦截"
+},
+"packet_block_desc": {
+"de": "Dieses Paket blockieren",
+"en": "Block this packet",
+"es": "Bloquear este paquete",
+"fr": "Bloquer ce paquet",
+"pt-BR": "Bloquear este pacote",
+"zh-CN": "拦截此数据包"
+},
+"packet_dest_address": {
+"de": "Ziel-Adresse",
+"en": "Destination Address",
+"es": "Dirección de destino",
+"fr": "Adresse de destination",
+"pt-BR": "Endereço de destino",
+"zh-CN": "目标地址"
+},
+"packet_dest_type": {
+"de": "Ziel-Typ",
+"en": "Destination Type",
+"es": "Tipo de destino",
+"fr": "Type de destination",
+"pt-BR": "Tipo de destino",
+"zh-CN": "目标类型"
+},
+"packet_destination": {
+"de": "Ziel",
+"en": "Destination",
+"es": "Destino",
+"fr": "Destination",
+"pt-BR": "Destino",
+"zh-CN": "目标"
+},
+"packet_firewall_status": {
+"de": "Firewall-Status",
+"en": "Firewall Status",
+"es": "Estado de cortafuegos",
+"fr": "État du pare-feu",
+"pt-BR": "Status do firewall",
+"zh-CN": "防火墙状态"
+},
+"packet_log_title": {
+"de": "Paket-Log",
+"en": "Packet Log",
+"es": "Bitácora de paquete",
+"fr": "Journal des paquets",
+"pt-BR": "Registro de pacotes",
+"zh-CN": "数据包日志"
+},
+"packet_protocol": {
+"de": "Protokoll",
+"en": "Protocol",
+"es": "Protocolo",
+"fr": "Protocole",
+"pt-BR": "Protocolo",
+"zh-CN": "协议"
+},
+"packet_sender": {
+"de": "Sender",
+"en": "Sender",
+"es": "Remitente",
+"fr": "Expéditeur",
+"pt-BR": "Remetente",
+"zh-CN": "发送方"
+},
+"packet_source": {
+"de": "Quelle",
+"en": "Source",
+"es": "Fuente",
+"fr": "Source",
+"pt-BR": "Fonte",
+"zh-CN": "来源"
+},
+"packet_time": {
+"de": "Zeit",
+"en": "Time",
+"es": "Temporizador",
+"fr": "Temps",
+"pt-BR": "Hora",
+"zh-CN": "时间"
+},
+"permissions_deny_root": {
+"de": "Root verweigern",
+"en": "Deny Root",
+"fr": "Refuser root",
+"pt-BR": "Negar Root",
+"zh-CN": "拒绝 Root 权限"
+},
+"permissions_grant_required": {
+"de": "Bitte erteile die erforderlichen Berechtigungen in den Systemdialogen",
+"en": "Please grant the required permissions in the system dialogs",
+"fr": "Veuillez accorder les autorisations requises dans les boîtes de dialogue système",
+"pt-BR": "Por favor, conceda as permissões necessárias nas caixas de diálogo do sistema",
+"zh-CN": "请在系统对话框中授予所需权限"
+},
+"permissions_grant_shizuku": {
+"de": "Bitte erteile Shizuku Berechtigung in den Systemdialogen",
+"en": "Please grant Shizuku permission in the system dialog",
+"fr": "Veuillez accorder l’autorisation Shizuku dans la boîte de dialogue système",
+"pt-BR": "Por favor, conceda permissão a Shizuku na caixa de diálogo do sistema",
+"zh-CN": "请在系统对话框中授予 Shizuku 权限"
+},
+"permissions_request": {
+"de": "Berechtigungsanfrage",
+"en": "Permissions Request",
+"es": "Solicitud de permisos",
+"fr": "Demande d'autorisations",
+"pt-BR": "Pedido de autorização",
+"zh-CN": "权限请求"
+},
+"permissions_request_desc": {
+"de": "Erforderliche Berechtigungen erteilen",
+"en": "Grant required permissions",
+"es": "Otorgar los permisos necesarios",
+"fr": "Accorder les autorisations requises",
+"pt-BR": "Conceder as permissões necessárias",
+"zh-CN": "授予所需权限"
+},
+"permissions_root": {
+"de": "Root-Berechtigung",
+"en": "Root Permission",
+"es": "Permisos de Root",
+"fr": "Autorisation root",
+"pt-BR": "Permissão de Root",
+"zh-CN": "Root 权限"
+},
+"permissions_setup": {
+"de": "Berechtigungen einrichten…",
+"en": "Setting up permissions…",
+"es": "Configurando permisos…",
+"fr": "Configuration des autorisations…",
+"pt-BR": "Configurando permissões…",
+"zh-CN": "正在设置权限…"
+},
+"permissions_use_root_method": {
+"de": "Root verwenden",
+"en": "Use Root",
+"fr": "Utiliser Root",
+"pt-BR": "Usar Root",
+"zh-CN": "使用 Root"
+},
+"permissions_use_shizuku_method": {
+"de": "Shizuku verwenden (Limitiert)",
+"en": "Use Shizuku (Limited)",
+"fr": "Utiliser Shizuku (limité)",
+"pt-BR": "Usar Shizuku (Limitado)",
+"zh-CN": "使用 Shizuku（受限）"
+},
+"premium_activation_success": {
+"de": "Premium erfolgreich aktiviert!",
+"en": "Premium activated successfully!",
+"es": "¡Premium activado correctamente!",
+"fr": "Activation premium réussie !",
+"pt-BR": "Premium ativado com sucesso!",
+"zh-CN": "高级版已成功激活！"
+},
+"premium_app_notifications_feature": {
+"de": "App-Benachrichtigungen",
+"en": "App Notifications",
+"es": "Notificaciones de la aplicación",
+"fr": "App Notifications",
+"pt-BR": "Notificações do aplicativo",
+"zh-CN": "应用通知"
+},
+"premium_benefits": {
+"de": "Premium-Vorteile",
+"en": "Premium Benefits",
+"es": "Beneficios premium",
+"fr": "Avantages Premium",
+"pt-BR": "Benefícios Premium",
+"zh-CN": "高级版权益"
+},
+"premium_code": {
+"de": "Premium-Code",
+"en": "Premium Code",
+"es": "Código Premium",
+"fr": "Code Premium",
+"pt-BR": "Código Premium",
+"zh-CN": "高级代码"
+},
+"premium_dns_lists_feature": {
+"de": "DNS-Listen",
+"en": "DNS Lists",
+"fr": "Listes DNS",
+"pt-BR": "Listas DNS",
+"zh-CN": "DNS 列表"
+},
+"premium_feature_description": {
+"de": "Diese Funktion schaltet nur %s frei. Wählen deine bevorzugte Option:",
+"en": "This feature unlocks only %s. Choose your preferred option:",
+"es": "Esta función solo desbloquea %s. Elige tu opción preferida:",
+"fr": "Cette fonctionnalité ne déverrouille que %s. Choisissez votre option préférée :",
+"pt-BR": "Esta funcionalidade desbloqueia apenas %s. Escolha a sua opção preferida:",
+"zh-CN": "此功能仅解锁 %s。请选择您的首选选项："
+},
+"premium_feature_indicator": {
+"de": "(Premium)",
+"en": "(Premium)",
+"es": "(Premium)",
+"fr": "(Premium)",
+"pt-BR": "(Premium)",
+"zh-CN": "（高级版）"
+},
+"premium_invalid_license": {
+"de": "Ungültige Lizenz",
+"en": "Invalid License",
+"es": "Licencia Inválida",
+"fr": "Licence Invalide",
+"pt-BR": "Licença Inválida",
+"zh-CN": "无效的许可证"
+},
+"premium_just_feature": {
+"de": "Nur %s",
+"en": "Just %s",
+"es": "Tan solo %s",
+"fr": "Uniquement %s",
+"pt-BR": "Apenas %s",
+"zh-CN": "仅 %s"
+},
+"premium_kofi_description": {
+"de": "Dies ist eine Premium-Funktion. Unterstütze die Entwicklung über Ko-fi, um %s und alle anderen Premium-Funktionen freizuschalten!",
+"en": "This is a premium feature. Support development via Ko-fi to unlock %s and all other premium features!",
+"es": "Esta es una función premium. ¡Apoya el desarrollo a través de Ko-fi para desbloquear %s y todas las demás funciones premium!",
+"fr": "Ceci est une fonctionnalité premium. Soutenez le développement via Ko-fi pour déverrouiller %s et toutes les autres fonctionnalités premium !",
+"pt-BR": "Este é um recurso premium. Apoie o desenvolvimento via Ko-fi para desbloquear %s e todos os outros recursos premium!",
+"zh-CN": "这是一项高级功能。通过 Ko-fi 支持开发，即可解锁 %s 及所有其他高级功能！"
+},
+"premium_kofi_support": {
+"de": "Über Ko-fi unterstützen",
+"en": "Support via Ko-fi",
+"es": "Apoya a través de Ko-fi",
+"fr": "Soutien via Ko-fi",
+"pt-BR": "Apoie através do Ko-fi",
+"zh-CN": "通过 Ko-fi 支持"
+},
+"premium_lifetime": {
+"de": "Lebenslang Premium",
+"en": "Lifetime Premium",
+"es": "Premium de por vida",
+"fr": "Premium à vie",
+"pt-BR": "Premium Vitalício",
+"zh-CN": "终身高级版"
+},
+"premium_purchase_title": {
+"de": "Premium-Funktionen",
+"en": "Premium Features",
+"es": "Características Premium",
+"fr": "Fonctionnalités Premium",
+"pt-BR": "Recursos Premium",
+"zh-CN": "高级功能"
+},
+"premium_unlock_feature": {
+"de": "Freischalten %s",
+"en": "Unlock %s",
+"es": "Desbloquear %s",
+"fr": "Déverrouiller %s",
+"pt-BR": "Desbloquear %s",
+"zh-CN": "解锁 %s"
+},
+"premium_unlock_only_feature": {
+"de": "Nur diese Funktion freischalten",
+"en": "Unlock only this feature",
+"es": "Desbloquear sólo esta característica",
+"fr": "Déverrouiller seulement cette fonction",
+"pt-BR": "Desbloquear apenas este recurso",
+"zh-CN": "仅解锁此功能"
+},
+"privacy_app_lock": {
+"de": "App-Sperre",
+"en": "App Lock",
+"fr": "Verrouillage d'application",
+"pt-BR": "Bloqueio de aplicativo",
+"zh-CN": "应用锁"
+},
+"privacy_app_lock_desc": {
+"de": "Zum Öffnen ist eine Authentifizierung erforderlich",
+"en": "Require authentication to open",
+"es": "Requerir autenticación para abrir",
+"fr": "Exiger une authentification pour ouvrir",
+"pt-BR": "Autenticação obrigatória para abrir",
+"zh-CN": "需要身份验证才能打开"
+},
+"privacy_arp_spoofing": {
+"de": "ARP-Spoofing-Schutz",
+"en": "ARP Spoofing Protection",
+"fr": "Protection contre le spoofing ARP",
+"pt-BR": "Proteção contra falsificação de ARP",
+"zh-CN": "ARP 欺骗保护"
+},
+"privacy_authorize_fingerprint": {
+"de": "Mit Fingerabdruck autorisieren",
+"en": "Authorize with fingerprint",
+"es": "Autorizar con huella",
+"fr": "Autorisation avec empreinte digitale",
+"pt-BR": "Autenticar com impressão digital",
+"zh-CN": "使用指纹进行授权"
+},
+"privacy_authorize_passcode": {
+"de": "Mit Zugangscode autorisieren",
+"en": "Authorize with passcode",
+"es": "Autorizar con código de acceso",
+"fr": "Autorisation avec code d'accès",
+"pt-BR": "Autorizar com código de acesso",
+"zh-CN": "使用密码进行授权"
+},
+"privacy_authorize_pattern": {
+"de": "Mit Muster autorisieren",
+"en": "Authorize with pattern",
+"es": "Autorizar con patrón",
+"fr": "Autorisation avec motif",
+"pt-BR": "Autorizar com padrão",
+"zh-CN": "使用图案进行授权"
+},
+"privacy_block_port_80": {
+"de": "Port 80 blockieren",
+"en": "Block Port 80",
+"es": "Bloquear puerto 80",
+"fr": "Bloquer le port 80",
+"pt-BR": "Bloquear porta 80",
+"zh-CN": "阻止端口 80"
+},
+"privacy_block_port_80_desc": {
+"de": "Unverschlüsselten HTTP-Datenverkehr blockieren",
+"en": "Block unencrypted HTTP traffic",
+"es": "Bloquear el tráfico HTTP no encriptado",
+"fr": "Bloquer le trafic HTTP non chiffré",
+"pt-BR": "Bloquear tráfego HTTP não criptografado",
+"zh-CN": "阻止未加密的 HTTP 流量"
+},
+"privacy_in_development": {
+"de": "In Entwicklung",
+"en": "In Development",
+"es": "En desarrollo",
+"fr": "En développement",
+"pt-BR": "Em desenvolvimento",
+"zh-CN": "开发中"
+},
+"privacy_lock_on_resume": {
+"de": "Sperre beim Fortsetzen",
+"en": "Lock on Resume",
+"fr": "Verrouillage à la reprise",
+"pt-BR": "Bloquear ao retomar",
+"zh-CN": "恢复时锁定"
+},
+"privacy_lock_on_resume_desc": {
+"de": "Bei Rückkehr zur App erneut sperren",
+"en": "Re-lock when app returns",
+"fr": "Re-verrouiller quand l'app revient",
+"pt-BR": "Bloquear novamente quando o aplicativo retornar",
+"zh-CN": "应用返回时重新锁定"
+},
+"privacy_passcode": {
+"de": "Zugangscode",
+"en": "Passcode",
+"es": "Código de acceso",
+"fr": "Code d'accès",
+"pt-BR": "Senha",
+"zh-CN": "密码"
+},
+"privacy_pattern": {
+"de": "Muster",
+"en": "Pattern",
+"es": "Patrón",
+"fr": "Motif",
+"pt-BR": "Padrão",
+"zh-CN": "图案"
+},
+"privacy_screen_protection": {
+"de": "Bildschirmschutz",
+"en": "Screen Protection",
+"es": "Protección de pantalla",
+"fr": "Protection d'écran",
+"pt-BR": "Proteção de tela",
+"zh-CN": "屏幕保护"
+},
+"privacy_screen_protection_desc": {
+"de": "App aus den letzten Apps ausblenden",
+"en": "Hide app from recent apps",
+"es": "Ocultar la aplicación de aplicaciones recientes",
+"fr": "Masquer l'app des applications récentes",
+"pt-BR": "Ocultar aplicativo dos aplicativos recentes",
+"zh-CN": "从最近用过的应用中隐藏应用"
+},
+"proxy_title": {
+"de": "Proxy",
+"en": "Proxy",
+"es": "Proxy",
+"fr": "Proxy",
+"pt-BR": "Proxy",
+"zh-CN": "代理"
+},
+"root_permission_description": {
+"de": "Gewähre Root-Zugriff, um den Netzwerkverkehr mit iptables zu verwalten. Dadurch kann die App steuern, welche Apps auf das Internet zugreifen können",
+"en": "Grant root access to manage network traffic using iptables. This allows the app to control which apps can access the internet",
+"es": "Otorgar acceso \"root\" para administrar el tráfico de red usando \"iptables\". Esto permite a la aplicación controlar qué aplicaciones pueden acceder a internet",
+"fr": "Accorder l'accès root pour gérer le trafic réseau avec iptables. Cela permet à l'app de contrôler quelles applications peuvent accéder à Internet",
+"pt-BR": "Permita o acesso root para gerenciar o tráfego de rede usando o iptables. Isso permite ao app controlar quais apps podem acessar a internet",
+"zh-CN": "授予 Root 权限以使用 iptables 管理网络流量。这允许应用控制哪些应用可以访问互联网"
+},
+"rule_file_not_found": {
+"de": "Datei nicht gefunden",
+"en": "File not found",
+"es": "Archivo no encontrado",
+"fr": "Fichier non trouvé",
+"pt-BR": "Arquivo não encontrado",
+"zh-CN": "未找到文件"
+},
+"rule_invalid_url": {
+"de": "Ungültige URL: %s",
+"en": "Invalid URL: %s",
+"es": "URLs no válida: %s",
+"fr": "URL invalide : %s",
+"pt-BR": "URL inválida: %s",
+"zh-CN": "无效的 URL：%s"
+},
+"rule_permission_denied": {
+"de": "Zugriff verweigert",
+"en": "Permission denied",
+"es": "Permiso denegado",
+"fr": "Permission refusée",
+"pt-BR": "Permissão negada",
+"zh-CN": "权限被拒绝"
+},
+"rule_timeout": {
+"de": "Zeitüberschreitung bei Anfrage",
+"en": "Request timed out",
+"fr": "Requête expirée",
+"pt-BR": "A solicitação expirou",
+"zh-CN": "请求超时"
+},
+"rule_unknown_error": {
+"de": "Unbekannter Fehler: %s",
+"en": "Unknown error: %s",
+"es": "Error desconocido: %s",
+"fr": "Erreur inconnue : %s",
+"pt-BR": "Erro desconhecido: %s",
+"zh-CN": "未知错误：%s"
+},
+"rule_update_error": {
+"de": "Host-Aktualisierungsfehler für Element",
+"en": "Host update error for item",
+"fr": "Erreur de mise à jour de l'hôte pour l'élément",
+"pt-BR": "Erro de atualização do host para o item",
+"zh-CN": "项目主机更新错误"
+},
+"search_bar_placeholder": {
+"de": "App suchen…",
+"en": "Search apps…",
+"es": "Buscar apps…",
+"fr": "Recherche d'apps…",
+"pt-BR": "Pesquisar aplicativos…",
+"zh-CN": "搜索应用…"
+},
+"settings_about_option_devs": {
+"de": "Entwickler",
+"en": "Developers",
+"es": "Desarrolladores",
+"fr": "Développeurs",
+"pt-BR": "Desenvolvedores",
+"zh-CN": "开发者"
+},
+"settings_all_premium": {
+"de": "Alle Premium-Funktionen",
+"en": "All Premium Features",
+"es": "Todas las funciones premium",
+"fr": "Toutes les fonctionnalités premium",
+"pt-BR": "Todos os recursos Premium",
+"zh-CN": "所有高级功能"
+},
+"settings_behavior": {
+"de": "Verhalten",
+"en": "Behavior",
+"es": "Comportamiento",
+"fr": "Comportement",
+"pt-BR": "Comportamento",
+"zh-CN": "行为"
+},
+"settings_behavior_option_rules": {
+"de": "Standard-Regeln",
+"en": "Default rules",
+"es": "Reglas por defecto",
+"fr": "Règles par défaut",
+"pt-BR": "Regras padrão",
+"zh-CN": "默认规则"
+},
+"settings_behavior_option_system": {
+"de": "System-Apps",
+"en": "System apps",
+"es": "Aplicaciones del sistema",
+"fr": "Applications système",
+"pt-BR": "Aplicativos do sistema",
+"zh-CN": "系统应用"
+},
+"settings_colors": {
+"de": "Farben & Stile",
+"en": "Colors & Styles",
+"es": "Colores y estilos",
+"fr": "Couleurs & Styles",
+"pt-BR": "Cores e Estilos",
+"zh-CN": "颜色和样式"
+},
+"settings_colors_option_theme": {
+"de": "Thema",
+"en": "Theme",
+"es": "Tema",
+"fr": "Thème",
+"pt-BR": "Tema",
+"zh-CN": "主题"
+},
+"settings_dns": {
+"de": "Filterung",
+"en": "Filtering",
+"es": "Filtrado",
+"fr": "Filtrage",
+"pt-BR": "Filtragem",
+"zh-CN": "过滤"
+},
+"settings_dns_option_block": {
+"de": "Werbeblocker",
+"en": "AdBlock",
+"es": "AdBlock",
+"fr": "AdBlock",
+"pt-BR": "AdBlock",
+"zh-CN": "广告拦截"
+},
+"settings_dns_option_hostname": {
+"de": "DNS-Server",
+"en": "DNS Server",
+"es": "Servidor DNS",
+"fr": "Serveur DNS",
+"pt-BR": "Servidor DNS",
+"zh-CN": "DNS 服务器"
+},
+"settings_dns_option_updates": {
+"de": "Aktualisierungen",
+"en": "Updates",
+"es": "Actualizaciones",
+"fr": "Mises à jour",
+"pt-BR": "Atualizações",
+"zh-CN": "更新"
+},
+"settings_fdroid_premium": {
+"de": "Unterstütze die Entwicklung über Ko-fi, um alle Premium-Funktionen freizuschalten!",
+"en": "Support development via Ko-fi to unlock all premium features!",
+"es": "¡Apoya el desarrollo a través de Ko-fi para desbloquear todas las funciones premium!",
+"fr": "Soutenez le développement via Ko-fi pour débloquer toutes les fonctionnalités premium !",
+"pt-BR": "Apoie o desenvolvimento via Ko-fi para desbloquear todos os recursos premium!",
+"zh-CN": "通过 Ko-fi 支持开发，解锁所有高级功能！"
+},
+"settings_license": {
+"de": "Lizenz",
+"en": "License",
+"es": "Licencia",
+"fr": "License",
+"pt-BR": "Licença",
+"zh-CN": "许可"
+},
+"settings_network": {
+"de": "Netzwerk",
+"en": "Network",
+"es": "Red",
+"fr": "Réseau",
+"pt-BR": "Rede",
+"zh-CN": "网络"
+},
+"settings_network_option_lockdown": {
+"de": "IPs blockieren",
+"en": "Block IPs",
+"es": "Bloquear IP's",
+"fr": "Bloquer les IP",
+"pt-BR": "Bloquear IPs",
+"zh-CN": "阻止 IP"
+},
+"settings_notifications": {
+"de": "Benachrichtigungen",
+"en": "Notifications",
+"es": "Notificaciones",
+"fr": "Notifications",
+"pt-BR": "Notificações",
+"zh-CN": "通知"
+},
+"settings_notifications_activity": {
+"de": "Aktivitäts-Berechtigungen",
+"en": "Activity Notifications",
+"es": "Notificaciones de actividad",
+"fr": "Notifications d'activité",
+"pt-BR": "Notificações de atividade",
+"zh-CN": "活动通知"
+},
+"settings_notifications_install_alerts": {
+"de": "App-Installierungen",
+"en": "App Installs",
+"fr": "Installations d'applications",
+"pt-BR": "Instalações de aplicativos",
+"zh-CN": "应用安装"
+},
+"settings_privacy": {
+"de": "Datenschutz & Sicherheit",
+"en": "Privacy & Security",
+"es": "Privacidad y seguridad",
+"fr": "Confidentialité et Sécurité",
+"pt-BR": "Privacidade e Segurança",
+"zh-CN": "隐私和安全"
+},
+"settings_privacy_option_hide": {
+"de": "Bildschirm verstecken",
+"en": "Hide screen",
+"es": "Ocultar pantalla",
+"fr": "Masquer l'écran",
+"pt-BR": "Ocultar tela",
+"zh-CN": "隐藏屏幕"
+},
+"settings_privacy_option_lock": {
+"de": "Sperrung",
+"en": "lock",
+"es": "bloquear",
+"fr": "Verrouiller",
+"pt-BR": "trancar",
+"zh-CN": "锁定"
+},
+"settings_support_dev": {
+"de": "20%% RABATT - %s",
+"en": "20%% OFF - %s",
+"es": "20%% de descuento - %s",
+"fr": "-20%% - %s",
+"pt-BR": "20%% OFF - %s",
+"zh-CN": "20%% 折扣 - %s"
+},
+"tile_error": {
+"de": "Fehler",
+"en": "Error",
+"es": "Error",
+"fr": "Erreur",
+"pt-BR": "Erro",
+"zh-CN": "错误"
+},
+"tile_status_active": {
+"de": "Aktiv",
+"en": "Active",
+"es": "Activo",
+"fr": "Actif",
+"pt-BR": "Ativado",
+"zh-CN": "已启用"
+},
+"tile_status_tap_enable": {
+"de": "Zum Aktivieren antippen",
+"en": "Tap to enable",
+"es": "Toque para habilitar",
+"fr": "Appuyez pour activer",
+"pt-BR": "Clique para ativar",
+"zh-CN": "点击启用"
+},
+"tile_status_vpn_required": {
+"de": "VPN erforderlich",
+"en": "VPN required",
+"es": "VPN requerida",
+"fr": "VPN requis",
+"pt-BR": "É necessário usar VPN",
+"zh-CN": "需要 VPN"
+},
+"vpn_local_network_note": {
+"de": "Im VPN-Modus fragt Android außerdem nach Geräten in der Nähe. Athena nutzt das nur, damit Apps dein lokales Netzwerk erreichen können, z. B. deinen Router.",
+"en": "In VPN mode, Android will also ask about nearby devices. Athena only uses this so apps can reach your local network, like your router.",
+"es": "En el modo VPN, Android también te preguntará por los dispositivos cercanos. Athena solo lo usa para que las apps puedan acceder a tu red local, como tu router.",
+"fr": "En mode VPN, Android vous demandera aussi l'accès aux appareils à proximité. Athena l'utilise uniquement pour que les applis accèdent à votre réseau local, comme votre routeur.",
+"zh-CN": "在 VPN 模式下，Android 还会询问附近的设备。Athena 仅使用此权限，以便应用可以像路由器一样访问您的本地网络。"
+},
+"vpn_only_description": {
+"de": "Athena benötigt die Berechtigung, ein VPN zu verwenden, um deinen Netzwerkverkehr zu filtern.",
+"en": "Athena needs permission to use a VPN to filter your network traffic.",
+"es": "Athena necesita permiso para usar una VPN y filtrar tu tráfico de red.",
+"fr": "Athena a besoin de l'autorisation d'utiliser un VPN pour filtrer votre trafic réseau.",
+"zh-CN": "Athena 需要权限才能使用 VPN 过滤您的网络流量。"
+},
+"vpn_only_description_local_network": {
+"de": "Athena benötigt die Berechtigung, ein VPN zu verwenden, um deinen Netzwerkverkehr zu filtern, und Zugriff auf Geräte in der Nähe, damit Apps weiterhin dein lokales Netzwerk erreichen können, z. B. deinen Router.",
+"en": "Athena needs permission to use a VPN to filter your network traffic, and to access nearby devices so apps can still reach your local network, like your router.",
+"es": "Athena necesita permiso para usar una VPN y filtrar tu tráfico de red, y para acceder a los dispositivos cercanos, de modo que las apps puedan seguir accediendo a tu red local, como tu router.",
+"fr": "Athena a besoin de l'autorisation d'utiliser un VPN pour filtrer votre trafic réseau, et d'accéder aux appareils à proximité pour que les applis puissent toujours atteindre votre réseau local, comme votre routeur.",
+"zh-CN": "Athena 需要权限才能使用 VPN 过滤您的网络流量，并需要访问附近的设备，以便应用仍然可以像路由器一样访问您的本地网络。"
+},
+"vpn_permission_description": {
+"de": "Wähle deine bevorzugte Schutzmethode für die Netzwerkfilterung aus",
+"en": "Select your preferred protection method for network filtering",
+"es": "Seleccione su método de protección preferido para el filtrado de red",
+"fr": "Sélectionnez votre méthode préférée de filtrage/protection réseau",
+"pt-BR": "Selecione o método de proteção de sua preferência para filtragem de rede",
+"zh-CN": "选择首选网络过滤保护方法"
+},
+"vpn_permission_title": {
+"de": "Methode auswählen",
+"en": "Choose Method",
+"es": "Elegir método",
+"fr": "Choisir une méthode",
+"pt-BR": "Escolha o Método",
+"zh-CN": "选择方法"
+},
+"vpn_service_channel_description": {
+"de": "Benachrichtigungen zum Status und zu Aktualisierungen des VPN-Dienstes",
+"en": "Notifications for VPN service status and updates",
+"es": "Notificaciones del estado y actualizaciones del servicio de VPN",
+"fr": "Notifications d’état du service VPN et mises à jour",
+"pt-BR": "Notificações sobre o status e atualizações do serviço VPN",
+"zh-CN": "VPN 服务状态和更新通知"
+},
+"vpn_service_channel_name": {
+"de": "VPN-Dienst-Benachrichtigungen",
+"en": "VPN Service Notifications",
+"es": "Notificaciones del servicio de VPN",
+"fr": "Notifications du service VPN",
+"pt-BR": "Notificações do Serviço VPN",
+"zh-CN": "VPN 服务通知"
+},
+"vpn_service_running": {
+"de": "Durchsetzung von Regeln",
+"en": "Enforcing rules",
+"fr": "Application des règles",
+"pt-BR": "Fazer cumprir as regras",
+"zh-CN": "正在强制执行规则"
+}
+}
