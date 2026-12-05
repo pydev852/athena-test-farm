@@ -290,7 +290,7 @@ def system_dialogs(rounds=8, tag="sys"):
             shot(f"{tag}-vpn-consent")
             if P["cfg"].get("rotate_consent") and not P.get("rotated_consent"):
                 P["rotated_consent"] = True
-                setting("system", "user_rotation", "1"); time.sleep(3); screen_size()
+                rotate(1); time.sleep(3); screen_size()
                 nodes = shot(f"{tag}-vpn-consent-rotated")
                 P["rotate_consent_note"] = "rotated to 1 while the VPN consent dialog was up, then OK"
             n = next((n for n in nodes if n.get("resource-id") == "android:id/button1"), None) or find(nodes, ["OK", "Allow"], pkg=None)
@@ -326,6 +326,15 @@ def setting(ns, k, v):
         adb(f"settings put {ns} {k} {v}")
 
 
+def rotate(r):
+    """Lock the display rotation (settings alone are ignored on these emulators); checked via the screencap size."""
+    setting("system", "accelerometer_rotation", "0")
+    setting("system", "user_rotation", str(r))
+    o = adb(f"wm fixed-to-user-rotation enabled 2>&1; wm user-rotation lock {r} 2>&1 || cmd window user-rotation lock {r} 2>&1")
+    time.sleep(2)
+    log(f"ROTATE {r}: {o[-80:]} display={adb('dumpsys input 2>/dev/null | grep -m1 -E \"SurfaceOrientation|orientation=\"')}")
+
+
 def reset_device():
     adb("wm size reset; wm density reset")
     setting("system", "font_scale", "1.0")
@@ -335,7 +344,7 @@ def reset_device():
     adb("setprop debug.force_rtl 0")
     adb("cmd uimode night no")
     setting("system", "accelerometer_rotation", "0")
-    setting("system", "user_rotation", "0")
+    rotate(0)
     for k in ("window_animation_scale", "transition_animation_scale", "animator_duration_scale"):
         setting("global", k, "0")
     if API >= 33:
@@ -359,7 +368,7 @@ def apply(cfg):
     if cfg.get("night") is not None:
         adb("cmd uimode night " + ("yes" if cfg["night"] else "no"))
     if cfg.get("land"):
-        setting("system", "user_rotation", "1")
+        rotate(1)
     a = cfg.get("anim", 0)
     for k in ("window_animation_scale", "transition_animation_scale", "animator_duration_scale"):
         setting("global", k, str(a))
@@ -370,7 +379,7 @@ def apply(cfg):
            "font_weight_adjustment": adb("settings get secure font_weight_adjustment"),
            "high_text_contrast": adb("settings get secure high_text_contrast_enabled"),
            "force_rtl": adb("settings get global debug.force_rtl") + "/" + adb("getprop debug.force_rtl"),
-           "night": adb("cmd uimode night"), "user_rotation": adb("settings get system user_rotation"),
+           "night": adb("cmd uimode night"), "user_rotation": adb("settings get system user_rotation") + " / " + adb("dumpsys window displays | grep -m1 -oE 'mCurRotation=[^ ]+|rotation=[0-9]'"),
            "anim": adb("settings get global animator_duration_scale"), "screen_px": f"{W[0]}x{H[0]}"}
     log(f"APPLIED {cfg} -> {st_}")
     return st_
@@ -488,7 +497,7 @@ def tour_free():
     if P.get("rotated_consent"):
         nodes = shot("after-rotated-consent")
         P["rotate_consent_vpn_up"] = P["vpn_up"]
-        setting("system", "user_rotation", "1" if P["cfg"].get("land") else "0"); time.sleep(3); screen_size()
+        rotate(1 if P["cfg"].get("land") else 0); time.sleep(3); screen_size()
     ensure_app(); time.sleep(2)
     system_dialogs(3, "home")
     nodes = shot("home-on")
