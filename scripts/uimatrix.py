@@ -26,12 +26,13 @@ S = json.load(open(os.path.join(HERE, "uistrings.json"), encoding="utf-8"))
 # pass config keys: name, locale (app locale, API 33+), rtl, font (font_scale), density, size ("WxH"), bold, contrast,
 # night (True/False/None), land, anim (animation scale)
 JOBS = {
-    "base": [dict(name="en-light-anim1", night=False, anim=1.0), dict(name="en-dark", night=True)],
+    "base": [dict(name="en-light-anim1", night=False, anim=1.0),
+             dict(name="en-dark", night=True, static_dark=True, rotate_consent=True)],
     "zh": [dict(name="zh-default", locale="zh-CN"), dict(name="zh-360x640", locale="zh-CN", size="720x1280", density=320)],
     "de": [dict(name="de-default", locale="de-DE"), dict(name="de-320dp", locale="de-DE", size="640x1136", density=320)],
     "rtl": [dict(name="rtl-portrait", rtl=True), dict(name="rtl-landscape", rtl=True, land=True)],
     "a11y": [dict(name="font2-largest", font=2.0, density=540), dict(name="bold-contrast", bold=True, contrast=True)],
-    "api30": [dict(name="api30-default"), dict(name="api30-font13-largest", font=1.3, density=540)],
+    "api30": [dict(name="api30-dark", night=True), dict(name="api30-font13-largest", font=1.3, density=540)],
     "fr": [dict(name="fr-default", locale="fr-FR"), dict(name="fr-landscape-dark", locale="fr-FR", land=True, night=True)],
     "es": [dict(name="es-default", locale="es-ES"), dict(name="ptbr-default", locale="pt-BR")],
     "smoke": [dict(name="smoke")],
@@ -42,6 +43,7 @@ ap.add_argument("--apk", required=True)
 ap.add_argument("--out", required=True)
 ap.add_argument("--job", required=True)
 ap.add_argument("--build", default="")
+ap.add_argument("--probes", default="")
 A = ap.parse_args()
 
 OUT = os.path.abspath(A.out)
@@ -280,6 +282,11 @@ def system_dialogs(rounds=8, tag="sys"):
         nodes = dump()
         if "com.android.vpndialogs" in f or any(n.get("package") == "com.android.vpndialogs" for n in nodes):
             shot(f"{tag}-vpn-consent")
+            if P["cfg"].get("rotate_consent") and not P.get("rotated_consent"):
+                P["rotated_consent"] = True
+                setting("system", "user_rotation", "1"); time.sleep(3); screen_size()
+                nodes = shot(f"{tag}-vpn-consent-rotated")
+                P["rotate_consent_note"] = "rotated to 1 while the VPN consent dialog was up, then OK"
             n = next((n for n in nodes if n.get("resource-id") == "android:id/button1"), None) or find(nodes, ["OK", "Allow"], pkg=None)
             if n: tapn(n, "vpn consent")
         elif "permissioncontroller" in f or "GrantPermissions" in f:
@@ -424,7 +431,8 @@ def ds_set(changes):
     b = open(lp, "rb").read() if os.path.exists(lp) else b""
     ent = [(k, v) for k, v in pb_entries(b) if k not in changes]
     for k, v in changes.items():
-        ent.append((k, b"\x08" + (b"\x01" if v else b"\x00")))
+        if v is not None:
+            ent.append((k, b"\x08" + (b"\x01" if v else b"\x00")))
     np = os.path.join(OUT, "sp.new"); open(np, "wb").write(pb_build(ent))
     adbx(["push", np, f"{D}/sp.new"], 30)
     o = root(f"am force-stop {PKG}; cat {D}/sp.new > {ds_path()} && restorecon {ds_path()}; am force-stop {PKG}")
@@ -441,6 +449,18 @@ def tour_free():
     log(f"top bar buttons: {[n.get('bounds') for n in tb]}")
     if tb:
         tapn(tb[0], "shield"); time.sleep(SETTLE[0] + 1)
+        nodes = dump(); n = find(nodes, st("method_use_vpn"))
+        if not n:
+            # first-run onboarding overlay still up: record it, then try the other top-bar hotspots
+            shot("onboarding-after-shield-tap")
+            P["onboarding_shield_tap_failed"] = True
+            for c in tb[1:] + [x for x in top_buttons(nodes) if x not in tb]:
+                tapn(c, "other top-bar hotspot"); time.sleep(SETTLE[0] + 1)
+                nodes = dump(); n = find(nodes, st("method_use_vpn"))
+                if n:
+                    P["onboarding_exit"] = c.get("bounds"); break
+                if PKG in focus() and find(nodes, st("common_settings"), exact=True):
+                    back("settings opened by hotspot")
         nodes = shot("permission-sheet")
         n = find(nodes, st("method_use_vpn"))
         if not n:
@@ -453,11 +473,16 @@ def tour_free():
                     break
                 time.sleep(2)
                 nodes = dump(); n = find(nodes, st("method_use_vpn"))
-                if n: tapn(n, "again")
+                if n:
+                    shot("sheet-back-at-method"); tapn(n, "again"); time.sleep(6); shot("use-vpn-again-after-8s")
         else:
             P["missing"].append("method_use_vpn")
     P["vpn_up"] = vpn_up()
     log(f"VPN up: {P['vpn_up']}")
+    if P.get("rotated_consent"):
+        nodes = shot("after-rotated-consent")
+        P["rotate_consent_vpn_up"] = P["vpn_up"]
+        setting("system", "user_rotation", "1" if P["cfg"].get("land") else "0"); time.sleep(3); screen_size()
     ensure_app(); time.sleep(2)
     system_dialogs(3, "home")
     nodes = shot("home-on")
@@ -492,84 +517,173 @@ def tour_free():
     settings_tour(premium=False)
 
 
-def open_settings_sub(key, name, extra=None):
-    swipe_down(6)
+def goto_settings():
+    for i in range(6):
+        ensure_app()
+        nodes = dump()
+        if find(nodes, st("common_settings"), exact=True) and not find(nodes, st("common_search"), exact=True):
+            if find(nodes, st("settings_colors"), exact=True) or find(nodes, st("about_title"), exact=True):
+                return True
+            # a sub-screen whose title equals nothing we know: go up
+        if find(nodes, st("common_search"), exact=True):   # home (maybe with the menu sheet)
+            m = find(nodes, st("common_settings"), exact=True)
+            if m:
+                tapn(m, "menu settings")
+            else:
+                tb = top_buttons(nodes)
+                if len(tb) >= 2:
+                    tapn(tb[-1], "home end button")
+            time.sleep(SETTLE[0] + 0.5)
+            continue
+        back("to settings")
+    log("could not reach Settings"); P["missing"].append("goto settings")
+    return False
+
+
+def open_sub(key, name):
+    if not goto_settings():
+        return False
+    swipe_down(4)
     n = find_scroll([key])
     if not n:
-        return
+        return False
     tapn(n, name); time.sleep(SETTLE[0] + 0.5)
-    pages(name)
-    if extra:
-        extra()
-    back(name)
+    return True
+
+
+def sub_item(sub, key, name, tries=5):
+    """From Settings: open the sub page, find the row key, tap it. True if tapped."""
+    if not open_sub(sub, name + " (via " + sub + ")"):
+        return False
+    swipe_down(4)
+    n = find_scroll([key], tries)
+    if not n:
+        return False
+    tapn(n, name); time.sleep(SETTLE[0] + 1)
+    return True
+
+
+def close_dialogs(max_back=3):
+    for i in range(max_back):
+        nodes = dump()
+        if any(x.get("class") == "android.widget.EditText" and x.get("package") == PKG for x in nodes) or \
+                any(label(x) in ("Close sheet", "Drag handle") for x in nodes) or PKG not in focus():
+            back("close dialog")
+        else:
+            return
 
 
 def network_extra():
-    n = find_scroll(["network_manage_ips"], 3)
-    if n:
-        tapn(n, "manage ips"); time.sleep(SETTLE[0] + 0.5); shot("network-manage-ips"); back("ips")
+    if sub_item("settings_network", "network_manage_ips", "manage ips"):
+        shot("network-manage-ips")
 
 
-def dns_extra():
-    n = find_scroll(["dns_domain_management_title"], 5)
-    if n:
-        tapn(n, "domain mgmt"); time.sleep(SETTLE[0] + 0.5); pages("dns-domain-management", 3); back("domains")
-    swipe_down(6)
-    n = find_scroll(["blocklist_custom"], 5)
-    if n:
-        tapn(n, "custom blocklist"); time.sleep(SETTLE[0] + 1); pages("dns-custom-blocklist", 2); back("custom blocklist")
-        if PKG in focus() and find(dump(), st("settings_dns"), exact=True) is None:
-            back("custom blocklist 2")
-    swipe_down(6)
-    n = find_scroll(["dns_auto_update_title"], 5)
-    if n:
-        tapn(n, "auto update"); time.sleep(SETTLE[0] + 0.5); shot("dns-auto-update-dialog"); back("auto update dialog")
+def dns_custom():
+    if sub_item("settings_dns", "dns_set_custom", "custom dns", 3):
+        nodes = shot("dns-custom-dialog")
+        eds = [x for x in nodes if x.get("class") == "android.widget.EditText" and x.get("package") == PKG]
+        P["custom_dns_fields"] = len(eds)
+        if eds:
+            tapn(eds[-1], "last DNS field"); time.sleep(2.5); shot("dns-custom-dialog-ime")
+        close_dialogs(4)
 
 
-def behavior_extra():
-    swipe_down(6)
-    n = find_scroll(["common_logs"], 2)
-    if n and not P["premium"]:
-        tapn(n, "logs switch"); time.sleep(SETTLE[0] + 0.5); shot("behavior-logs-premium-dialog"); back("logs dialog")
+def dns_domains():
+    if sub_item("settings_dns", "dns_domain_management_title", "domain mgmt"):
+        pages("dns-domain-management", 2)
 
 
-def colors_extra():
-    # language picker (API 33+ uses the system per-app picker; older: in-app dialog)
-    pass
+def dns_blocklist():
+    if sub_item("settings_dns", "blocklist_custom", "custom blocklist"):
+        pages(("p-" if P["premium"] else "") + "dns-custom-blocklist", 2)
+        close_dialogs(1)
 
 
-def privacy_extra():
-    pass
+def dns_autoupdate():
+    if sub_item("settings_dns", "dns_auto_update_title", "auto update"):
+        shot("dns-auto-update-dialog")
+        close_dialogs(1)
+
+
+def behavior_logs():
+    if not P["premium"] and sub_item("settings_behavior", "common_logs", "logs switch", 2):
+        shot("behavior-logs-premium-dialog")
+        close_dialogs(1)
+
+
+def privacy_lock(key, nm):
+    if sub_item("settings_privacy", key, nm, 3):
+        if PKG in focus():
+            nodes = shot(nm)
+            if "passcode" in nm:
+                P["passcode_keys"] = [(label(x), x.get("bounds")) for x in nodes if x.get("package") == PKG and re.fullmatch(r"\d", label(x))]
+        else:
+            shot(nm + "-foreign")
 
 
 def settings_tour(premium):
-    nodes = dump()
-    if find(nodes, st("common_settings"), exact=True) is None:
-        log("settings title not found after tap"); P["missing"].append("settings screen")
     pre = "p-" if premium else ""
-    pages(pre + "settings", 4)
-    subs = [("settings_colors", "colors", None), ("settings_behavior", "behavior", behavior_extra),
-            ("settings_network", "network", network_extra), ("settings_dns", "dns", dns_extra),
-            ("settings_privacy", "privacy", privacy_extra), ("settings_notifications", "notifications", None),
-            ("about_title", "about", None)]
+    if goto_settings():
+        pages(pre + "settings", 4)
+    subs = [("settings_colors", "colors"), ("settings_behavior", "behavior"), ("settings_network", "network"),
+            ("settings_dns", "dns"), ("settings_privacy", "privacy"), ("settings_notifications", "notifications"),
+            ("about_title", "about")]
+    extras = [behavior_logs, network_extra, dns_custom, dns_domains, dns_blocklist, dns_autoupdate,
+              lambda: privacy_lock("privacy_passcode", "privacy-passcode-setup"),
+              lambda: privacy_lock("privacy_pattern", "privacy-pattern-setup")]
     if premium:
-        subs = [("settings_dns", "dns", dns_extra), ("settings_behavior", "behavior", None)]
-    for key, name, extra in subs:
-        ensure_app()
-        open_settings_sub(key, pre + name, extra)
-    if not premium:
-        swipe_down(6)
+        subs = [("settings_behavior", "behavior")]
+        extras = [dns_blocklist]
+    for key, name in subs:
+        if open_sub(key, pre + name):
+            pages(pre + name)
+    for fn in extras:
+        try:
+            fn()
+        except Exception as e:
+            log(f"extra error {e}")
+    if not premium and goto_settings():
+        swipe_down(4)
         n = find_scroll(["premium_lifetime"], 2)
         if n:
             tapn(n, "premium row"); time.sleep(4); system_dialogs(2, "premium"); shot("premium-row-tapped")
             if PKG not in focus():
                 back("premium")
-    ensure_app()
-    back("settings")
+    for i in range(4):
+        ensure_app()
+        if find(dump(), st("common_search"), exact=True):
+            break
+        back("to home")
+
+
+def wizard_again():
+    """VPN already granted, useRootMode=false (as the Behavior VPN option leaves it): shield -> sheet -> Use VPN."""
+    ds_set({"useRootMode": False, "isFirstTimeRunning": False})
+    adb(f"am start -W -n {PKG}/{ACT}", 60); time.sleep(4 + SETTLE[0])
+    nodes = dump(); tb = top_buttons(nodes)
+    if not tb:
+        return
+    tapn(tb[0], "shield (wizard again)"); time.sleep(SETTLE[0] + 1)
+    nodes = dump(); n = find(nodes, st("method_use_vpn"))
+    if not n:
+        P["wizard_again"] = "no sheet"; shot("wizard-again-no-sheet"); return
+    shot("wizard-again-sheet"); tapn(n, "Use VPN (granted already)"); time.sleep(2)
+    system_dialogs(4, "wizard-again")
+    time.sleep(8)
+    shot("wizard-again-after-10s")
+    P["wizard_again"] = {"vpn_up": vpn_up(), "sheet_texts": [label(x)[:60] for x in dump() if label(x)][:15]}
+    log(f"WIZARD AGAIN {P['wizard_again']}")
 
 
 def tour_premium():
-    ds_set({"premiumUnlocked": True, "logs": True})
+    try:
+        wizard_again()
+    except Exception as e:
+        log(f"wizard_again error {e}")
+    ch = {"premiumUnlocked": True, "logs": True, "useRootMode": None}
+    if P["cfg"].get("static_dark"):
+        ch.update({"automaticTheme": False, "darkTheme": True, "dynamicTheme": False})
+    ds_set(ch)
     for i in range(3):
         adb("ping -c 2 -W 2 1.1.1.1 >/dev/null 2>&1; ping -c 1 -W 2 example.com >/dev/null 2>&1", 30)
     adb(f"am start -W -n {PKG}/{ACT}", 60); time.sleep(4 + SETTLE[0])
@@ -581,6 +695,17 @@ def tour_premium():
     for i in range(2):
         adb("ping -c 2 -W 2 1.1.1.1 >/dev/null 2>&1; ping -c 1 -W 2 example.com >/dev/null 2>&1", 30)
     nodes = shot("p-home")
+    # block the first app on Wi-Fi and mobile (shows the blocked icon colours)
+    rows = [n for n in nodes if n.get("clickable") == "true" and n.get("package") == PKG and n["b"][1] > H[0] * 0.15
+            and (n["b"][2] - n["b"][0]) > W[0] * 0.6 and (n["b"][3] - n["b"][1]) < H[0] * 0.2]
+    rows.sort(key=lambda n: n["b"][1])
+    if rows:
+        r = rows[0]["b"]
+        tg = [n for n in nodes if n.get("clickable") == "true" and n is not rows[0] and n["b"][1] >= r[1] - 2 and n["b"][3] <= r[3] + 2
+              and n["b"][0] >= r[0] - 2 and n["b"][2] <= r[2] + 2]
+        for t in tg[:2]:
+            tapn(t, "row toggle"); time.sleep(1)
+        nodes = shot("p-home-first-app-blocked")
     tb = top_buttons(nodes)
     if len(tb) >= 2:
         tapn(tb[-1], "menu button"); time.sleep(SETTLE[0] + 0.5)
@@ -660,6 +785,8 @@ def main():
     adb("mkdir -p " + D)
     o = adbx(["install", "-r", A.apk], 240)
     log(f"install: {o[-200:]}")
+    for pa in [x for x in A.probes.split(",") if x]:
+        log(f"probe {pa}: {adbx(['install', '-r', pa], 120)[-80:]}")
     INFO["install"] = o[-200:]
     INFO["device"] = {"model": adb("getprop ro.product.model"), "release": adb("getprop ro.build.version.release"),
                       "wm_size": adb("wm size"), "wm_density": adb("wm density")}

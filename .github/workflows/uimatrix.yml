@@ -75,6 +75,24 @@ jobs:
           gh release download "$TAG" -R "$GITHUB_REPOSITORY" -p '*.apk' -D apk
           mv apk/*.apk apk/app.apk
           sha256sum apk/app.apk | tee "$OUT/apk.sha256"
+          # probe apps with INTERNET (the google_apis image has no user app with network access, so Home would be
+          # empty): a short name, a long name with a long package id, a Chinese name
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          JAR=$(ls -d "$ANDROID_HOME"/platforms/android-* | sort -V | tail -1)/android.jar
+          keytool -genkeypair -keystore p.jks -storepass android -keypass android -alias p -keyalg RSA -dname CN=probe -validity 3650 >/dev/null
+          python3 - <<'PY'
+          probes = [("org.athenafarm.probe", "FarmProbe"),
+                    ("com.example.averyveryverylongpackagename.withmanysegments.forlayouttesting", "Ein sehr langer Anwendungsname für Layout-Tests mit Umbruch"),
+                    ("org.athenafarm.zh", "测试应用网络")]
+          for i, (pkg, lab) in enumerate(probes):
+              open(f"pm{i}.xml", "w", encoding="utf-8").write(f'<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="{pkg}" android:versionCode="1" android:versionName="1"><uses-sdk android:minSdkVersion="21" android:targetSdkVersion="30"/><uses-permission android:name="android.permission.INTERNET"/><application android:label="{lab}" android:hasCode="false"/></manifest>')
+          PY
+          for i in 0 1 2; do
+            "$BT/aapt2" link -o u$i.apk --manifest pm$i.xml -I "$JAR"
+            "$BT/zipalign" -f 4 u$i.apk a$i.apk
+            "$BT/apksigner" sign --ks p.jks --ks-pass pass:android --out apk/probe$i.apk a$i.apk
+          done
+          ls -l apk
           python3 -m pip install --quiet --user --break-system-packages pillow || sudo apt-get install -y -qq python3-pil || true
 
       - name: Boot emulator
@@ -85,7 +103,7 @@ jobs:
       - name: UI tour
         if: steps.boot.outputs.booted == '1'
         run: |
-          python3 scripts/uimatrix.py --apk apk/app.apk --out "$OUT" --job ${{ matrix.job }} --build ${{ matrix.tag }}
+          python3 scripts/uimatrix.py --apk apk/app.apk --out "$OUT" --probes apk/probe0.apk,apk/probe1.apk,apk/probe2.apk --job ${{ matrix.job }} --build ${{ matrix.tag }}
 
       - name: Stop emulator
         if: always()
