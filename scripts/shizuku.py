@@ -46,7 +46,7 @@ lines) and real traffic from every probe uid (INFO["b1"], same record as bug1):
   bindfail      the user service is killed as soon as it appears (bind never connects), then shizuku_server is frozen
                 (SIGSTOP): a visible error within ~20 s, the shield never ON; then a normal start
   metered       separate Wi-Fi/mobile (core): pb on chain 9, pc on the metered deny (open on Wi-Fi, blocked on mobile
-                data), pw recorded only; soft reboot + Shizuku restart re-applies both; unblock and stop release them
+                data), pw on the network split (blocked on Wi-Fi, open on mobile data); soft reboot + Shizuku restart re-applies both; unblock and stop release them
   imageinfo     no Athena test: Connectivity module facts of the image (cmd verbs, binder methods, root, module version)
 Split scenarios (separate Wi-Fi / mobile blocking, Android 13+; research/shizuku/wifi-data/impl-ui.md). Wi-Fi and
 cellular are up together (mobile_data_always_on=1); pa none, pw Wi-Fi, pc mobile, pb both blocked with the home row's two
@@ -2175,6 +2175,8 @@ def m_checks(r, cell, pc_mobile=True):
               expect="PENALTY_BOX(_ADMIN)_MATCH, no OEM_DENY_3_MATCH")
     check(r["tag"], "the both-networks app is not on the metered deny", not r["metered"].get("pb"),
           f"pb metered {r['metered'].get('pb')}", expect="pb only on chain 9")
+    check(r["tag"], f"on {net}: the Wi-Fi-only app is {'open' if cell else 'blocked'} (network split)", m_blocked(r, "pw") != cell,
+          f"pw {r['traffic'].get('pw')} chain9 {r['per']['pw']['kernel_deny']}", expect="pw " + ("open" if cell else "blocked"))
     INFO.setdefault("wifi_only", []).append({"tag": r["tag"], "net": net, "traffic": r["traffic"].get("pw"),
                                             "chain9": r["per"]["pw"]["kernel_deny"], "metered": r["metered"].get("pw")})
 
@@ -2184,7 +2186,7 @@ def m_wait(tag, pks, budget=75, step=10):
     while True:
         r = mstate(tag, "mobile data", db=False)
         # the control app open too: right after a soft reboot every uid fails until the network is back
-        if (all(m_blocked(r, p) for p in pks) and not m_blocked(r, "pa")) or time.time() - t0 + step > budget:
+        if (all(m_blocked(r, p) for p in pks) and not m_blocked(r, "pa") and not m_blocked(r, "pw")) or time.time() - t0 + step > budget:
             return r, round(time.time() - t0)
         time.sleep(step)
 
@@ -2205,6 +2207,7 @@ def sc_metered():
           any(re.search(r"mobile=1 .*wifi=1", l) for l in INFO["m_reconcile"]), str(INFO["m_reconcile"][-1:])[-300:],
           expect="reconcile ... mobile=1 ... wifi=1")
     set_wifi(False)
+    time.sleep(6)  # the split lets go 3 s after only mobile data is left
     r = mstate("M1-cell", "mobile data", db=False)
     m_checks(r, cell=True)
     # soft reboot wipes the kernel maps: back once Shizuku is restarted, without opening Athena
