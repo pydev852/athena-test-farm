@@ -24,7 +24,7 @@ Experiments
            Athena-style watcher (NetExp watch) that moves pw (Wi-Fi-blocked) / pc (mobile-blocked) on chain 9;
            pw/pc send a connect every 100 ms: leaks on the wrong network and over-blocking are counted
   bind     both networks up: what an app that binds to cellular (or Wi-Fi) gets under chain 9 / metered rules
-  other    mobile_data_preferred_uids, setOemNetworkPreference, setUidPolicy with LineageOS REJECT_WIFI/CELLULAR bits,
+  other    mobile_data_preferred_uids (secure), setRequireVpnForUids, setOemNetworkPreference, setUidPolicy with LineageOS REJECT_WIFI/CELLULAR bits,
            metered chains via setFirewallChainEnabled
 Everything is reset at the end of each experiment and of the job.
 """
@@ -752,26 +752,44 @@ def x_other():
     X = INFO["x"].setdefault("other", {})
     wait_nets(True, True)
     sm = []
-    # mobile_data_preferred_uids (S+): per-uid default network = cellular
-    X["mdpu_before"] = adb("settings get global mobile_data_preferred_uids")
-    adb(f"settings put global mobile_data_preferred_uids {UIDS['pw']}")
-    time.sleep(4)
-    X["mdpu_dumpsys"] = adb("dumpsys connectivity 2>/dev/null | grep -i -A3 -E 'preferred|MobileDataPreferredUids' | head -20")
-    s = snap("other-mdpu", [("pw", "def"), ("pa", "def"), ("pw", "wifi"), ("pw", "cell")], "mobile_data_preferred_uids=pw")
-    sm.append(f"mobile_data_preferred_uids=pw, both up: pw def={s['probes']['pw:def']} (pa def={s['probes']['pa:def']})")
-    adb("svc data disable"); time.sleep(8)
-    s = snap("other-mdpu-dataoff", [("pw", "def"), ("pa", "def")], "cellular off")
-    sm.append(f"cellular off: pw def={s['probes']['pw:def']}")
-    if SDK[0] >= 33:
-        chain9_enable(True)
+    # mobile_data_preferred_uids (S+, SECURE namespace, ";"-separated uids; a malformed value can crash system_server,
+    # so only a single well-formed uid is written and the key is always deleted afterwards)
+    MDPU = "settings put --user 0 secure mobile_data_preferred_uids"
+    X["mdpu_before"] = adb("settings get --user 0 secure mobile_data_preferred_uids")
+    pwu = str(int(UIDS["pw"]))
+    try:
+        adb(f"{MDPU} {pwu}")
+        time.sleep(4)
+        X["mdpu_dumpsys"] = adb("dumpsys connectivity 2>/dev/null | grep -i -A3 -E 'preferred|MobileDataPreferredUids' | head -20")
+        X["mdpu_route"] = adb(f"ip route get 1.1.1.1 uid {pwu}; ip route get 1.1.1.1 uid {UIDS['pa']}")
+        s = snap("other-mdpu", [("pw", "def"), ("pa", "def"), ("pw", "wifi"), ("pw", "cell")], "mobile_data_preferred_uids=pw")
+        sm.append(f"mobile_data_preferred_uids=pw, both up: pw def={s['probes']['pw:def']} (pa def={s['probes']['pa:def']}); "
+                  f"route {X['mdpu_route'][:160]}")
+        adb("svc data disable"); time.sleep(8)
+        X["mdpu_route_dataoff"] = adb(f"ip route get 1.1.1.1 uid {pwu}")
+        s = snap("other-mdpu-dataoff", [("pw", "def"), ("pa", "def")], "cellular off")
+        sm.append(f"cellular off: pw def={s['probes']['pw:def']} route {X['mdpu_route_dataoff'][:100]}")
         adb("svc data enable"); wait_nets(True, True)
-        s = snap("other-mdpu-c9", [("pw", "def"), ("pw", "wifi"), ("pw", "cell")], "pw preferred-mobile; nothing on chain")
-    else:
-        adb("svc data enable"); wait_nets(True, True)
-    adb("settings delete global mobile_data_preferred_uids")
-    if SDK[0] >= 33:
-        chain9_enable(False)
+        X["mdpu_route_databack"] = adb(f"ip route get 1.1.1.1 uid {pwu}")
+        s = snap("other-mdpu-databack", [("pw", "def")], "cellular back")
+        sm.append(f"cellular back: pw def={s['probes']['pw:def']}")
+    finally:
+        adb("settings delete --user 0 secure mobile_data_preferred_uids")
+        adb("svc data enable")
+    X["mdpu_after"] = adb("settings get --user 0 secure mobile_data_preferred_uids")
+    wait_nets(True, True)
     time.sleep(3)
+    # setRequireVpnForUids (NETWORK_SETTINGS): with no VPN, the uid should lose every network
+    o = helper(f"requirevpn true {UIDS['pw']}", 30)
+    X["requirevpn"] = o[-200:]
+    log(f"  requirevpn true pw: {o[-160:]}")
+    X["requirevpn_iprule"] = adb(f"ip rule 2>/dev/null | grep -E 'uidrange {UIDS['pw']}|prohibit|unreachable' | head -8")
+    s = snap("other-requirevpn", [("pw", "def"), ("pw", "wifi"), ("pw", "cell"), ("pa", "def")], "setRequireVpnForUids(true, pw)")
+    sm.append(f"setRequireVpnForUids(pw): {o[-50:]} -> def={s['probes']['pw:def']} wifi={s['probes']['pw:wifi']} "
+              f"cell={s['probes']['pw:cell']} pa={s['probes']['pa:def']}; ip rule: {X['requirevpn_iprule'][:200]}")
+    o2 = helper(f"requirevpn false {UIDS['pw']}", 30)
+    s = snap("other-requirevpn-off", [("pw", "def"), ("pw", "cell")], "undone")
+    sm.append(f"undo: {o2[-30:]} -> def={s['probes']['pw:def']} cell={s['probes']['pw:cell']}")
     # setOemNetworkPreference: permission?
     X["oem_pref"] = call(CM, "setOemNetworkPreference", "n", "n")[1]
     sm.append(f"setOemNetworkPreference(null,null): {X['oem_pref'][-110:]}")
@@ -802,7 +820,8 @@ def x_other():
 
 def reset():
     log("RESET")
-    for c in ("settings delete global mobile_data_preferred_uids", "cmd netpolicy set restrict-background false",
+    helper(f"requirevpn false {UIDS['pw']}", 30)
+    for c in ("settings delete --user 0 secure mobile_data_preferred_uids", "cmd netpolicy set restrict-background false",
               "cmd connectivity airplane-mode disable", "svc data enable", "svc wifi enable"):
         adb(c + " 2>&1")
     ssid, _ = wifi_ssid()

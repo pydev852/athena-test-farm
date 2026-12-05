@@ -279,6 +279,26 @@ public class NetExp {
         if (c.equals("now")) { System.out.println(now()); return; }
         if (c.equals("nets")) { nets(); return; }
         if (c.equals("watch")) { watch(a); return; }
+        if (c.equals("requirevpn")) {  // requirevpn true|false <uid>: setRequireVpnForUids(add, UidRange[]{uid..uid})
+            boolean add = Boolean.parseBoolean(a[1]);
+            int uid = Integer.parseInt(a[2]);
+            Class<?> ur = Class.forName("android.net.UidRange");
+            Object r = ur.getConstructor(int.class, int.class).newInstance(uid, uid);
+            Object arr = java.lang.reflect.Array.newInstance(ur, 1);
+            java.lang.reflect.Array.set(arr, 0, r);
+            Object o = cm();
+            long t0 = now();
+            try {
+                Method m = null;
+                for (Method x : o.getClass().getMethods()) if (x.getName().equals("setRequireVpnForUids")) m = x;
+                if (m == null) { System.out.println("CALL setRequireVpnForUids NOMETHOD"); return; }
+                m.invoke(o, add, arr);
+                System.out.println("CALL setRequireVpnForUids t0=" + t0 + " t1=" + now() + " -> ok");
+            } catch (InvocationTargetException e) {
+                System.out.println("CALL setRequireVpnForUids t0=" + t0 + " t1=" + now() + " -> EXC " + String.valueOf(e.getCause()).replace('\n', ' '));
+            }
+            return;
+        }
         if (c.equals("methods")) {
             Object o = svc(a[1], a[2]);
             String re = a.length > 3 ? a[3] : ".*";
