@@ -2340,7 +2340,7 @@ def nprobe(spec, n=None, ms=1500):
 def kinds(tag):
     """Athena's per-uid state in the kernel: c9 (OEM_DENY_3), c8 (OEM_DENY_2), metered (PENALTY_BOX[_ADMIN]); chains on"""
     tc = adb("dumpsys connectivity trafficcontroller 2>&1", 60)
-    open(os.path.join(OUT, "dump", f"sp-{len(INFO.get('split', [])):02d}-{tag}-trafficcontroller.txt"), "w").write(tc + "\n")
+    open(os.path.join(OUT, "dump", f"sp-{len(INFO.get('sp', [])):02d}-{tag}-trafficcontroller.txt"), "w").write(tc + "\n")
     om = re.search(r"ownerMatch configuration:([^\n]*)", tc)
     omv = om.group(1) if om else ""
     per = {}
@@ -2409,7 +2409,7 @@ def split_snap(tag, metered_wifi=False, ui=False, checks=True, n=None):
         nodes = uidump("sp-" + tag); shot("sp-" + tag)
         rec["status"] = status_split(texts(nodes))
         adb("input keyevent KEYCODE_HOME")
-    INFO.setdefault("split", []).append(rec)
+    INFO.setdefault("sp", []).append(rec)
     log(f"SPLIT {tag}: nets[{rec['nets']}] chain9={k['chain9']} chain8={k['chain8']} us={rec['userservice']} status={rec.get('status')}")
     for p in COMBO:
         log(f"   {p} {KIND[COMBO[p]]:6} db={rec['db'][p]} kernel={k['per'].get(p)} get={k.get('get', {}).get(p)} "
@@ -2574,7 +2574,7 @@ def clean_check(tag, name, traffic=True):
     left = {p: v for p, v in k["per"].items() if v and p not in FOREIGN}
     pr = nprobe([(p, v) for p in COMBO for v in ("def", "wifi", "cell")]) if traffic else {}
     shut = [x for x, r in pr.items() if not r.startswith("OPEN") and r != "NONET"]
-    INFO.setdefault("split", []).append({"tag": tag, "kernel": k, "traffic": pr})
+    INFO.setdefault("sp", []).append({"tag": tag, "kernel": k, "traffic": pr})
     check(tag, name, not left and not k["chain9"] and not k["chain8"] and not shut,
           f"left {left}; chain9={k['chain9']} chain8={k['chain8']} ownerMatch={k['ownerMatch']}; get={k.get('get')}; not open {shut}",
           expect="no chain 8/9/12 entry, chains 8 and 9 off, all probes open")
