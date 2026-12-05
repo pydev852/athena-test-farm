@@ -527,11 +527,12 @@ def goto_settings():
     for i in range(6):
         ensure_app()
         nodes = dump()
+        log(f"goto_settings {i}: {[label(x)[:20] for x in nodes if label(x)][:8]}")
         if find(nodes, st("common_settings"), exact=True) and not find(nodes, st("common_search"), exact=True):
             if find(nodes, st("settings_colors"), exact=True) or find(nodes, st("about_title"), exact=True):
                 return True
             # a sub-screen whose title equals nothing we know: go up
-        if find(nodes, st("common_search"), exact=True):   # home (maybe with the menu sheet)
+        if find(nodes, st("common_search"), exact=True) and find(nodes, ["FarmProbe"], exact=True):   # home (maybe with the menu sheet)
             m = find(nodes, st("common_settings"), exact=True)
             if m:
                 tapn(m, "menu settings")
