@@ -25,6 +25,9 @@ Experiments
            pw/pc send a connect every 100 ms: leaks on the wrong network and over-blocking are counted
   bind     both networks up: what an app that binds to cellular (or Wi-Fi) gets under chain 9 / metered rules
   persist  mobile_data_preferred_uids, setRequireVpnForUids, metered deny, chain 9 across soft reboot and reboot
+  split    Athena's NetworkSplit (Wi-Fi-only watcher) from an Athena APK, run by scripts/SplitRun.java as shell/root:
+           Wi-Fi off/on leaks and over-blocking, open connection cut, flapping hold-down, update, airplane, stop(),
+           a killed copy's leftovers, chain 8 taken by someone else (chain 9 fallback), root mode
   other    mobile_data_preferred_uids (secure), setRequireVpnForUids, setOemNetworkPreference, setUidPolicy with LineageOS REJECT_WIFI/CELLULAR bits,
            metered chains via setFirewallChainEnabled
 Everything is reset at the end of each experiment and of the job.
@@ -375,6 +378,10 @@ def setup():
     for f, mode in (("nxprobe", "755"), ("netexp.dex", "644")):
         log(f"push {f}: {adbx(['push', os.path.join(here, f), f'{D}/{f}'], 60)[-80:]}")
         adb(f"chmod {mode} {D}/{f}")
+    for src, f in ((os.path.join(here, "split.dex"), "split.dex"), (os.path.join(A.probe_dir, "athena.apk"), "athena.apk")):
+        if os.path.exists(src):  # split experiment: Athena's NetworkSplit driven by scripts/SplitRun.java
+            log(f"push {f}: {adbx(['push', src, f'{D}/{f}'], 120)[-80:]}")
+            adb(f"chmod 644 {D}/{f}")
     for pk in PROBES:
         log(f"install {pk}: {adbx(['install', '-r', os.path.join(A.probe_dir, f'{pk}.apk')], 120)[-60:]}")
         UIDS[pk] = pkg_uid(f"org.athenafarm.{pk}")
@@ -911,7 +918,373 @@ def reset():
     INFO["final"] = snap("final", [(p, v) for p in PROBES for v in ("def", "cell")])["probes"]
 
 
-EXPS = {"persist": x_persist, "base": x_base, "metered": x_metered, "cut": x_cut, "switch": x_switch, "bind": x_bind, "other": x_other}
+# ---------------------------------------------------------------- split (Athena's NetworkSplit, Wi-Fi-only watcher)
+SPLIT_PROP = "debug.athena.split_chain"
+
+
+class Split:
+    """one SplitRun process (scripts/SplitRun.java): Athena's NetworkSplit on app_process as shell (or root)"""
+    n = 0
+
+    def __init__(self, as_root=False):
+        Split.n += 1
+        self.name = f"split{Split.n}{'-root' if as_root else ''}"
+        adb(f"rm -f {D}/split.ctl {D}/split.pid; touch {D}/split.ctl; chmod 666 {D}/split.ctl")
+        c = f"CLASSPATH={D}/athena.apk:{D}/split.dex app_process /system/bin SplitRun {D}/split.ctl {D}/split.pid 2>&1"
+        if as_root:
+            c = f"su 0 sh -c '{c}'"
+        self.p = subprocess.Popen(["adb", "shell", c], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                                  stdin=subprocess.DEVNULL)
+        self.lines = []
+        threading.Thread(target=self._read, daemon=True).start()
+        self.wait(lambda: any(" STARTED " in l or "UNCAUGHT" in l for l in self.lines), 30)
+        log(f"SPLIT {self.name} started: {[l for l in self.lines if 'STARTED' in l or 'UNCAUGHT' in l][:1]}")
+
+    def _read(self):
+        for l in self.p.stdout:
+            self.lines.append(l.rstrip())
+
+    def cmd(self, s):
+        adb(f"echo '{s}' >> {D}/split.ctl")
+        log(f"SPLIT {self.name} <- {s}")
+
+    def ev(self):
+        out = []
+        for l in list(self.lines):
+            m = re.match(r"S (\d+) (\w+) ?(.*)", l)
+            if m:
+                out.append((int(m.group(1)), m.group(2), m.group(3)))
+        return out
+
+    def state(self):
+        st = [r for t, e, r in self.ev() if e == "STATE"]
+        return st[-1] if st else "?"
+
+    def wait(self, pred, budget):
+        t0 = time.time()
+        while time.time() - t0 < budget:
+            if pred():
+                return round(time.time() - t0, 2)
+            time.sleep(0.1)
+        return None
+
+    def wait_state(self, want, budget=20):
+        w = self.wait(lambda: self.state() == want, budget)
+        log(f"SPLIT {self.name} state {want}: {'after %s s' % w if w is not None else 'NOT reached, is ' + self.state()}")
+        return w
+
+    def rules(self, since=0):
+        """[(ms, chain, uid, deny, ok)]"""
+        r = []
+        for t, e, rest in self.ev():
+            m = re.match(r"chain=(\d+) uid=(\d+) deny=(\d) ok=(\d)", rest) if e == "RULE" else None
+            if m and t >= since:
+                r.append((t, int(m.group(1)), int(m.group(2)), m.group(3) == "1", m.group(4) == "1"))
+        return r
+
+    def kill(self):
+        o = root(f"kill -9 $(cat {D}/split.pid)")
+        time.sleep(1)
+        log(f"SPLIT {self.name} killed: {o}")
+
+    def close(self):
+        if self.p.poll() is None:
+            self.cmd("exit")
+            try:
+                self.p.wait(20)
+            except subprocess.TimeoutExpired:
+                self.kill()
+        raw(f"{self.name}.txt", "\n".join(self.lines))
+
+
+def chains(tag):
+    tc = adb("dumpsys connectivity trafficcontroller 2>&1", 60)
+    raw(f"split-tc-{tag}.txt", tc)
+    om = re.search(r"ownerMatch configuration:[^\n]*", tc)
+    om = om.group(0) if om else ""
+    r = {"c8_on": "OEM_DENY_2_MATCH" in om, "c9_on": "OEM_DENY_3_MATCH" in om,
+         "c8_uids": sorted(set(re.findall(r"^\s*(\d+)\s[^\n]*\bOEM_DENY_2_MATCH", tc, re.M))),
+         "c9_uids": sorted(set(re.findall(r"^\s*(\d+)\s[^\n]*\bOEM_DENY_3_MATCH", tc, re.M))),
+         "prop": adb(f"getprop {SPLIT_PROP}")}
+    log(f"SPLIT chains {tag}: {r}")
+    return r
+
+
+def dev_ts(o):
+    ts = [int(x) for x in re.findall(r"^\d{13}$", o, re.M)]
+    return ts[0] if ts else None
+
+
+def wifi_cmd(on):
+    return dev_ts(adb(f"{D}/nxprobe now; svc wifi {'enable' if on else 'disable'}; {D}/nxprobe now"))
+
+
+def x_split():
+    X = INFO["x"].setdefault("split", {})
+    if "athena.apk" not in adb(f"ls {D}"):
+        INFO["summary"]["split"] = "no athena.apk"
+        return
+    pw, pb = int(UIDS["pw"]), int(UIDS["pb"])
+    adb(f"setprop {SPLIT_PROP} 0")
+    wait_nets(True, True)
+    am = addrs()
+    S = []
+    try:
+        # 1. basic: Wi-Fi and cellular up, pw blocked on Wi-Fi only
+        X["before"] = chains("before")
+        h = Split()
+        h.cmd(f"update {pw}")
+        X["basic_blocking_s"] = h.wait_state("blocking")
+        X["basic_chains"] = chains("basic")
+        X["basic_probes"] = probes([("pw", "def"), ("pw", "wifi"), ("pw", "cell"), ("pa", "def"), ("pa", "cell")])
+        log(f"SPLIT basic probes {X['basic_probes']}")
+        S.append(f"basic: state={h.state()} chain8 uids={X['basic_chains']['c8_uids']} on={X['basic_chains']['c8_on']} "
+                 f"prop={X['basic_chains']['prop']} probes={X['basic_probes']}")
+
+        # 2. Wi-Fi off/on x3 with pw and pa connecting every 25 ms
+        dur = 160
+        out, polls, stop = {}, [], [False]
+
+        def lrun(pk):
+            out[pk] = adb(f"{su_of(pk)} {D}/nxprobe loop {SERVER} {PORT} 25 {dur * 1000} 2>&1", dur + 40)
+
+        def drun():
+            while not stop[0]:
+                o = adb(f"{D}/nxprobe now; dumpsys connectivity 2>/dev/null | grep -m1 'Active default network'", 20)
+                d = re.search(r"Active default network: *(\S+)", o)
+                if dev_ts(o):
+                    polls.append((dev_ts(o), d.group(1) if d else "?"))
+                time.sleep(0.2)
+        ths = [threading.Thread(target=lrun, args=("pw",)), threading.Thread(target=lrun, args=("pa",)), threading.Thread(target=drun)]
+        for th in ths:
+            th.start()
+        time.sleep(8)
+        trans = []
+        for k in range(3):
+            trans.append(("wifi-off", wifi_cmd(False)))
+            time.sleep(22)
+            trans.append(("wifi-on", wifi_cmd(True)))
+            time.sleep(25)
+        for th in ths[:2]:
+            th.join()
+        stop[0] = True
+        ths[2].join()
+        raw("split-switch-pw.txt", out.get("pw", ""))
+        raw("split-switch-pa.txt", out.get("pa", ""))
+        raw("split-switch-default.txt", "\n".join(f"{a} {b}" for a, b in polls))
+        am = {**am, **addrs()}
+        wifi_ips = {ip for ip, i in am.items() if i.startswith("wlan")}
+        Lw = parse_loop(out.get("pw", ""))
+        rl = h.rules()
+        res = []
+        for i, (kind, tc) in enumerate(trans):
+            if not tc:
+                continue
+            tn = trans[i + 1][1] if i + 1 < len(trans) and trans[i + 1][1] else tc + 60000
+            xs = [x for x in Lw if tc <= x[0] < tn]
+            leak = [x for x in xs if x[1] == "OPEN" and x[2] in wifi_ips]
+            cell_ok = [x for x in xs if x[1] == "OPEN" and x[2] not in wifi_ips]
+            denies = [t for t, c, u, d, ok in rl if tc <= t < tn and d and u == pw]
+            allows = [t for t, c, u, d, ok in rl if tc <= t < tn and not d and u == pw]
+            before = [b for a, b in polls if a < tc][-1:] or ["?"]
+            tds = next((a for a, b in polls if a >= tc and b != before[0]), None)
+            r = {"kind": kind, "leak_n": len(leak), "attempts": len(xs), "deny_ms": denies[0] - tc if denies else None,
+                 "allow_ms": allows[0] - tc if allows else None, "default_switch_ms~": tds - tc if tds else None,
+                 "first_cell_ok_ms": cell_ok[0][0] - tc if cell_ok else None,
+                 "last_cell_ok_ms": cell_ok[-1][0] - tc if cell_ok else None, "cell_ok_n": len(cell_ok)}
+            if kind == "wifi-on" and denies and tds:
+                r["blocked_on_cell_before_wifi_default_ms~"] = tds - denies[0]
+            res.append(r)
+            log(f"SPLIT switch {r}")
+        X["switch"] = res
+        S.append("switch: " + " ;; ".join(
+            f"{r['kind']} leak={r['leak_n']}/{r['attempts']} deny={r['deny_ms']} allow={r['allow_ms']} default~{r['default_switch_ms~']} "
+            f"cell_ok first/last={r['first_cell_ok_ms']}/{r['last_cell_ok_ms']}" for r in res))
+        save("running")
+
+        # 3. open connection on cellular when Wi-Fi arrives (pw allowed on cellular, then denied)
+        wait_nets(True, True)
+        wifi_cmd(False)
+        wait_nets(False, True)
+        h.wait_state("allowing", 30)
+        ho = {}
+
+        def hrun():
+            ho["o"] = adb(f"{su_of('pw')} {D}/nxprobe hold {SERVER} {PORT} 15000 2>&1", 60)
+        th = threading.Thread(target=hrun)
+        th.start()
+        time.sleep(3)
+        ton = wifi_cmd(True)
+        th.join()
+        deny = next((t for t, c, u, d, ok in h.rules(ton or 0) if d and u == pw), None)
+        ev = parse_hold(ho.get("o", ""), ton or 0)
+        cut = {"deny_after_wifi_cmd_ms": deny - ton if deny and ton else None, **{k: v for k, v in ev.items() if k != "lines"},
+               "tail": ev.get("lines", [])[-4:]}
+        if deny:
+            for k in ("err", "stall", "eof"):
+                if k in ev:
+                    cut[k + "_after_deny_ms"] = ev[k] - deny
+        X["cut"] = cut
+        log(f"SPLIT cut {cut}")
+        S.append(f"cut: deny {cut.get('deny_after_wifi_cmd_ms')} ms after svc; err={cut.get('err_why')} "
+                 f"{cut.get('err_after_deny_ms')} ms after deny; stall={cut.get('stall_after_deny_ms')}")
+        wait_nets(True, True)
+        h.wait_state("blocking", 10)
+
+        # 4. flapping: Wi-Fi on 6 s / off 4 s x10, then off: hold-down grows, no leaks
+        out2 = {}
+        fl_dur = 10 * 10 + 70
+
+        def frun():
+            out2["pw"] = adb(f"{su_of('pw')} {D}/nxprobe loop {SERVER} {PORT} 25 {fl_dur * 1000} 2>&1", fl_dur + 40)
+        th = threading.Thread(target=frun)
+        th.start()
+        time.sleep(2)
+        t_start = now_dev() or 0
+        fl = []
+        for k in range(10):
+            fl.append(("wifi-off", wifi_cmd(False)))
+            time.sleep(4)
+            fl.append(("wifi-on", wifi_cmd(True)))
+            time.sleep(6)
+        t_off = wifi_cmd(False)
+        w = h.wait_state("allowing", 75)
+        th.join()
+        raw("split-flap-pw.txt", out2.get("pw", ""))
+        am = {**am, **addrs()}
+        wifi_ips = {ip for ip, i in am.items() if i.startswith("wlan")}
+        Lf = [x for x in parse_loop(out2.get("pw", "")) if x[0] >= t_start]
+        rl = h.rules(t_start)
+        allows = [t for t, c, u, d, ok in rl if not d and u == pw]
+        denies = [t for t, c, u, d, ok in rl if d and u == pw]
+        offs = [tc for k, tc in fl if k == "wifi-off" and tc]
+        allow_delay = []
+        for tc in offs:
+            a = next((t for t in allows if tc <= t < tc + 4000), None)
+            allow_delay.append(a - tc if a else None)
+        final_allow = next((t - t_off for t in allows if t_off and t >= t_off), None)
+        flap = {"cycles": 10, "leak_n": len([x for x in Lf if x[1] == "OPEN" and x[2] in wifi_ips]), "attempts": len(Lf),
+                "denies": len(denies), "allows": len(allows), "allow_ms_per_off": allow_delay,
+                "final_off_allow_ms": final_allow, "final_allowing_s": w}
+        X["flap"] = flap
+        log(f"SPLIT flap {flap}")
+        S.append(f"flap: leak={flap['leak_n']}/{flap['attempts']} denies={flap['denies']} allows={flap['allows']} "
+                 f"allow_ms_per_off={allow_delay} final_off_allow_ms={final_allow}")
+        wifi_cmd(True)
+        wait_nets(True, True)
+        h.wait_state("blocking", 15)
+        save("running")
+
+        # 5. update: unblock pw (released at once), block again
+        t = now_dev() or 0
+        h.cmd("update -")
+        h.wait_state("idle", 10)
+        rel = next((x - t for x, c, u, d, ok in h.rules(t) if not d and u == pw), None)
+        pr = probes([("pw", "def")])
+        h.cmd(f"update {pw}")
+        h.wait_state("blocking", 10)
+        X["update"] = {"release_ms": rel, "pw_after_unblock": pr}
+        S.append(f"update: unblock released after {rel} ms, pw:def={pr}")
+
+        # 6. airplane: no network -> blocking; cellular only -> allowing
+        wifi_cmd(False)
+        wait_nets(False, True)
+        a1 = h.wait_state("allowing", 30)
+        adb("cmd connectivity airplane-mode enable 2>&1")
+        a2 = h.wait_state("blocking", 20)
+        adb("cmd connectivity airplane-mode disable 2>&1")
+        a3 = h.wait_state("allowing", 90)
+        wifi_cmd(True)
+        a4 = h.wait_state("blocking", 30)
+        X["airplane"] = [a1, a2, a3, a4]
+        S.append(f"airplane: allowing {a1}s, airplane->blocking {a2}s, off->allowing {a3}s, wifi->blocking {a4}s")
+        wait_nets(True, True)
+
+        # 7. stop(): nothing left behind
+        h.cmd("stop")
+        h.wait(lambda: any(e == "STOPPED" for t, e, r in h.ev()), 20)
+        X["stop_chains"] = c = chains("after-stop")
+        X["stop_probe"] = pr = probes([("pw", "def"), ("pw", "cell")])
+        stopped = [r for t, e, r in h.ev() if e == "STOPPED"]
+        h.close()
+        S.append(f"stop: {stopped} chain8 uids={c['c8_uids']} on={c['c8_on']} chain9 uids={c['c9_uids']} prop={c['prop']} pw={pr}")
+        save("running")
+
+        # 8. a copy killed without stop(): the next one takes chain 8 back and releases the leftovers
+        h = Split()
+        h.cmd(f"update {pw}")
+        h.wait_state("blocking", 15)
+        h.kill()
+        h.close()
+        c1 = chains("killed")
+        h = Split()
+        time.sleep(3)
+        c2 = chains("restarted")
+        h.cmd("update -")
+        time.sleep(2)
+        c3 = chains("restarted-unblocked")
+        h.cmd("stop")
+        h.wait(lambda: any(e == "STOPPED" for t, e, r in h.ev()), 20)
+        c4 = chains("restarted-stopped")
+        h.close()
+        X["leftover"] = [c1, c2, c3, c4]
+        S.append(f"leftover: killed c8={c1['c8_uids']}/{c1['c8_on']} prop={c1['prop']}; restarted c8={c2['c8_uids']}; "
+                 f"unblocked c8={c3['c8_uids']}; stopped c8={c4['c8_uids']}/{c4['c8_on']} prop={c4['prop']}")
+
+        # 9. chain 8 taken by someone else: per-uid writes on chain 9, the foreign uid untouched
+        if SDK[0] >= 33:
+            call(CM, "setFirewallChainEnabled", "i:8", "z:true")
+            call(CM, "setUidFirewallRule", "i:8", f"i:{pb}", "i:2")
+            h = Split()
+            h.cmd(f"update {pw}")
+            b1 = h.wait_state("blocking", 15)
+            c1 = chains("taken")
+            wifi_cmd(False)
+            wait_nets(False, True)
+            b2 = h.wait_state("allowing", 30)
+            c2 = chains("taken-cell")
+            p2 = probes([("pw", "def"), ("pb", "def")])
+            wifi_cmd(True)
+            b3 = h.wait_state("blocking", 30)
+            h.cmd("stop")
+            h.wait(lambda: any(e == "STOPPED" for t, e, r in h.ev()), 20)
+            c3 = chains("taken-stopped")
+            used = sorted({c for t, c, u, d, ok in h.rules()})
+            h.close()
+            call(CM, "setUidFirewallRule", "i:8", f"i:{pb}", "i:0")
+            call(CM, "setFirewallChainEnabled", "i:8", "z:false")
+            X["taken"] = {"chains_used": used, "c": [c1, c2, c3], "probes_cell": p2, "states": [b1, b2, b3]}
+            S.append(f"chain8 taken: rules on chains {used}; blocking c9={c1['c9_uids']} c8={c1['c8_uids']}; "
+                     f"cell c9={c2['c9_uids']} probes={p2}; stopped c9={c3['c9_uids']} c8={c3['c8_uids']}/{c3['c8_on']}")
+            wait_nets(True, True)
+
+        # 10. Shizuku as root (uid 0): package "root" for ConnectivityService
+        h = Split(as_root=True)
+        h.cmd(f"update {pw}")
+        r1 = h.wait_state("blocking", 15)
+        wifi_cmd(False)
+        wait_nets(False, True)
+        r2 = h.wait_state("allowing", 30)
+        wifi_cmd(True)
+        r3 = h.wait_state("blocking", 30)
+        h.cmd("stop")
+        h.wait(lambda: any(e == "STOPPED" for t, e, r in h.ev()), 20)
+        c = chains("root-stopped")
+        h.close()
+        X["root"] = [r1, r2, r3]
+        S.append(f"root: blocking {r1}s, cell->allowing {r2}s, wifi->blocking {r3}s; stopped c8={c['c8_uids']}/{c['c8_on']} prop={c['prop']}")
+        wait_nets(True, True)
+    finally:
+        INFO["summary"]["split"] = " ;; ".join(S)
+        save("running")
+        root("pkill -9 -f SplitRun")
+        for u in (pw, pb):
+            call(CM, "setUidFirewallRule", "i:8", f"i:{u}", "i:0")
+        call(CM, "setFirewallChainEnabled", "i:8", "z:false")
+        adb(f"setprop {SPLIT_PROP} 0")
+
+
+EXPS = {"split": x_split, "persist": x_persist, "base": x_base, "metered": x_metered, "cut": x_cut, "switch": x_switch, "bind": x_bind, "other": x_other}
 try:
     setup()
     for e in A.exps.split(","):

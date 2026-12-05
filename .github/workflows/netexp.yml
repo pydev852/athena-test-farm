@@ -3,7 +3,7 @@ name: netexp
 # Per-network app blocking with shell-uid (Shizuku-level) mechanisms, no Athena (scripts/netexp.py): metered deny
 # (chain 12 / updateMeteredNetworkDenyList) vs Wi-Fi and cellular, OEM_DENY_3 (chain 9) cutting open connections,
 # Wi-Fi <-> cellular switch timing with an Athena-style chain-9 watcher, apps binding to cellular, other per-uid knobs.
-# configs: "api|exps" with exps a comma list of base,metered,cut,switch,bind,other (or "all").
+# configs: "api|exps" with exps a comma list of base,metered,cut,switch,bind,other,persist,split (or "all").
 # api may name another image target: "34-ext12:google_apis_playstore" (default google_apis).
 
 on:
@@ -15,6 +15,9 @@ on:
       max_parallel:
         description: "Maximum emulator jobs at once"
         default: "5"
+      athena_tag:
+        description: "split experiment: farm release tag with the Athena APK (its NetworkSplit is run by scripts/SplitRun.java)"
+        default: ""
 
 permissions:
   contents: read
@@ -78,6 +81,9 @@ jobs:
           sleep 1; python3 -c "import socket; s=socket.create_connection(('203.0.113.1',8081),3); s.sendall(b'hi'); print(s.recv(10))"
 
       - name: Probe apps and device tools
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ATHENA_TAG: ${{ inputs.athena_tag }}
         run: |
           mkdir -p apk "$OUT"
           gcc -O2 -static -o scripts/nxprobe scripts/nxprobe.c
@@ -85,6 +91,12 @@ jobs:
           JAR=$(ls -d "$ANDROID_HOME"/platforms/android-* | sort -V | tail -1)/android.jar
           mkdir -p nx && javac -source 8 -target 8 -nowarn -cp "$JAR" -d nx scripts/NetExp.java \
             && "$BT/d8" --lib "$JAR" --min-api 26 --output nx nx/*.class && mv nx/classes.dex scripts/netexp.dex && ls -l scripts/netexp.dex
+          if [ -n "$ATHENA_TAG" ]; then
+            mkdir -p apk/ath && gh release download "$ATHENA_TAG" -R "$GITHUB_REPOSITORY" -p '*.apk' -D apk/ath && mv apk/ath/*.apk apk/athena.apk
+            sha256sum apk/athena.apk | tee "$OUT/athena.sha256"
+            mkdir -p sp && javac -source 8 -target 8 -nowarn -cp "$JAR" -d sp scripts/SplitRun.java \
+              && "$BT/d8" --lib "$JAR" --min-api 26 --output sp sp/*.class && mv sp/classes.dex scripts/split.dex && ls -l scripts/split.dex
+          fi
           keytool -genkeypair -keystore p.jks -storepass android -keypass android -alias p -keyalg RSA -dname CN=probe -validity 3650 >/dev/null
           mk() {  # mk <suffix> <label> [activity]
             act=""
