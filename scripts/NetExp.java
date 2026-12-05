@@ -222,6 +222,7 @@ public class NetExp {
         @Override public String getOpPackageName() { return SHELL; }
         @Override public String getAttributionTag() { return null; }
         @Override public Context getApplicationContext() { return this; }
+        @Override public Object getSystemService(String name) { return null; }  // R's ConnectivityManager() asks for one
         @Override public ApplicationInfo getApplicationInfo() {
             ApplicationInfo a = new ApplicationInfo();
             a.packageName = SHELL; a.uid = 2000; a.targetSdkVersion = Build.VERSION.SDK_INT;

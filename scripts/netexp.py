@@ -24,6 +24,7 @@ Experiments
            Athena-style watcher (NetExp watch) that moves pw (Wi-Fi-blocked) / pc (mobile-blocked) on chain 9;
            pw/pc send a connect every 100 ms: leaks on the wrong network and over-blocking are counted
   bind     both networks up: what an app that binds to cellular (or Wi-Fi) gets under chain 9 / metered rules
+  persist  mobile_data_preferred_uids, setRequireVpnForUids, metered deny, chain 9 across soft reboot and reboot
   other    mobile_data_preferred_uids (secure), setRequireVpnForUids, setOemNetworkPreference, setUidPolicy with LineageOS REJECT_WIFI/CELLULAR bits,
            metered chains via setFirewallChainEnabled
 Everything is reset at the end of each experiment and of the job.
@@ -848,6 +849,44 @@ def x_other():
     INFO["summary"]["other"] = " ;; ".join(sm)
 
 
+def x_persist():
+    """mobile_data_preferred_uids (pw), setRequireVpnForUids (pc), chain 12 / metered (pf), chain 9 (pb): soft reboot, reboot"""
+    X = INFO["x"].setdefault("persist", {"steps": []})
+    wait_nets(True, True)
+    sp = [("pw", "def"), ("pc", "def"), ("pc", "cell"), ("pf", "cell"), ("pb", "def"), ("pa", "def")]
+
+    def apply_all():
+        adb(f"settings put --user 0 secure mobile_data_preferred_uids {int(UIDS['pw'])}")
+        X["requirevpn"] = helper(f"requirevpn true {UIDS['pc']}", 30)[-120:]
+        if SDK[0] >= 33:
+            metered_set("pf", True); chain9_rule("pb", 2); chain9_enable(True)
+        time.sleep(4)
+
+    def step(tag):
+        s = snap("p-" + tag, sp)
+        ipr = adb(f"ip rule 2>/dev/null | grep -c 'uidrange {UIDS['pc']}-{UIDS['pc']} prohibit'")
+        mdpu = adb("settings get --user 0 secure mobile_data_preferred_uids")
+        X["steps"].append({"tag": tag, **s["probes"], "pc_prohibit_rules": ipr, "mdpu": mdpu, "rb_pc": s["rb"]["pc"], "rb_pf": s["rb"]["pf"],
+                           "rb_pb": s["rb"]["pb"]})
+        log(f"  persist {tag}: mdpu={mdpu} pc prohibit rules={ipr}")
+    try:
+        apply_all(); step("set")
+        log(f"SOFTREBOOT: {root('setprop ctl.restart zygote')}"); time.sleep(5); boot_wait(); wait_nets(True, True, 120)
+        step("after-softreboot")
+        apply_all(); step("reapplied")
+        log(f"REBOOT: {adbx(['reboot'], 60)}"); time.sleep(10); boot_wait(300); adb(f"mkdir -p {D}"); wait_nets(True, True, 150)
+        step("after-reboot")
+    finally:
+        adb("settings delete --user 0 secure mobile_data_preferred_uids")
+        helper(f"requirevpn false {UIDS['pc']}", 30)
+        if SDK[0] >= 33:
+            metered_set("pf", False); chain9_rule("pb", 0); chain9_enable(False)
+    step("cleanup")
+    INFO["summary"]["persist"] = " ;; ".join(
+        f"{st['tag']}: mdpu={st['mdpu']} pw:def={st['pw:def']} | requireVpn rules={st['pc_prohibit_rules']} pc:def={st['pc:def']} | "
+        f"pf:cell={st['pf:cell']} | pb:def={st['pb:def']}" for st in X["steps"])
+
+
 def reset():
     log("RESET")
     helper(f"requirevpn false {UIDS['pw']}", 30)
@@ -872,7 +911,7 @@ def reset():
     INFO["final"] = snap("final", [(p, v) for p in PROBES for v in ("def", "cell")])["probes"]
 
 
-EXPS = {"base": x_base, "metered": x_metered, "cut": x_cut, "switch": x_switch, "bind": x_bind, "other": x_other}
+EXPS = {"persist": x_persist, "base": x_base, "metered": x_metered, "cut": x_cut, "switch": x_switch, "bind": x_bind, "other": x_other}
 try:
     setup()
     for e in A.exps.split(","):
