@@ -12,7 +12,10 @@
 //                                            the OEM_DENY_3 chain (9) while the default network is Wi-Fi and the c= uids
 //                                            while it is cellular (binder setUidFirewallRule, chain enabled at start).
 //                                            cb = ConnectivityManager.registerDefaultNetworkCallback from the shell
-//                                            (FakeContext, package com.android.shell); poll = getActiveNetwork every 25 ms.
+//                                            (FakeContext, package com.android.shell) plus a listen on every Wi-Fi network
+//                                            (WIFIAVAIL/WIFIVALID/WIFILOST); early = cb, but the w= uids are denied while
+//                                            any Wi-Fi network is connected (before validation / default switch);
+//                                            poll = getActiveNetwork every 25 ms.
 //                                            Lines: "W <ms> <event> ..."; at the end the rules are reset, chain disabled.
 import android.content.Context;
 import android.content.ContextWrapper;
@@ -48,6 +51,13 @@ public class NetExp {
 
     static Object arg(String a, Class<?> t) {
         if (a.equals("n")) return null;
+        if (a.equals("o:oemprefs")) {  // an empty android.net.OemNetworkPreferences (S+)
+            try {
+                Class<?> b = Class.forName("android.net.OemNetworkPreferences$Builder");
+                Object bb = b.getConstructor().newInstance();
+                return b.getMethod("build").invoke(bb);
+            } catch (Throwable e) { throw new RuntimeException(e); }
+        }
         String v = a.substring(a.indexOf(':') + 1);
         if (a.startsWith("i:")) return Integer.parseInt(v);
         if (a.startsWith("l:")) return Long.parseLong(v);
@@ -63,7 +73,7 @@ public class NetExp {
     }
 
     static boolean fits(Class<?> t, String a) {
-        if (a.equals("n")) return !t.isPrimitive();
+        if (a.equals("n") || a.startsWith("o:")) return !t.isPrimitive();
         if (a.startsWith("i:")) return t == int.class || t == Integer.class;
         if (a.startsWith("l:")) return t == long.class || t == Long.class;
         if (a.startsWith("z:")) return t == boolean.class || t == Boolean.class;
@@ -164,7 +174,7 @@ public class NetExp {
     static boolean rules = true;
     static String applied = "";
 
-    static void log(String s) { System.out.println("W " + now() + " " + s); }
+    static void log(String s) { System.out.println("W " + now() + " " + s); System.out.flush(); }
 
     static void rule(int uid, int r) {
         try {
@@ -175,16 +185,26 @@ public class NetExp {
         }
     }
 
+    static boolean early = false;          // "early": Wi-Fi-blocked uids denied as soon as any Wi-Fi network connects
+    static java.util.Set<String> wifiNets = new java.util.HashSet<>();
+    static int wState = -1, cState = -1;    // -1 unknown, 0 allowed, 1 denied
+
     static synchronized void apply(String t, String why) {
-        if (t.equals(applied)) return;
-        if (!t.equals("wifi") && !t.equals("cell")) { log("KEEP tr=" + t + " (rules unchanged)"); return; }
+        if (!why.startsWith("wifi") && !t.equals(applied)) {
+            if (!t.equals("wifi") && !t.equals("cell")) { log("KEEP tr=" + t + " (rules unchanged)"); return; }
+            applied = t;
+        }
+        if (applied.isEmpty()) return;
+        int w = (early ? !wifiNets.isEmpty() : applied.equals("wifi")) ? 1 : 0;
+        int c = applied.equals("cell") ? 1 : 0;
+        if (w == wState && c == cState) return;
         long t0 = now();
         if (rules) {
-            for (int u : wUids) rule(u, t.equals("wifi") ? 2 : 0);
-            for (int u : cUids) rule(u, t.equals("cell") ? 2 : 0);
+            if (w != wState) for (int u : wUids) rule(u, w == 1 ? 2 : 0);
+            if (c != cState) for (int u : cUids) rule(u, c == 1 ? 2 : 0);
         }
-        log("APPLY tr=" + t + " was=" + applied + " why=" + why + " took=" + (now() - t0) + (rules ? "" : " (norule)"));
-        applied = t;
+        log("APPLY tr=" + applied + " w=" + w + " c=" + c + " why=" + why + " took=" + (now() - t0) + (rules ? "" : " (norule)"));
+        wState = w; cState = c;
     }
 
     static int[] uids(String s) {
@@ -217,6 +237,13 @@ public class NetExp {
             else if (a[i].startsWith("c=")) cUids = uids(a[i]);
             else if (a[i].equals("norule")) rules = false;
         }
+        if (mode.equals("early")) { early = true; mode = "cb"; }
+        // app_process's default handler SIGKILLs the process on an uncaught exception (output lost): log it instead
+        Thread.setDefaultUncaughtExceptionHandler((th, e) -> {
+            java.io.StringWriter sw = new java.io.StringWriter();
+            e.printStackTrace(new java.io.PrintWriter(sw));
+            log("UNCAUGHT in " + th.getName() + ": " + sw.toString().replace('\n', '|'));
+        });
         W = cm();
         if (rules) {
             try { inv(W, "setFirewallChainEnabled", 9, true); log("chain9 enabled"); }
@@ -233,6 +260,7 @@ public class NetExp {
             ht.start();
             ConnectivityManager.NetworkCallback cb = new ConnectivityManager.NetworkCallback() {
                 @Override public void onAvailable(Network n) { log("AVAIL net=" + n); }
+                @Override public void onBlockedStatusChanged(Network n, boolean b) { log("BLOCKED net=" + n + " " + b); }
                 @Override public void onLost(Network n) { log("LOST net=" + n); }
                 @Override public void onCapabilitiesChanged(Network n, NetworkCapabilities nc) {
                     String t = tr(nc);
@@ -240,16 +268,36 @@ public class NetExp {
                     apply(t, "cb");
                 }
             };
+            // every Wi-Fi network (not only the default): connect / validation / loss times
+            ConnectivityManager.NetworkCallback wcb = new ConnectivityManager.NetworkCallback() {
+                java.util.Set<String> valid = new java.util.HashSet<>();
+                @Override public void onAvailable(Network n) {
+                    log("WIFIAVAIL net=" + n);
+                    wifiNets.add(n.toString());
+                    apply(applied, "wifiavail");
+                }
+                @Override public void onCapabilitiesChanged(Network n, NetworkCapabilities nc) {
+                    if (nc.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) && valid.add(n.toString())) log("WIFIVALID net=" + n);
+                }
+                @Override public void onLost(Network n) {
+                    log("WIFILOST net=" + n);
+                    wifiNets.remove(n.toString()); valid.remove(n.toString());
+                    apply(applied, "wifilost");
+                }
+            };
             try {
-                cmgr.registerDefaultNetworkCallback(cb, new Handler(ht.getLooper()));
-                log("REGISTERED cb");
+                Handler hd = new Handler(ht.getLooper());
+                cmgr.registerNetworkCallback(new android.net.NetworkRequest.Builder()
+                        .addTransportType(NetworkCapabilities.TRANSPORT_WIFI).build(), wcb, hd);
+                cmgr.registerDefaultNetworkCallback(cb, hd);
+                log("REGISTERED cb" + (early ? " early" : ""));
             } catch (Throwable t) {
                 log("REGFAIL " + t);
                 mode = "poll";
             }
             if (mode.equals("cb")) {
                 while (now() < end) Thread.sleep(200);
-                try { cmgr.unregisterNetworkCallback(cb); } catch (Throwable t) { log("unreg " + t); }
+                try { cmgr.unregisterNetworkCallback(cb); cmgr.unregisterNetworkCallback(wcb); } catch (Throwable t) { log("unreg " + t); }
             }
         }
         if (mode.equals("poll")) {
@@ -278,6 +326,17 @@ public class NetExp {
         String c = a.length > 0 ? a[0] : "now";
         if (c.equals("now")) { System.out.println(now()); return; }
         if (c.equals("nets")) { nets(); return; }
+        if (c.equals("getrules")) {  // getrules <chain,chain> <uid>...: "R <chain> <uid> <rule>" (getUidFirewallRule, 14+)
+            Object o = cm();
+            for (String ch : a[1].split(","))
+                for (int i = 2; i < a.length; i++) {
+                    String r;
+                    try { r = show(inv(o, "getUidFirewallRule", Integer.parseInt(ch), Integer.parseInt(a[i]))); }
+                    catch (Throwable t) { r = "EXC " + t.getClass().getSimpleName() + ":" + String.valueOf(t.getMessage()).replace(' ', '_'); }
+                    System.out.println("R " + ch + " " + a[i] + " " + r);
+                }
+            return;
+        }
         if (c.equals("watch")) { watch(a); return; }
         if (c.equals("requirevpn")) {  // requirevpn true|false <uid>: setRequireVpnForUids(add, UidRange[]{uid..uid})
             boolean add = Boolean.parseBoolean(a[1]);

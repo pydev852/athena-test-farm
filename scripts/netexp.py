@@ -222,11 +222,14 @@ def probes(spec, n=None, ms=1500):
             net = n[via]["id"]
         else:
             res[key] = "NONET"; continue
-        parts.append(f"({su_of(pk)} {D}/nxprobe conn {SERVER} {PORT} {ms} {net} 2>&1 | sed 's/^/{key} /') &")
+        if net:  # bound: the app uid's own socket marked for that network (mconn; fwmarkd says EACCES on background cellular)
+            parts.append(f"(su 0 {D}/nxprobe mconn {UIDS[pk]} {net} {SERVER} {PORT} {ms} 2>&1 | sed 's/^/{key} /') &")
+        else:
+            parts.append(f"({su_of(pk)} {D}/nxprobe conn {SERVER} {PORT} {ms} 2>&1 | sed 's/^/{key} /') &")
     o = adb(" ".join(parts) + " wait", 60) if parts else ""
     for l in o.splitlines():
         key, _, rest = l.strip().partition(" ")
-        m = re.search(r"sel=(-?\d+): (\w+) in \d+ ms laddr=(\S+) err=(.*) uid=(\d+)", rest)
+        m = re.search(r"(?:sel|mark)=(-?\d+): (\w+) in \d+ ms laddr=(\S+) err=(.*) uid=(\d+)", rest)
         if not m:
             res.setdefault(key, "ERR " + rest[:80]); continue
         sel, r, la, err, uid = m.groups()
@@ -260,6 +263,11 @@ def readback(tag):
     for pk in PROBES:
         pol = re.search(rf"UID={UIDS[pk]}\s+policy=([^\n]+)", np)
         rb[pk + "_policy"] = pol.group(1).strip()[:60] if pol else "-"
+    if SDK[0] >= 34:  # getUidFirewallRule exists from the 14 module: chains 9, 11 (METERED_DENY_USER), 12 (METERED_DENY_ADMIN)
+        g = helper("getrules 9,11,12 " + " ".join(UIDS[p] for p in PROBES), 30)
+        rv = {(m.group(1), m.group(2)): m.group(3) for m in re.finditer(r"^R (\d+) (\d+) (\S+)", g, re.M)}
+        for pk in PROBES:
+            rb[pk + "_get"] = "/".join(f"{c}:{rv.get((c, UIDS[pk]), '?')[:12]}" for c in ("9", "11", "12"))
     if SDK[0] < 35:
         ipt = root("iptables -S 2>/dev/null | grep -E \"^-A (bw_penalty_box|bw_happy_box|bw_costly_[a-z0-9_]+) \"")
         raw(f"ipt-{len(INFO['snaps']):02d}-{tag}.txt", ipt)
@@ -282,7 +290,8 @@ def snap(tag, spec=None, note=""):
     for pk in PROBES:
         ks = [k for k in pr if k.startswith(pk + ":")]
         if ks:
-            log(f"   {pk}({UIDS[pk]}): " + "  ".join(f"{k.split(':')[1]}={pr[k]}" for k in ks) + f"   rb: {rb.get(pk)} pol={rb.get(pk + '_policy')}")
+            log(f"   {pk}({UIDS[pk]}): " + "  ".join(f"{k.split(':')[1]}={pr[k]}" for k in ks) + f"   rb: {rb.get(pk)} pol={rb.get(pk + '_policy')}"
+                  + (f" get={rb[pk + '_get']}" if pk + "_get" in rb else ""))
     log(f"   ownerMatch={rb['ownerMatch']} datasaver={rb['datasaver']} costly={rb.get('costly')}")
     save("running")
     return s
@@ -391,11 +400,19 @@ def x_base():
     n = wait_nets(True, True, 120)
     X["nets"] = n.get("raw", "")[-1500:]
     X["ssid"] = wifi_ssid()
+    tc = adb("dumpsys connectivity trafficcontroller 2>&1", 60)
+    raw("base-trafficcontroller.txt", tc)
+    om = re.search(r"ownerMatch configuration:[^\n]*", tc)
+    X["oem_chains"] = {"ownerMatch": om.group(0) if om else "-",
+                       **{c: len(re.findall(rf"^\s*\d+ [^\n]*{c}_MATCH", tc, re.M)) for c in ("OEM_DENY_1", "OEM_DENY_2", "OEM_DENY_3")}}
+    log(f"BASE OEM chains in use (uids per chain): {X['oem_chains']}")
     log(f"BASE verbs: {[l for l in X['cmd_connectivity'] if re.search('chain|networking|airplane|oem|prefer', l)]}")
     log(f"BASE methods cm: {X['methods_cm'][:600]}")
     log(f"BASE su: {X['su_groups']} addrs {X['addrs']} ssid {X['ssid'][0]}")
     s = snap("base-both-up")
-    X["fwmarkd_ok"] = all("sel=" not in v for k, v in s["probes"].items() if not k.endswith(":def"))
+    X["fwmarkd"] = {via: adb(f"{su_of('pa')} {D}/nxprobe conn {SERVER} {PORT} 1500 {n[via]['id']}") for via in ("wifi", "cell") if via in n}
+    X["fwmarkd_ok"] = all("sel=0:" in v for v in X["fwmarkd"].values())
+    log(f"BASE fwmarkd SELECT_NETWORK as pa: {X['fwmarkd']}")
     if "cell" in n and "wifi" in n:
         mc = {}
         for via in ("wifi", "cell"):
@@ -407,6 +424,7 @@ def x_base():
     set_wifi(True)
     snap("base-wifi-back", [(p, "def") for p in PROBES])
     ok = all(v.startswith("OPEN") for k, v in s["probes"].items())
+    INFO["summary"]["oem_chains"] = str(X["oem_chains"])
     INFO["summary"]["base"] = (f"sanity {'OK' if ok else 'NOT OK'}: all probes open on def/wifi/cell with no rules; "
                                f"nets {s['nets']}; fwmarkd bind {'ok' if X['fwmarkd_ok'] else 'FAILED'}")
 
@@ -445,7 +463,7 @@ def x_metered():
     def step(tag, note=""):
         s = snap("m-" + tag, note=note)
         steps.append({"tag": tag, "def": s["def"], **{k: v for k, v in s["probes"].items()}, "rb_pf": s["rb"]["pf"],
-                      "rb_pc": s["rb"]["pc"], "rb_pb": s["rb"]["pb"], "pw_policy": s["rb"]["pw_policy"],
+                      "rb_pc": s["rb"]["pc"], "rb_pb": s["rb"]["pb"], "get_pf": s["rb"].get("pf_get"), "get_pw": s["rb"].get("pw_get"), "pw_policy": s["rb"]["pw_policy"],
                       "ownerMatch": s["rb"]["ownerMatch"], "costly": s["rb"].get("costly"), "datasaver": s["rb"]["datasaver"]})
         return s
 
@@ -520,13 +538,17 @@ def x_metered():
     INFO["summary"]["metered"] = f"method {X['method']}; " + " ;; ".join(tbl)
 
 
-def parse_hold(o):
+def parse_hold(o, after=0):
+    """events of nxprobe hold; stall/resume/err/eof only from `after` (the rule call) on"""
     ev = {"lines": o.splitlines()[-12:]}
     for l in o.splitlines():
         m = re.match(r"H (\d+) (\w+)(.*)", l.strip())
         if not m:
             continue
         t, e, rest = int(m.group(1)), m.group(2), m.group(3)
+        if e in ("stall", "resume", "err", "eof") and t < after:
+            ev["pre_call_" + e] = ev.get("pre_call_" + e, 0) + 1
+            continue
         if e == "connected":
             ev["connected"] = t; ev["laddr"] = rest.strip()
         elif e in ("stall", "err", "eof", "noconnect") and e not in ev:
@@ -557,8 +579,8 @@ def hold_case(name, pk, before, action, after, net="", dur=9000, lead=3.0):
     line = action()
     th.join()
     after()
-    ev = parse_hold(out.get("o", ""))
     t0, t1 = call_t(line or "")
+    ev = parse_hold(out.get("o", ""), (t0 or 0) - 30)
     r = {"case": name, "action": (line or "")[-160:], "t0": t0, "t1": t1, **{k: v for k, v in ev.items() if k != "lines"}}
     if t1 and ev.get("connected"):
         lo = ev.get("stall_last_ok") or ev.get("err_last_ok") or ev.get("eof_last_ok")
@@ -632,6 +654,8 @@ def x_switch():
     wait_nets(True, True)
     am = addrs()
     X["addrs"] = am
+    X["fwmarkd_cell_later"] = adb(f"{su_of('pa')} {D}/nxprobe conn {SERVER} {PORT} 1500 {nets().get('cell', {}).get('id', 0)}")
+    log(f"SWITCH fwmarkd select of cellular as pa now: {X['fwmarkd_cell_later']}")
     # can the shell register a NetworkCallback?
     t = helper("watch cb 4 w=- c=- norule", 30)
     X["cb_test"] = t[-600:]
@@ -641,7 +665,7 @@ def x_switch():
     log(f"SWITCH shell NetworkCallback works: {cb_ok} ({t[-200:]})")
     rules = SDK[0] >= 33
     runs = []
-    for m in ([mode, "poll"] if mode == "cb" else ["poll"]):
+    for m in (["cb", "early", "poll"] if mode == "cb" else ["poll"]):
         dur = 115
         out = {}
         args = f"watch {m} {dur} w={UIDS['pw']} c={UIDS['pc']}" + ("" if rules else " norule")
@@ -650,7 +674,7 @@ def x_switch():
             out["w"] = helper(args, dur + 40)
 
         def lrun(pk):
-            out[pk] = adb(f"{su_of(pk)} {D}/nxprobe loop {SERVER} {PORT} 100 {(dur - 3) * 1000} 2>&1", dur + 40)
+            out[pk] = adb(f"{su_of(pk)} {D}/nxprobe loop {SERVER} {PORT} 25 {(dur - 3) * 1000} 2>&1", dur + 40)
 
         polls = []
         stop = [False]
@@ -697,12 +721,16 @@ def x_switch():
             tn = trans[i + 1][1] if i + 1 < len(trans) and trans[i + 1][1] else tc + 60000
             want = "cell" if kind == "wifi-off" else "wifi"
             ev = [(t, e) for t, e in W if tc <= t < tn]
-            tcb = next((t for t, e in ev if (e.startswith("CAPS") or e.startswith("POLLCHG")) and f"tr={want}" in e), None)
-            tap = next((t for t, e in ev if e.startswith("APPLY") and f"tr={want}" in e), None)
+            first = lambda pred: next((t for t, e in ev if pred(e)), None)
+            tcb = first(lambda e: (e.startswith("CAPS") or e.startswith("POLLCHG")) and f"tr={want}" in e)
+            tap = first(lambda e: e.startswith("APPLY") and (" w=1" in e if kind == "wifi-on" else " c=1" in e))
+            tw_av = first(lambda e: e.startswith("WIFIAVAIL")); tw_va = first(lambda e: e.startswith("WIFIVALID"))
+            tw_lo = first(lambda e: e.startswith("WIFILOST"))
             before = [b for a, b in polls if a < tc][-1:] or ["?"]
             tds = next((a for a, b in polls if a >= tc and b != before[0]), None)
-            r = {"kind": kind, "cmd": tc, "callback_ms": tcb - tc if tcb else None, "applied_ms": tap - tc if tap else None,
-                 "dumpsys_ms": tds - tc if tds else None}
+            d = lambda t: t - tc if t else None
+            r = {"kind": kind, "cmd": tc, "wifi_avail_ms": d(tw_av), "wifi_valid_ms": d(tw_va), "wifi_lost_ms": d(tw_lo),
+                 "callback_ms": d(tcb), "applied_ms": d(tap), "dumpsys_ms": d(tds)}
             # leaks: pw open over Wi-Fi, pc open over cellular, from the switch until the next one
             for pk, bad_ips in (("pw", wifi_ips), ("pc", cell_ips)):
                 xs = [x for x in L[pk] if tc <= x[0] < tn]
@@ -712,9 +740,10 @@ def x_switch():
                 r[pk] = {"attempts": len(xs), "leak_n": len(leak), "leak_first_ms": leak[0][0] - tc if leak else None,
                          "leak_last_ms": leak[-1][0] - tc if leak else None, "open_ok_n": len(ok), "blocked_n": len(blk),
                          "first_ok_ms": ok[0][0] - tc if ok else None,
+                         "leak_before_default_cb_n": len([x for x in leak if tcb and x[0] < tcb]),
                          "blocked_span_ms": (blk[0][0] - tc, blk[-1][0] - tc) if blk else None}
             res.append(r)
-            log(f"SWITCH {m} {kind}: cb {r['callback_ms']} ms, applied {r['applied_ms']} ms, dumpsys {r['dumpsys_ms']} ms; "
+            log(f"SWITCH {m} {kind}: wifi avail {r['wifi_avail_ms']} valid {r['wifi_valid_ms']} lost {r['wifi_lost_ms']}; cb {r['callback_ms']} ms, applied {r['applied_ms']} ms, dumpsys {r['dumpsys_ms']} ms; "
                 f"pw {r['pw']}; pc {r['pc']}")
         runs.append({"mode": m, "rules": rules, "transitions": res, "watch_tail": out.get("w", "")[-1200:]})
         X["runs"] = runs
@@ -723,7 +752,8 @@ def x_switch():
     s = []
     for rn in runs:
         for r in rn["transitions"]:
-            s.append(f"{rn['mode']} {r['kind']}: cb {r['callback_ms']} / rule {r['applied_ms']} / dumpsys {r['dumpsys_ms']} ms, "
+            s.append(f"{rn['mode']} {r['kind']}: wifi avail/valid/lost {r['wifi_avail_ms']}/{r['wifi_valid_ms']}/{r['wifi_lost_ms']}, "
+                     f"default cb {r['callback_ms']} / rule {r['applied_ms']} / dumpsys {r['dumpsys_ms']} ms, "
                      f"leak pw(Wi-Fi) {r['pw']['leak_n']} [{r['pw']['leak_first_ms']}..{r['pw']['leak_last_ms']}] "
                      f"pc(cell) {r['pc']['leak_n']} [{r['pc']['leak_first_ms']}..{r['pc']['leak_last_ms']}]")
     INFO["summary"]["switch"] = f"shell NetworkCallback {'works' if cb_ok else 'FAILS'}; rules {'chain 9' if rules else 'none (pre-13)'}; " + " ;; ".join(s)
@@ -791,9 +821,8 @@ def x_other():
     s = snap("other-requirevpn-off", [("pw", "def"), ("pw", "cell")], "undone")
     sm.append(f"undo: {o2[-30:]} -> def={s['probes']['pw:def']} cell={s['probes']['pw:cell']}")
     # setOemNetworkPreference: permission?
-    X["oem_pref"] = call(CM, "setOemNetworkPreference", "n", "n")[1]
-    sm.append(f"setOemNetworkPreference(null,null): {X['oem_pref'][-110:]}")
-    X["profile_pref"] = call(CM, "setProfileNetworkPreferences", "n", "n", "n")[1] if SDK[0] >= 33 else "-"
+    X["oem_pref"] = call(CM, "setOemNetworkPreference", "o:oemprefs", "n")[1]
+    sm.append(f"setOemNetworkPreference(empty prefs): {X['oem_pref'][-120:]}")
     # LineageOS-style uid policy bits on AOSP
     for bit, label in ((0x8000, "REJECT_WIFI(lineage)"), (0x10000, "REJECT_CELLULAR(lineage)")):
         ok, line = call(NP, "setUidPolicy", f"i:{UIDS['pw']}", f"i:{bit}")
@@ -814,7 +843,8 @@ def x_other():
     s2 = snap("other-rbb-fg", [("pf", "def"), ("pf", "cell")])
     foreground(False)
     cmdv(f"cmd netpolicy remove restrict-background-blacklist {UIDS['pf']}")
-    sm.append(f"restrict-background-blacklist pf: background cell={s1['probes']['pf:cell']}, foreground cell={s2['probes']['pf:cell']}")
+    sm.append(f"restrict-background-blacklist pf: background cell={s1['probes']['pf:cell']} rb={s1['rb']['pf']} get={s1['rb'].get('pf_get')}, "
+              f"foreground cell={s2['probes']['pf:cell']} rb={s2['rb']['pf']} get={s2['rb'].get('pf_get')}")
     INFO["summary"]["other"] = " ;; ".join(sm)
 
 

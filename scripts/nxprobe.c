@@ -6,7 +6,8 @@
 //   nxprobe loop <ip> <port> <every_ms> <dur_ms> [netId] connect attempts every <every_ms>: "L <ms> RES <laddr> <err>"
 //   nxprobe hold <ip> <port> <dur_ms> [netId]           one connection to an echo server, 1 byte every 20 ms: events
 //                                                       "H <ms> connected|stall|resume|err|eof|end ..."
-//   nxprobe mconn <uid> <netId> <ip> <port> <ms>        (root) as <uid> with SO_MARK netId|explicit set directly
+//   nxprobe mconn <uid> <netId> <ip> <port> <ms>        (root) as <uid> with SO_MARK netId|explicit|system-permission set
+//                                                       directly (fwmarkd refuses app uids on a background cellular network)
 // [netId]: the socket is bound to that network through netd's fwmarkd (SELECT_NETWORK), the way
 // Network.bindSocket() does it; "sel=<rc>" is fwmarkd's answer (0 = ok). laddr = the local address after connect,
 // which tells the interface (wlan0 vs the cellular eth0).
@@ -153,7 +154,7 @@ int main(int argc, char **argv) {
         d[0].effective = d[0].permitted = (1u << CAP_NET_ADMIN) | (1u << CAP_NET_RAW);
         int cr = syscall(SYS_capset, &hd, d);
         int fd = socket(AF_INET, SOCK_STREAM, 0);
-        unsigned mark = net | 0x10000;
+        unsigned mark = net | 0x10000 | 0xC0000;  // explicitlySelected + PERMISSION_SYSTEM (background networks too)
         int mr = setsockopt(fd, SOL_SOCKET, SO_MARK, &mark, sizeof(mark));
         struct sockaddr_in a = sa(argv[4], atoi(argv[5])); const char *err; char la[32]; long long t0 = nowms();
         int r = conn1(fd, &a, atoi(argv[6]), &err, la);
