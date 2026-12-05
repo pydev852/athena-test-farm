@@ -599,6 +599,29 @@ def dns_blocklist():
         close_dialogs(1)
 
 
+def colors_language():
+    if sub_item("settings_colors", "language_description", "language picker", 3):
+        pages("colors-language-dialog", 2)
+        close_dialogs(1)
+
+
+def blocklist_add():
+    if not P["premium"]:
+        return
+    if sub_item("settings_dns", "blocklist_custom", "custom blocklist (add)"):
+        nodes = dump()
+        fab = [x for x in nodes if x.get("clickable") == "true" and x.get("package") == PKG and not label(x)
+               and x["b"][1] > H[0] * 0.6]
+        fab.sort(key=lambda x: -x["b"][3])
+        if fab:
+            tapn(fab[0], "add blocklist (FAB)"); time.sleep(SETTLE[0] + 0.5)
+            nodes = shot("p-blocklist-add-dialog")
+            n = find(nodes, st("blocklist_import_multiple"))
+            if n:
+                tapn(n, "import multiple"); time.sleep(SETTLE[0] + 1); pages("p-blocklist-import-presets", 3)
+        close_dialogs(3)
+
+
 def dns_autoupdate():
     if sub_item("settings_dns", "dns_auto_update_title", "auto update"):
         shot("dns-auto-update-dialog")
@@ -630,10 +653,10 @@ def settings_tour(premium):
             ("about_title", "about")]
     extras = [behavior_logs, network_extra, dns_custom, dns_domains, dns_blocklist, dns_autoupdate,
               lambda: privacy_lock("privacy_passcode", "privacy-passcode-setup"),
-              lambda: privacy_lock("privacy_pattern", "privacy-pattern-setup")]
+              lambda: privacy_lock("privacy_pattern", "privacy-pattern-setup"), colors_language]
     if premium:
         subs = [("settings_behavior", "behavior")]
-        extras = [dns_blocklist]
+        extras = [dns_blocklist, blocklist_add]
     for key, name in subs:
         if open_sub(key, pre + name):
             pages(pre + name)
@@ -714,6 +737,17 @@ def tour_premium():
         if n:
             tapn(n, "logs"); time.sleep(SETTLE[0] + 1)
             nodes = pages("p-logs", 3)
+            rows = [n for n in nodes if n.get("clickable") == "true" and n.get("package") == PKG and n["b"][1] > H[0] * 0.15
+                    and (n["b"][2] - n["b"][0]) > W[0] * 0.6]
+            rows.sort(key=lambda n: n["b"][1])
+            for k in ("logs_stats", "logs_packets"):
+                t = find(dump(), st(k), exact=True)
+                if t:
+                    tapn(t, k); time.sleep(SETTLE[0] + 0.5); pages("p-" + k.replace("_", "-"), 2)
+            t = find(dump(), st("logs_dns"), exact=True) if "logs_dns" in S else None
+            if t:
+                tapn(t, "dns tab"); time.sleep(SETTLE[0])
+            nodes = dump()
             rows = [n for n in nodes if n.get("clickable") == "true" and n.get("package") == PKG and n["b"][1] > H[0] * 0.15
                     and (n["b"][2] - n["b"][0]) > W[0] * 0.6]
             rows.sort(key=lambda n: n["b"][1])
