@@ -2441,11 +2441,15 @@ def row_icons(nodes, label):
     c = [x for x in nodes if x.get("clickable") == "true" and x["b"][0] > W * 0.5 and x["b"][1] - 20 <= cy <= x["b"][3] + 20
          and (x["b"][2] - x["b"][0]) < W * 0.3]
     c.sort(key=lambda x: x["b"][0])
-    wifi = next((x for x in c if re.fullmatch(r"wi-?fi", x.get("content-desc", "").strip(), re.I)), None)
-    cell = next((x for x in c if re.search(r"cellular|mobile", x.get("content-desc", ""), re.I)), None)
+    for x in c:  # Compose puts the Icon's contentDescription on a child node inside the button
+        x["desc"] = x.get("content-desc") or next((y.get("content-desc") for y in nodes if y.get("content-desc") and
+                                                    x["b"][0] <= y["b"][0] and y["b"][2] <= x["b"][2] and
+                                                    x["b"][1] <= y["b"][1] and y["b"][3] <= x["b"][3]), "")
+    wifi = next((x for x in c if re.fullmatch(r"wi-?fi", x["desc"].strip(), re.I)), None)
+    cell = next((x for x in c if re.search(r"cellular|mobile", x["desc"], re.I)), None)
     if len(c) >= 2:
         wifi, cell = wifi or c[-2], cell or c[-1]
-    return {"wifi": wifi, "cell": cell, "n": len(c), "desc": [x.get("content-desc", "") for x in c], "label": lab[0]}
+    return {"wifi": wifi, "cell": cell, "n": len(c), "desc": [x["desc"] for x in c], "label": lab[0]}
 
 
 def row_set(p, combo, why):
@@ -2534,6 +2538,10 @@ def notes_check():
     ok = open_behavior()
     t = texts(uidump("behavior-notes")) if ok else []
     shot("behavior-notes")
+    if ok:
+        W, H = screen()
+        adb(f"input swipe {W // 2} {int(H * 0.75)} {W // 2} {int(H * 0.4)} 300"); time.sleep(1.5)
+        t += texts(uidump("behavior-notes-2")); shot("behavior-notes-2")
     INFO["behavior_texts"] = [x for x in t if "default" in x.lower()][:8]
     check("ui", "Behavior: 'Block Cellular by default' says metered Wi-Fi (hotspots) in Shizuku mode",
           any("metered Wi-Fi (hotspots) by default" in x for x in t), str(INFO["behavior_texts"]), expect="Shizuku description")
