@@ -45,6 +45,8 @@ lines) and real traffic from every probe uid (INFO["b1"], same record as bug1):
                 not a plain ON; the harness clears the bits while Shizuku is dead; Shizuku restarted -> re-applied
   bindfail      the user service is killed as soon as it appears (bind never connects), then shizuku_server is frozen
                 (SIGSTOP): a visible error within ~20 s, the shield never ON; then a normal start
+  metered       separate Wi-Fi/mobile (core): pb on chain 9, pc on the metered deny (open on Wi-Fi, blocked on mobile
+                data), pw recorded only; soft reboot + Shizuku restart re-applies both; unblock and stop release them
   imageinfo     no Athena test: Connectivity module facts of the image (cmd verbs, binder methods, root, module version)
 """
 import argparse, glob, json, os, re, sqlite3, subprocess, sys, time
@@ -57,7 +59,7 @@ PROBES = {"pa": "ProbeA", "pw": "ProbeW", "pc": "ProbeC", "pb": "ProbeB", "pu": 
 M50 = [f"m{i:02d}" for i in range(1, 51)]  # bulk
 # probes installed at setup besides pa/pw/pc/pb/pu, per scenario
 SC_EXTRA = {"bulk": M50, "reinstall": [], "sharedchain": ["po"], "upgrade": ["pn"], "shizukudeath": ["pn"],
-            "softreboot": ["pn"], "profile": [], "bindfail": []}
+            "softreboot": ["pn"], "profile": [], "bindfail": [], "metered": []}
 # Home status line of the reconcile fix (Athena shizuku-reconcile strings.xml home_shizuku_*), plus generic words
 STATUS_RE = (r"enforced|unverified|failed|partial|applying rules|start shizuku|shizuku stopped|could not be blocked|"
              r"did not start|not responding|waiting for shizuku|stopping|allow athena in shizuku|needs android 1[3-9]|"
@@ -2098,6 +2100,113 @@ def sc_bindfail():
 
 
 # ---- imageinfo ----
+# ---- metered (separate Wi-Fi / mobile blocking, core) ----
+def metered_tokens(tag):
+    """uid -> the PENALTY_BOX* tokens of its uid owner map line (old module: PENALTY_BOX_MATCH, chain 12: _ADMIN_)"""
+    tc = adb("dumpsys connectivity trafficcontroller", 60)
+    open(os.path.join(OUT, "dump", f"m-{tag}-trafficcontroller.txt"), "w").write(tc + "\n")
+    r = {}
+    for m in re.finditer(r"^\s*(\d+) ([^\n]*)", tc, re.M):
+        t = [x for x in m.group(2).split() if x.startswith("PENALTY_BOX")]
+        if t:
+            r[m.group(1)] = t
+    return r
+
+
+def mstate(tag, net, ui=False, db=True):
+    r = kstate(tag, ui=ui, db=db)
+    mt = metered_tokens(tag)
+    r["net"] = net
+    r["metered"] = {p: mt.get(str(uid_of(p)), []) for p in r["per"]}
+    log(f"M {tag} ({net}): metered {dict((p, v) for p, v in r['metered'].items() if v)}")
+    return r
+
+
+def m_blocked(r, p):
+    return r["per"].get(p, {}).get("traffic_blocked")
+
+
+def m_checks(r, cell, pc_mobile=True):
+    net = "mobile data" if cell else "Wi-Fi"
+    check(r["tag"], f"on {net}: the app blocked on both networks is blocked", m_blocked(r, "pb"),
+          f"pb {r['traffic'].get('pb')}, kernel chain 9 {r['per']['pb']['kernel_deny']}", expect="pb blocked")
+    check(r["tag"], f"on {net}: the unblocked control app is open", not m_blocked(r, "pa"), f"pa {r['traffic'].get('pa')}",
+          expect="pa open")
+    if pc_mobile:
+        check(r["tag"], f"on {net}: the mobile-only app is {'blocked' if cell else 'open'}", m_blocked(r, "pc") == cell,
+              f"pc {r['traffic'].get('pc')}", expect="pc " + ("blocked" if cell else "open"))
+        check(r["tag"], "the mobile-only app has the metered deny and no chain-9 bit",
+              bool(r["metered"].get("pc")) and not r["per"]["pc"]["kernel_deny"],
+              f"pc metered {r['metered'].get('pc')} chain9 {r['per']['pc']['kernel_deny']}",
+              expect="PENALTY_BOX(_ADMIN)_MATCH, no OEM_DENY_3_MATCH")
+    check(r["tag"], "the both-networks app is not on the metered deny", not r["metered"].get("pb"),
+          f"pb metered {r['metered'].get('pb')}", expect="pb only on chain 9")
+    INFO.setdefault("wifi_only", []).append({"tag": r["tag"], "net": net, "traffic": r["traffic"].get("pw"),
+                                            "chain9": r["per"]["pw"]["kernel_deny"], "metered": r["metered"].get("pw")})
+
+
+def m_wait(tag, pks, budget=75, step=10):
+    t0 = time.time()
+    while True:
+        r = mstate(tag, "mobile data", db=False)
+        if all(m_blocked(r, p) for p in pks) or time.time() - t0 + step > budget:
+            return r, round(time.time() - t0)
+        time.sleep(step)
+
+
+def sc_metered():
+    """pb both networks (chain 9), pc mobile only (metered deny), pw Wi-Fi only (network split: recorded only)"""
+    db_write_rules(PRE_RULES)
+    set_wifi(True)
+    mstate("M0-baseline", "Wi-Fi")
+    adb("logcat -c")
+    ok = start_shizuku_mode("metered: first start")
+    check("M1-start", "Shizuku mode turned on", ok, f"{sz_online()}", expect="firewall on")
+    time.sleep(5)
+    r = mstate("M1-wifi", "Wi-Fi", ui=True)
+    m_checks(r, cell=False)
+    INFO["m_reconcile"] = reconcile_lines(3)
+    check("M1-wifi", "the reconcile reports the three sets",
+          any(re.search(r"mobile=1 .*wifi=1", l) for l in INFO["m_reconcile"]), str(INFO["m_reconcile"][-1:])[-300:],
+          expect="reconcile ... mobile=1 ... wifi=1")
+    set_wifi(False)
+    r = mstate("M1-cell", "mobile data", db=False)
+    m_checks(r, cell=True)
+    # soft reboot wipes the kernel maps: back once Shizuku is restarted, without opening Athena
+    soft_reboot("zygote")
+    pid = sz_server_pid()
+    log(f"metered: restart Shizuku {pid}: {root('kill -9 ' + str(pid)) if pid else '-'}")
+    time.sleep(3)
+    sz_start("metered: after soft reboot")
+    adb("svc wifi disable")
+    r, el = m_wait("M2-softreboot", ["pb", "pc"])
+    check(r["tag"], "after a soft reboot and a Shizuku restart the mobile-only and both blocks are back (75 s)",
+          m_blocked(r, "pb") and m_blocked(r, "pc") and bool(r["metered"].get("pc")),
+          f"after {el} s: pb {r['traffic'].get('pb')} pc {r['traffic'].get('pc')} metered {r['metered'].get('pc')}",
+          expect="pb and pc blocked on mobile data")
+    m_checks(r, cell=True)
+    # the user unblocks pc (one icon in this UI: a tap sets Wi-Fi and mobile together)
+    row_toggle("pc", "unblock the mobile-only app"); time.sleep(6)
+    search_set(""); adb("input keyevent KEYCODE_HOME")
+    d = db_access("M3")
+    r = mstate("M3-pc-tapped", "mobile data", db=False)
+    INFO["m_pc_after_tap"] = d.get("pc")
+    if d.get("pc") and d["pc"][1]:
+        check(r["tag"], "the metered deny is released once mobile data is allowed again",
+              not r["metered"].get("pc") and not m_blocked(r, "pc"), f"db {d.get('pc')} metered {r['metered'].get('pc')} "
+              f"traffic {r['traffic'].get('pc')}", expect="pc open, no PENALTY_BOX token")
+    else:
+        check(r["tag"], "pc moved to both networks: chain 9 only, the metered deny released",
+              not r["metered"].get("pc") and r["per"]["pc"]["kernel_deny"], f"db {d.get('pc')} metered {r['metered'].get('pc')} "
+              f"chain9 {r['per']['pc']['kernel_deny']}", expect="pc on chain 9, no PENALTY_BOX token")
+    stop_fw("metered: stop"); time.sleep(15)
+    r = mstate("M4-stopped", "mobile data", db=False)
+    left = [p for p in ("pa", "pb", "pc", "pw", "pu") if p in r["per"] and (m_blocked(r, p) or r["metered"].get(p))]
+    check(r["tag"], "stop releases chain 9 and the metered deny", not left and not r["chain_on"],
+          f"still blocked or on the metered deny {left}; chain3 {r['chain3']}", expect="nothing blocked, chain off")
+    set_wifi(True)
+
+
 def sc_imageinfo():
     log(f"START {sys.argv}")
     adbx(["wait-for-device"], 120)
@@ -2136,7 +2245,7 @@ try:
     {"basic": sc_basic, "bg": sc_bg, "reboot": sc_reboot, "rebootv": sc_rebootv, "killsz": sc_killsz, "bug1": sc_bug1,
      "softreboot": sc_softreboot, "bulk": sc_bulk, "reinstall": sc_reinstall, "profile": sc_profile,
      "sharedchain": sc_sharedchain, "upgrade": sc_upgrade, "shizukudeath": sc_shizukudeath,
-     "bindfail": sc_bindfail}[A.scenario]()
+     "bindfail": sc_bindfail, "metered": sc_metered}[A.scenario]()
     INFO["datastore_end"] = ds_decode(ds_read())
     save_logcat("end")
     save("ok")
