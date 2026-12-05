@@ -1,0 +1,854 @@
+#!/usr/bin/env python3
+"""netexp: per-network app blocking with shell-uid (Shizuku-level) mechanisms, measured on one google_apis emulator.
+
+usage: netexp.py --probe-dir DIR --exps base,metered,cut,switch,bind,other --out DIR
+       netexp.py --merge DIR   (markdown summary of every result.json under DIR)
+
+No Athena. Every rule is set as the adb shell uid (2000): `cmd ...` verbs and binder calls through scripts/NetExp.java
+on app_process (what a Shizuku user service can do). Root is used only to *observe*: traffic is sent from each probe
+app's uid with `su <uid>,<uid>,3003 nxprobe ...`, iptables is read, and the soft reboot is triggered with setprop.
+The emulator has Wi-Fi (wlan0, virtual) and cellular (eth0) up at the same time (mobile_data_always_on=1); a probe can
+use the default network ("def") or bind to one network ("wifi"/"cell", netd fwmarkd SELECT_NETWORK = Network.bindSocket).
+Probe apps (INTERNET only, no code): pa control, pw/pc/pb rule targets, pf has a launcher activity (android.app.Activity)
+so it can be brought to the foreground. Target: 203.0.113.1:8081 on the runner (TCP echo server).
+
+Experiments
+  base     image facts (cmd verbs, binder methods, networks, addresses), sanity: every probe open on def/wifi/cell and
+           with Wi-Fi off, bind via fwmarkd vs SO_MARK
+  metered  metered deny (chain 12 METERED_DENY_ADMIN on 15+, updateMeteredNetworkDenyList on 13/14, NMS on 11/12) on
+           pf: Wi-Fi vs cellular, Wi-Fi marked metered, foreground/background, Data Saver on/off, airplane, mobile data
+           toggle, soft reboot, reboot. References in every step: pb on chain 9 (OEM_DENY_3), pw with
+           restrict-background-blacklist (POLICY_REJECT_METERED_BACKGROUND), pc with updateMeteredNetworkDenyList (15+)
+  cut      an open TCP connection (echo every 20 ms) when chain 9 / the metered deny changes: cut, stall, how fast
+  switch   Wi-Fi off/on with cellular up: default-network change seen by a shell NetworkCallback, by dumpsys, and an
+           Athena-style watcher (NetExp watch) that moves pw (Wi-Fi-blocked) / pc (mobile-blocked) on chain 9;
+           pw/pc send a connect every 100 ms: leaks on the wrong network and over-blocking are counted
+  bind     both networks up: what an app that binds to cellular (or Wi-Fi) gets under chain 9 / metered rules
+  other    mobile_data_preferred_uids, setOemNetworkPreference, setUidPolicy with LineageOS REJECT_WIFI/CELLULAR bits,
+           metered chains via setFirewallChainEnabled
+Everything is reset at the end of each experiment and of the job.
+"""
+import argparse, glob, json, os, re, subprocess, sys, threading, time
+
+SERVER = "203.0.113.1"; PORT = 8081
+D = "/data/local/tmp/nx"
+CM = ("connectivity", "android.net.IConnectivityManager$Stub")
+NP = ("netpolicy", "android.net.INetworkPolicyManager$Stub")
+NMS = ("network_management", "android.os.INetworkManagementService$Stub")
+PROBES = ["pa", "pw", "pc", "pb", "pf"]
+
+ap = argparse.ArgumentParser()
+ap.add_argument("--probe-dir")
+ap.add_argument("--exps", default="base,metered,cut,switch,bind,other")
+ap.add_argument("--out")
+ap.add_argument("--merge")
+A = ap.parse_args()
+
+
+# ---------------------------------------------------------------- merge
+def merge(d):
+    rows = []
+    for f in sorted(glob.glob(os.path.join(d, "**", "result.json"), recursive=True)):
+        try:
+            rows.append(json.load(open(f)))
+        except Exception as e:
+            print(f"- {f}: {e}")
+    print("# netexp\n")
+    for r in rows:
+        print(f"## API {r.get('api')} ({r.get('device', {}).get('release')}) status {r.get('status')} run {r.get('gh_run')}\n")
+        for k, v in r.get("summary", {}).items():
+            print(f"- **{k}**: {v}")
+        print()
+
+
+if A.merge:
+    merge(A.merge); sys.exit(0)
+
+OUT = os.path.abspath(A.out)
+os.makedirs(os.path.join(OUT, "raw"), exist_ok=True)
+TL = open(os.path.join(OUT, "timeline.txt"), "a")
+T0 = time.time()
+INFO = {"api": os.environ.get("FARM_API"), "cfg": os.environ.get("FARM_CFG"), "gh_run": os.environ.get("GITHUB_RUN_ID"),
+        "exps": A.exps, "snaps": [], "summary": {}, "x": {}}
+UIDS = {}
+SDK = [0]
+
+
+def log(msg):
+    l = f"{time.time() - T0:8.1f} {time.strftime('%H:%M:%S')} {msg}"
+    print(l, flush=True)
+    TL.write(l + "\n"); TL.flush()
+
+
+def save(status):
+    INFO["status"] = status
+    json.dump(INFO, open(os.path.join(OUT, "result.json"), "w"), indent=1, default=str)
+
+
+def raw(name, text):
+    open(os.path.join(OUT, "raw", name), "w").write(text + "\n")
+
+
+def adb(cmd, to=60):
+    try:
+        r = subprocess.run(["adb", "shell", cmd], capture_output=True, text=True, timeout=to, stdin=subprocess.DEVNULL)
+        return (r.stdout + r.stderr).replace("\r", "").strip()
+    except subprocess.TimeoutExpired:
+        return "TIMEOUT"
+
+
+def adbx(args, to=120):
+    try:
+        r = subprocess.run(["adb"] + args, capture_output=True, text=True, timeout=to, stdin=subprocess.DEVNULL)
+        return (r.stdout + r.stderr).strip()
+    except subprocess.TimeoutExpired:
+        return "TIMEOUT"
+
+
+def root(cmd, to=60):
+    return adb(f"su 0 sh -c '{cmd}'", to)
+
+
+def helper(args, to=60):
+    return adb(f"CLASSPATH={D}/netexp.dex app_process /system/bin NetExp {args} 2>&1", to)
+
+
+def call(svc, method, *args, to=60):
+    """one binder call as the shell uid; returns (ok, text)"""
+    o = helper(f"call {svc[0]} '{svc[1]}' {method} " + " ".join(str(a) for a in args), to)
+    line = next((l for l in o.splitlines() if l.startswith("CALL")), o[-300:])
+    ok = "-> EXC" not in line and "NOMETHOD" not in line and "NOSERVICE" not in line and line.startswith("CALL")
+    log(f"  call {svc[0]}.{method}({', '.join(map(str, args))}): {line[-220:]}")
+    return ok, line
+
+
+def call_t(line):
+    m = re.search(r"t0=(\d+) t1=(\d+)", line)
+    return (int(m.group(1)), int(m.group(2))) if m else (None, None)
+
+
+def now_dev():
+    o = adb(f"{D}/nxprobe now", 10)
+    return int(o) if o.isdigit() else None
+
+
+def pkg_uid(pkg):
+    m = re.search(rf"package:{re.escape(pkg)} uid:(\d+)", adb(f"pm list packages -U {pkg} 2>/dev/null"))
+    if m:
+        return m.group(1)
+    m = re.search(r"userId=(\d+)", adb(f"dumpsys package {pkg} 2>/dev/null | grep -m1 userId="))
+    return m.group(1) if m else None
+
+
+def cmdv(c):
+    """shell verb, with 'unknown' detection"""
+    o = adb(c + " 2>&1", 30)
+    log(f"  $ {c}: {o[-200:]}")
+    return o
+
+
+def unknown(o):
+    return bool(re.search(r"[Uu]nknown command|Unknown option|not found|Exception|Error", o))
+
+
+# ---------------------------------------------------------------- networks
+def nets():
+    o = helper("nets", 30)
+    r = {"raw": o, "list": []}
+    for l in o.splitlines():
+        m = re.match(r"NET id=(\d+) tr=(\S+) iface=(\S+) valid=(\d) notmetered=(\d) default=(\d)", l)
+        if m:
+            n = {"id": m.group(1), "tr": m.group(2), "iface": m.group(3), "valid": m.group(4) == "1",
+                 "notmetered": m.group(5) == "1", "default": m.group(6) == "1"}
+            r["list"].append(n)
+            r.setdefault(n["tr"], n)
+            if n["default"]:
+                r["def"] = n["tr"]
+    r.setdefault("def", "none")
+    return r
+
+
+def addrs():
+    m = {}
+    for l in adb("ip -4 -o addr show 2>/dev/null").splitlines():
+        x = re.search(r"^\d+:\s+(\S+)\s+inet (\d+\.\d+\.\d+\.\d+)", l)
+        if x:
+            m[x.group(2)] = x.group(1)
+    return m
+
+
+def netsum(n):
+    return " ".join(f"{x['tr']}:{x['id']}/{x['iface']}{'*' if x['default'] else ''}{'' if x['valid'] else '(nv)'}"
+                    f"{'' if x['notmetered'] else '(metered)'}" for x in n["list"])
+
+
+def wait_nets(wifi=True, cell=True, budget=90, want_def=None):
+    want_def = want_def or ("wifi" if wifi else "cell")
+    t0 = time.time(); n = {}
+    while time.time() - t0 < budget:
+        n = nets()
+        okw = ("wifi" in n) if wifi else "wifi" not in n
+        okc = ("cell" in n) if cell else "cell" not in n
+        if okw and okc and n["def"] == want_def:
+            log(f"  nets ok after {time.time() - t0:.0f} s: {netsum(n)}")
+            return n
+        time.sleep(2)
+    log(f"  nets NOT settled after {budget} s (wifi={wifi} cell={cell} def={want_def}): {netsum(n) if n else '?'}")
+    return n
+
+
+def set_wifi(on, budget=90):
+    o = adb(f"{D}/nxprobe now; svc wifi {'enable' if on else 'disable'}; {D}/nxprobe now")
+    return wait_nets(wifi=on, cell=True, budget=budget), o
+
+
+# ---------------------------------------------------------------- probes
+def su_of(pk):
+    u = UIDS[pk]
+    return f"su {u},{u},3003"
+
+
+def probes(spec, n=None, ms=1500):
+    """spec: [(pk, via)], via def|wifi|cell. All in parallel. -> {"pk:via": "OPEN@wlan0" | "BLOCKED(...)" | ...}"""
+    n = n or nets()
+    am = addrs()
+    parts = []
+    res = {}
+    for pk, via in spec:
+        key = f"{pk}:{via}"
+        if via == "def":
+            net = ""
+        elif via in n:
+            net = n[via]["id"]
+        else:
+            res[key] = "NONET"; continue
+        parts.append(f"({su_of(pk)} {D}/nxprobe conn {SERVER} {PORT} {ms} {net} 2>&1 | sed 's/^/{key} /') &")
+    o = adb(" ".join(parts) + " wait", 60) if parts else ""
+    for l in o.splitlines():
+        key, _, rest = l.strip().partition(" ")
+        m = re.search(r"sel=(-?\d+): (\w+) in \d+ ms laddr=(\S+) err=(.*) uid=(\d+)", rest)
+        if not m:
+            res.setdefault(key, "ERR " + rest[:80]); continue
+        sel, r, la, err, uid = m.groups()
+        s = r + ("@" + am.get(la, la) if r == "OPEN" else "")
+        if r != "OPEN" and err != "-":
+            s += f"({err[:22]})"
+        if sel != "0":
+            s += f" sel={sel}"
+        res[key] = s
+    for pk, via in spec:
+        res.setdefault(f"{pk}:{via}", "NO OUTPUT")
+    return res
+
+
+def uidlines(tc, uid):
+    m = [x for x in re.findall(rf"^\s*{uid}\b[^\n]*", tc, re.M) if "MATCH" in x]
+    return " | ".join(x.strip()[:120] for x in m) or "-"
+
+
+def readback(tag):
+    tc = adb("dumpsys connectivity trafficcontroller 2>&1", 60)
+    raw(f"tc-{len(INFO['snaps']):02d}-{tag}.txt", tc)
+    om = re.search(r"ownerMatch configuration:[^\n]*", tc)
+    rb = {"ownerMatch": om.group(0)[22:].strip() if om else "-"}
+    for pk in PROBES:
+        rb[pk] = uidlines(tc, UIDS[pk])
+    np = adb("dumpsys netpolicy 2>&1", 60)
+    raw(f"np-{len(INFO['snaps']):02d}-{tag}.txt", np)
+    m = re.search(r"Restrict background: (\w+)", np)
+    rb["datasaver"] = m.group(1) if m else "?"
+    for pk in PROBES:
+        pol = re.search(rf"UID={UIDS[pk]}\s+policy=([^\n]+)", np)
+        rb[pk + "_policy"] = pol.group(1).strip()[:60] if pol else "-"
+    if SDK[0] < 35:
+        ipt = root("iptables -S 2>/dev/null | grep -E \"^-A (bw_penalty_box|bw_happy_box|bw_costly_[a-z0-9_]+) \"")
+        raw(f"ipt-{len(INFO['snaps']):02d}-{tag}.txt", ipt)
+        rb["costly"] = sorted(set(re.findall(r"^-A bw_costly_(\w+) ", ipt, re.M)) - {"shared"})
+        rb["penalty"] = [l[:120] for l in ipt.splitlines() if l.startswith("-A bw_penalty_box")][:6]
+    else:
+        ipt = root("iptables -S 2>/dev/null | grep -E \"^-A bw_costly_[a-z0-9_]+ \"")
+        rb["costly"] = sorted(set(re.findall(r"^-A bw_costly_(\w+) ", ipt, re.M)) - {"shared"})
+    return rb
+
+
+def snap(tag, spec=None, note=""):
+    n = nets()
+    spec = spec or [(p, v) for p in PROBES for v in ("def", "wifi", "cell")]
+    pr = probes(spec, n)
+    rb = readback(tag)
+    s = {"tag": tag, "t": round(time.time() - T0, 1), "nets": netsum(n), "def": n["def"], "probes": pr, "rb": rb, "note": note}
+    INFO["snaps"].append(s)
+    log(f"SNAP {tag}: def={n['def']} nets[{s['nets']}]")
+    for pk in PROBES:
+        ks = [k for k in pr if k.startswith(pk + ":")]
+        if ks:
+            log(f"   {pk}({UIDS[pk]}): " + "  ".join(f"{k.split(':')[1]}={pr[k]}" for k in ks) + f"   rb: {rb.get(pk)} pol={rb.get(pk + '_policy')}")
+    log(f"   ownerMatch={rb['ownerMatch']} datasaver={rb['datasaver']} costly={rb.get('costly')}")
+    save("running")
+    return s
+
+
+# ---------------------------------------------------------------- rule helpers
+def chain9_enable(on):
+    return call(CM, "setFirewallChainEnabled", "i:9", f"z:{'true' if on else 'false'}")
+
+
+def chain9_rule(pk, r):
+    return call(CM, "setUidFirewallRule", "i:9", f"i:{UIDS[pk]}", f"i:{r}")
+
+
+def metered_methods():
+    """(label, set(pk, on)) candidates in preference order for this release"""
+    ms = []
+    if SDK[0] >= 35:
+        ms.append(("chain12 setUidFirewallRule(METERED_DENY_ADMIN)",
+                   lambda pk, on: call(CM, "setUidFirewallRule", "i:12", f"i:{UIDS[pk]}", f"i:{2 if on else 0}")))
+    if SDK[0] >= 33:
+        ms.append(("updateMeteredNetworkDenyList",
+                   lambda pk, on: call(CM, "updateMeteredNetworkDenyList", f"i:{UIDS[pk]}", f"z:{'true' if on else 'false'}")))
+    ms.append(("NMS setUidOnMeteredNetworkDenylist",
+               lambda pk, on: call(NMS, "setUidOnMeteredNetworkDenylist", f"i:{UIDS[pk]}", f"z:{'true' if on else 'false'}")))
+    ms.append(("NMS setUidMeteredNetworkBlacklist",
+               lambda pk, on: call(NMS, "setUidMeteredNetworkBlacklist", f"i:{UIDS[pk]}", f"z:{'true' if on else 'false'}")))
+    return ms
+
+
+METERED = [None]  # (label, fn) that worked
+
+
+def metered_set(pk, on):
+    if METERED[0]:
+        return METERED[0][1](pk, on)
+    tried = []
+    for label, fn in metered_methods():
+        ok, line = fn(pk, on)
+        tried.append(f"{label}: {line[-140:]}")
+        if ok:
+            METERED[0] = (label, fn)
+            INFO["x"]["metered_method"] = label
+            INFO["x"].setdefault("metered_tries", []).extend(tried)
+            return True, line
+    INFO["x"].setdefault("metered_tries", []).extend(tried)
+    return False, tried
+
+
+def wifi_ssid():
+    o = adb("cmd netpolicy list wifi-networks 2>&1", 20)
+    m = re.search(r"^\"?([^;\"\n]+)\"?;", o, re.M)
+    return (m.group(1) if m else "AndroidWifi"), o
+
+
+def boot_wait(budget=240):
+    t0 = time.time()
+    adbx(["wait-for-device"], budget)
+    while time.time() - t0 < budget:
+        if adb("getprop sys.boot_completed", 10) == "1" and "package:" in adb("pm path android 2>/dev/null", 20):
+            break
+        time.sleep(3)
+    time.sleep(10)
+    for c in ("input keyevent KEYCODE_WAKEUP", "wm dismiss-keyguard", "svc power stayon true"):
+        adb(c)
+    return round(time.time() - t0)
+
+
+# ---------------------------------------------------------------- experiments
+def setup():
+    log(f"START {sys.argv}")
+    adbx(["wait-for-device"], 120)
+    INFO["device"] = {k: adb(f"getprop {p}") for k, p in (("release", "ro.build.version.release"), ("sdk", "ro.build.version.sdk"),
+                                                           ("fingerprint", "ro.build.fingerprint"), ("type", "ro.build.type"))}
+    SDK[0] = int(INFO["device"]["sdk"] or 0)
+    for c in ("settings put system screen_off_timeout 2147483647", "svc power stayon true", "locksettings set-disabled true",
+              "input keyevent KEYCODE_WAKEUP", "wm dismiss-keyguard", f"mkdir -p {D} && chmod 777 {D}"):
+        adb(c)
+    here = os.path.dirname(os.path.abspath(__file__))
+    for f, mode in (("nxprobe", "755"), ("netexp.dex", "644")):
+        log(f"push {f}: {adbx(['push', os.path.join(here, f), f'{D}/{f}'], 60)[-80:]}")
+        adb(f"chmod {mode} {D}/{f}")
+    for pk in PROBES:
+        log(f"install {pk}: {adbx(['install', '-r', os.path.join(A.probe_dir, f'{pk}.apk')], 120)[-60:]}")
+        UIDS[pk] = pkg_uid(f"org.athenafarm.{pk}")
+        adb(f"dumpsys deviceidle whitelist +org.athenafarm.{pk}")
+    INFO["uids"] = dict(UIDS)
+    INFO["mobile_data_always_on_before"] = adb("settings get global mobile_data_always_on")
+    adb("settings put global mobile_data_always_on 1")
+    adb("svc data enable; svc wifi enable")
+    log(f"device {INFO['device']} uids {UIDS}")
+
+
+def x_base():
+    X = INFO["x"].setdefault("base", {})
+    X["cmd_connectivity"] = [l.strip() for l in adb("cmd connectivity help 2>&1", 30).splitlines() if l.strip()][:80]
+    X["cmd_netpolicy"] = [l.strip() for l in adb("cmd netpolicy help 2>&1", 30).splitlines() if l.strip()][:60]
+    X["cmd_wifi_metered"] = [l.strip() for l in adb("cmd wifi help 2>&1", 30).splitlines() if re.search("meter", l, re.I)][:10]
+    for name, svc, rx in (("cm", CM, "(?i).*(firewall|metered|oem|prefer|uid|restrict|block|chain).*"),
+                          ("np", NP, "(?i).*(uid|metered|restrict|policy).*"),
+                          ("nms", NMS, "(?i).*(uid|firewall|metered|blacklist|denylist|allowlist|whitelist).*")):
+        X["methods_" + name] = helper(f"methods {svc[0]} '{svc[1]}' '{rx}'", 30)[-3000:]
+    X["su_groups"] = adb(f"{su_of('pa')} id")
+    X["addrs"] = addrs()
+    X["always_on"] = adb("settings get global mobile_data_always_on")
+    n = wait_nets(True, True, 120)
+    X["nets"] = n.get("raw", "")[-1500:]
+    X["ssid"] = wifi_ssid()
+    log(f"BASE verbs: {[l for l in X['cmd_connectivity'] if re.search('chain|networking|airplane|oem|prefer', l)]}")
+    log(f"BASE methods cm: {X['methods_cm'][:600]}")
+    log(f"BASE su: {X['su_groups']} addrs {X['addrs']} ssid {X['ssid'][0]}")
+    s = snap("base-both-up")
+    X["fwmarkd_ok"] = all("sel=" not in v for k, v in s["probes"].items() if not k.endswith(":def"))
+    if "cell" in n and "wifi" in n:
+        mc = {}
+        for via in ("wifi", "cell"):
+            mc[via] = adb(f"su 0 {D}/nxprobe mconn {UIDS['pa']} {n[via]['id']} {SERVER} {PORT} 1500")
+        X["mconn"] = mc
+        log(f"BASE mconn (SO_MARK as pa): {mc}")
+    set_wifi(False)
+    snap("base-wifi-off", [(p, "def") for p in PROBES] + [("pa", "cell"), ("pa", "wifi")])
+    set_wifi(True)
+    snap("base-wifi-back", [(p, "def") for p in PROBES])
+    ok = all(v.startswith("OPEN") for k, v in s["probes"].items())
+    INFO["summary"]["base"] = (f"sanity {'OK' if ok else 'NOT OK'}: all probes open on def/wifi/cell with no rules; "
+                               f"nets {s['nets']}; fwmarkd bind {'ok' if X['fwmarkd_ok'] else 'FAILED'}")
+
+
+def foreground(on):
+    if on:
+        o = adb("am start -W -n org.athenafarm.pf/android.app.Activity 2>&1", 30)
+        time.sleep(3)
+    else:
+        o = adb("input keyevent KEYCODE_HOME"); time.sleep(5)
+    st = adb(f"cmd activity get-uid-state {UIDS['pf']} 2>&1 || am get-uid-state {UIDS['pf']} 2>&1", 20)
+    log(f"  pf foreground={on}: {o[-120:]} | uid state: {st[-80:]}")
+    return st
+
+
+def mstate(s, via):
+    return s["probes"].get(f"pf:{via}", "?")
+
+
+def x_metered():
+    X = INFO["x"].setdefault("metered", {"steps": []})
+    wait_nets(True, True)
+    # references: pb on chain 9, pw restrict-background-blacklist, pc updateMeteredNetworkDenyList (15+)
+    chain9_rule("pb", 2); chain9_enable(True)
+    X["rbb"] = cmdv(f"cmd netpolicy add restrict-background-blacklist {UIDS['pw']}")
+    ok, tried = metered_set("pf", True)
+    X["method"] = METERED[0][0] if METERED[0] else None
+    X["tries"] = tried
+    if SDK[0] >= 35:
+        X["pc_updmdl"] = call(CM, "updateMeteredNetworkDenyList", f"i:{UIDS['pc']}", "z:true")[1]
+    if not METERED[0]:
+        INFO["summary"]["metered"] = f"no metered deny method works as shell: {tried}"
+        snap("m-nomethod")
+    steps = X["steps"]
+
+    def step(tag, note=""):
+        s = snap("m-" + tag, note=note)
+        steps.append({"tag": tag, "def": s["def"], **{k: v for k, v in s["probes"].items()}, "rb_pf": s["rb"]["pf"],
+                      "rb_pc": s["rb"]["pc"], "rb_pb": s["rb"]["pb"], "pw_policy": s["rb"]["pw_policy"],
+                      "ownerMatch": s["rb"]["ownerMatch"], "costly": s["rb"].get("costly"), "datasaver": s["rb"]["datasaver"]})
+        return s
+
+    step("set", "both up, Wi-Fi default")
+    set_wifi(False); step("wifi-off", "cellular default"); set_wifi(True)
+    ssid, lst = wifi_ssid()
+    X["wifi_networks_before"] = lst
+    o = cmdv(f"cmd netpolicy set metered-network {ssid} true")
+    time.sleep(5)
+    n = nets()
+    if "wifi" in n and n["wifi"]["notmetered"]:
+        o2 = cmdv(f"cmd netpolicy set metered-network '\"{ssid}\"' true"); time.sleep(5); o += " || " + o2
+    X["wifi_metered_cmd"] = o
+    X["wifi_networks_metered"] = adb("cmd netpolicy list wifi-networks 2>&1")
+    wait_nets(True, True, 60)
+    step("wifi-metered", "Wi-Fi marked metered (cmd netpolicy set metered-network)")
+    cmdv(f"cmd netpolicy set metered-network {ssid} undefined")
+    cmdv(f"cmd netpolicy set metered-network '\"{ssid}\"' undefined")
+    time.sleep(5); wait_nets(True, True, 60)
+    step("wifi-unmetered", "metered override removed")
+    X["fg_state"] = foreground(True)
+    step("pf-foreground", "pf activity on top")
+    X["bg_state"] = foreground(False)
+    step("pf-background", "HOME, 5 s")
+    cmdv("cmd netpolicy set restrict-background true"); time.sleep(3)
+    step("datasaver-on")
+    foreground(True); step("datasaver-on-pf-fg"); foreground(False)
+    cmdv("cmd netpolicy set restrict-background false"); time.sleep(3)
+    step("datasaver-off")
+    o = cmdv("cmd connectivity airplane-mode enable")
+    time.sleep(6)
+    X["airplane_nets"] = netsum(nets())
+    cmdv("cmd connectivity airplane-mode disable")
+    adb("svc wifi enable"); wait_nets(True, True, 120)
+    step("after-airplane", f"airplane on 6 s then off ({o[-60:]})")
+    adb("svc data disable"); time.sleep(6); X["dataoff_nets"] = netsum(nets())
+    adb("svc data enable"); wait_nets(True, True, 120)
+    step("after-data-toggle", "svc data disable 6 s, enable")
+    adb("svc wifi disable"); time.sleep(4); adb("svc wifi enable"); wait_nets(True, True, 120)
+    step("after-wifi-toggle")
+    # soft reboot (system_server restart)
+    ss0 = adb("pidof system_server")
+    log(f"SOFTREBOOT: {root('setprop ctl.restart zygote')}")
+    time.sleep(5)
+    X["softreboot_s"] = boot_wait()
+    X["softreboot_ss"] = [ss0, adb("pidof system_server")]
+    wait_nets(True, True, 120)
+    s = step("after-softreboot")
+    if "OPEN" in mstate(s, "cell") or s["rb"]["pf"] == "-":
+        log("  metered rule lost at soft reboot: re-applied for the reboot step")
+        metered_set("pf", True); chain9_rule("pb", 2); chain9_enable(True)
+        if SDK[0] >= 35:
+            call(CM, "updateMeteredNetworkDenyList", f"i:{UIDS['pc']}", "z:true")
+        step("reapplied")
+    log(f"REBOOT: {adbx(['reboot'], 60)}")
+    time.sleep(10)
+    X["reboot_s"] = boot_wait(300)
+    adb(f"mkdir -p {D}")
+    wait_nets(True, True, 150)
+    step("after-reboot")
+    # cleanup
+    metered_set("pf", False)
+    if SDK[0] >= 35:
+        call(CM, "updateMeteredNetworkDenyList", f"i:{UIDS['pc']}", "z:false")
+    chain9_rule("pb", 0); chain9_enable(False)
+    cmdv(f"cmd netpolicy remove restrict-background-blacklist {UIDS['pw']}")
+    step("cleanup")
+    keys = ["pf:wifi", "pf:cell", "pf:def", "pb:def", "pb:cell", "pw:cell", "pc:cell", "pa:cell"]
+    tbl = []
+    for st in steps:
+        tbl.append(f"{st['tag']}[def={st['def']}] " + " ".join(f"{k}={st.get(k, '?').split('(')[0].split(' ')[0]}" for k in keys))
+    INFO["summary"]["metered"] = f"method {X['method']}; " + " ;; ".join(tbl)
+
+
+def parse_hold(o):
+    ev = {"lines": o.splitlines()[-12:]}
+    for l in o.splitlines():
+        m = re.match(r"H (\d+) (\w+)(.*)", l.strip())
+        if not m:
+            continue
+        t, e, rest = int(m.group(1)), m.group(2), m.group(3)
+        if e == "connected":
+            ev["connected"] = t; ev["laddr"] = rest.strip()
+        elif e in ("stall", "err", "eof", "noconnect") and e not in ev:
+            ev[e] = t
+            lo = re.search(r"last_ok=(\d+)", rest)
+            if lo:
+                ev[e + "_last_ok"] = int(lo.group(1))
+            ev[e + "_why"] = rest.strip()[:60]
+        elif e == "resume":
+            ev.setdefault("resume", t)
+        elif e == "end":
+            lo = re.search(r"last_ok=(\d+) sent=(\d+) recv=(\d+)", rest)
+            if lo:
+                ev["end_last_ok"], ev["sent"], ev["recv"] = int(lo.group(1)), int(lo.group(2)), int(lo.group(3))
+            ev["end"] = t
+    return ev
+
+
+def hold_case(name, pk, before, action, after, net="", dur=9000, lead=3.0):
+    """before(); hold a connection from pk; at +lead s action() -> CALL line (t0/t1); after()"""
+    before()
+    out = {}
+
+    def run():
+        out["o"] = adb(f"{su_of(pk)} {D}/nxprobe hold {SERVER} {PORT} {dur} {net} 2>&1", dur / 1000 + 30)
+    th = threading.Thread(target=run); th.start()
+    time.sleep(lead)
+    line = action()
+    th.join()
+    after()
+    ev = parse_hold(out.get("o", ""))
+    t0, t1 = call_t(line or "")
+    r = {"case": name, "action": (line or "")[-160:], "t0": t0, "t1": t1, **{k: v for k, v in ev.items() if k != "lines"}}
+    if t1 and ev.get("connected"):
+        lo = ev.get("stall_last_ok") or ev.get("err_last_ok") or ev.get("eof_last_ok")
+        if "err" in ev:
+            r["verdict"] = f"CUT ({ev['err_why']}) {ev['err'] - t1} ms after the call returned"
+        elif "eof" in ev:
+            r["verdict"] = f"EOF {ev['eof'] - t1} ms after the call"
+        elif "stall" in ev and not ev.get("resume"):
+            r["verdict"] = f"STALL (no error, hangs): last echo {lo - t1:+d} ms vs call return"
+        elif "stall" in ev:
+            r["verdict"] = f"STALL then resume at {ev['resume'] - t1:+d} ms"
+        else:
+            r["verdict"] = "NOT AFFECTED (echo kept flowing)"
+        r["call_ms"] = t1 - t0
+    else:
+        r["verdict"] = f"no measurement: {ev.get('lines')}"
+    log(f"CUT {name}: {r['verdict']} | {ev.get('lines')[-3:]}")
+    INFO["x"].setdefault("cut", []).append(r)
+    save("running")
+    return r
+
+
+def x_cut():
+    wait_nets(True, True)
+    nop = lambda: None
+    res = []
+    if SDK[0] >= 33:
+        for rep in (1, 2):
+            res.append(hold_case(f"c9-deny-on-enabled-chain#{rep}", "pb", lambda: chain9_enable(True),
+                                 lambda: chain9_rule("pb", 2)[1], lambda: (chain9_rule("pb", 0), chain9_enable(False))))
+            res.append(hold_case(f"c9-enable-chain-with-deny#{rep}", "pb", lambda: chain9_rule("pb", 2),
+                                 lambda: chain9_enable(True)[1], lambda: (chain9_rule("pb", 0), chain9_enable(False))))
+        # chain on + deny already applied while the connection is stalled: does a chain off/on (re-enable) cut it?
+        def reenable():
+            chain9_enable(True); time.sleep(0.2); chain9_rule("pb", 2); time.sleep(1.5)
+            chain9_enable(False)
+            return chain9_enable(True)[1]
+        res.append(hold_case("c9-deny-then-reenable-chain", "pb", nop, reenable,
+                             lambda: (chain9_rule("pb", 0), chain9_enable(False)), lead=2.0, dur=10000))
+        if "set-package-networking-enabled" in adb("cmd connectivity help 2>&1", 30):
+            def cmd_deny():
+                o = adb(f"{D}/nxprobe now; cmd connectivity set-package-networking-enabled false org.athenafarm.pb 2>&1; {D}/nxprobe now")
+                ts = re.findall(r"^\d{13}$", o, re.M)
+                return f"CALL cmd t0={ts[0]} t1={ts[-1]} -> {o[-80:]}" if len(ts) >= 2 else o
+            res.append(hold_case("c9-cmd-set-package-networking-enabled-false", "pb",
+                                 lambda: adb("cmd connectivity set-chain3-enabled true"), cmd_deny,
+                                 lambda: adb("cmd connectivity set-package-networking-enabled true org.athenafarm.pb; "
+                                             "cmd connectivity set-chain3-enabled false")))
+    # metered deny on a connection over cellular
+    set_wifi(False)
+    for rep in (1, 2):
+        def act():
+            ok, line = metered_set("pf", True)
+            return line if isinstance(line, str) else str(line)
+        res.append(hold_case(f"metered-deny-on-cellular#{rep}", "pf", nop, act, lambda: metered_set("pf", False)))
+    set_wifi(True)
+    INFO["summary"]["cut"] = " ;; ".join(f"{r['case']}: {r['verdict']}" for r in res)
+
+
+def parse_loop(o):
+    out = []
+    for l in o.splitlines():
+        m = re.match(r"L (\d+) (OPEN|BLOCKED|SENT) (\S+) (.*)", l.strip())
+        if m:
+            out.append((int(m.group(1)), m.group(2), m.group(3), m.group(4)))
+    return out
+
+
+def x_switch():
+    X = INFO["x"].setdefault("switch", {})
+    wait_nets(True, True)
+    am = addrs()
+    X["addrs"] = am
+    # can the shell register a NetworkCallback?
+    t = helper("watch cb 4 w=- c=- norule", 30)
+    X["cb_test"] = t[-600:]
+    cb_ok = "REGISTERED cb" in t and "CAPS" in t
+    mode = "cb" if cb_ok else "poll"
+    X["shell_networkcallback"] = cb_ok
+    log(f"SWITCH shell NetworkCallback works: {cb_ok} ({t[-200:]})")
+    rules = SDK[0] >= 33
+    runs = []
+    for m in ([mode, "poll"] if mode == "cb" else ["poll"]):
+        dur = 115
+        out = {}
+        args = f"watch {m} {dur} w={UIDS['pw']} c={UIDS['pc']}" + ("" if rules else " norule")
+
+        def wrun():
+            out["w"] = helper(args, dur + 40)
+
+        def lrun(pk):
+            out[pk] = adb(f"{su_of(pk)} {D}/nxprobe loop {SERVER} {PORT} 100 {(dur - 3) * 1000} 2>&1", dur + 40)
+
+        polls = []
+        stop = [False]
+
+        def drun():
+            while not stop[0]:
+                o = adb(f"{D}/nxprobe now; dumpsys connectivity 2>/dev/null | grep -m1 'Active default network'", 20)
+                ts = re.findall(r"^\d{13}$", o, re.M)
+                d = re.search(r"Active default network: *(\S+)", o)
+                if ts:
+                    polls.append((int(ts[0]), d.group(1) if d else "?"))
+                time.sleep(0.25)
+        ths = [threading.Thread(target=wrun), threading.Thread(target=lrun, args=("pw",)),
+               threading.Thread(target=lrun, args=("pc",)), threading.Thread(target=drun)]
+        for th in ths:
+            th.start()
+        time.sleep(10)
+        trans = []
+        for k in range(2):
+            o = adb(f"{D}/nxprobe now; svc wifi disable; {D}/nxprobe now")
+            ts = [int(x) for x in re.findall(r"^\d{13}$", o, re.M)]
+            trans.append(("wifi-off", ts[0] if ts else None))
+            time.sleep(18)
+            o = adb(f"{D}/nxprobe now; svc wifi enable; {D}/nxprobe now")
+            ts = [int(x) for x in re.findall(r"^\d{13}$", o, re.M)]
+            trans.append(("wifi-on", ts[0] if ts else None))
+            time.sleep(32)
+        for th in ths[:3]:
+            th.join()
+        stop[0] = True; ths[3].join()
+        raw(f"switch-{m}-watch.txt", out.get("w", ""))
+        raw(f"switch-{m}-pw.txt", out.get("pw", ""))
+        raw(f"switch-{m}-pc.txt", out.get("pc", ""))
+        raw(f"switch-{m}-dumpsys.txt", "\n".join(f"{a} {b}" for a, b in polls))
+        am = {**am, **addrs()}
+        wifi_ips = {ip for ip, i in am.items() if i.startswith("wlan")}
+        cell_ips = {ip for ip, i in am.items() if not i.startswith("wlan") and i != "lo"}
+        W = [(int(x.group(1)), x.group(2)) for x in re.finditer(r"^W (\d+) (.*)$", out.get("w", ""), re.M)]
+        L = {pk: parse_loop(out.get(pk, "")) for pk in ("pw", "pc")}
+        res = []
+        for i, (kind, tc) in enumerate(trans):
+            if not tc:
+                continue
+            tn = trans[i + 1][1] if i + 1 < len(trans) and trans[i + 1][1] else tc + 60000
+            want = "cell" if kind == "wifi-off" else "wifi"
+            ev = [(t, e) for t, e in W if tc <= t < tn]
+            tcb = next((t for t, e in ev if (e.startswith("CAPS") or e.startswith("POLLCHG")) and f"tr={want}" in e), None)
+            tap = next((t for t, e in ev if e.startswith("APPLY") and f"tr={want}" in e), None)
+            before = [b for a, b in polls if a < tc][-1:] or ["?"]
+            tds = next((a for a, b in polls if a >= tc and b != before[0]), None)
+            r = {"kind": kind, "cmd": tc, "callback_ms": tcb - tc if tcb else None, "applied_ms": tap - tc if tap else None,
+                 "dumpsys_ms": tds - tc if tds else None}
+            # leaks: pw open over Wi-Fi, pc open over cellular, from the switch until the next one
+            for pk, bad_ips in (("pw", wifi_ips), ("pc", cell_ips)):
+                xs = [x for x in L[pk] if tc <= x[0] < tn]
+                leak = [x for x in xs if x[1] == "OPEN" and x[2] in bad_ips]
+                ok = [x for x in xs if x[1] == "OPEN" and x[2] not in bad_ips]
+                blk = [x for x in xs if x[1] != "OPEN"]
+                r[pk] = {"attempts": len(xs), "leak_n": len(leak), "leak_first_ms": leak[0][0] - tc if leak else None,
+                         "leak_last_ms": leak[-1][0] - tc if leak else None, "open_ok_n": len(ok), "blocked_n": len(blk),
+                         "first_ok_ms": ok[0][0] - tc if ok else None,
+                         "blocked_span_ms": (blk[0][0] - tc, blk[-1][0] - tc) if blk else None}
+            res.append(r)
+            log(f"SWITCH {m} {kind}: cb {r['callback_ms']} ms, applied {r['applied_ms']} ms, dumpsys {r['dumpsys_ms']} ms; "
+                f"pw {r['pw']}; pc {r['pc']}")
+        runs.append({"mode": m, "rules": rules, "transitions": res, "watch_tail": out.get("w", "")[-1200:]})
+        X["runs"] = runs
+        save("running")
+        wait_nets(True, True)
+    s = []
+    for rn in runs:
+        for r in rn["transitions"]:
+            s.append(f"{rn['mode']} {r['kind']}: cb {r['callback_ms']} / rule {r['applied_ms']} / dumpsys {r['dumpsys_ms']} ms, "
+                     f"leak pw(Wi-Fi) {r['pw']['leak_n']} [{r['pw']['leak_first_ms']}..{r['pw']['leak_last_ms']}] "
+                     f"pc(cell) {r['pc']['leak_n']} [{r['pc']['leak_first_ms']}..{r['pc']['leak_last_ms']}]")
+    INFO["summary"]["switch"] = f"shell NetworkCallback {'works' if cb_ok else 'FAILS'}; rules {'chain 9' if rules else 'none (pre-13)'}; " + " ;; ".join(s)
+
+
+def x_bind():
+    wait_nets(True, True)
+    sp = [(p, v) for p in ("pa", "pw", "pc") for v in ("def", "wifi", "cell")]
+    out = []
+    if SDK[0] >= 33:
+        chain9_enable(True); chain9_rule("pw", 2)
+        s = snap("bind-c9-wifiblocked-state", sp, "Wi-Fi default; pw on chain 9 (dynamic 'block Wi-Fi' state), pc not denied ('block mobile' while on Wi-Fi)")
+        out.append(f"chain9 pw denied: pw def={s['probes']['pw:def']} wifi={s['probes']['pw:wifi']} cell={s['probes']['pw:cell']}; "
+                   f"pc (mobile-blocked app, not on chain while Wi-Fi) cell={s['probes']['pc:cell']}")
+        chain9_rule("pw", 0); chain9_enable(False)
+    ok, _ = metered_set("pc", True)
+    if ok:
+        s = snap("bind-metered-pc", sp, "pc metered deny")
+        out.append(f"metered pc: def={s['probes']['pc:def']} wifi={s['probes']['pc:wifi']} cell={s['probes']['pc:cell']}")
+        metered_set("pc", False)
+    s = snap("bind-cleanup", sp)
+    INFO["summary"]["bind"] = " ;; ".join(out) + f" ;; cleanup all open: {all(v.startswith('OPEN') for v in s['probes'].values())}"
+
+
+def x_other():
+    X = INFO["x"].setdefault("other", {})
+    wait_nets(True, True)
+    sm = []
+    # mobile_data_preferred_uids (S+): per-uid default network = cellular
+    X["mdpu_before"] = adb("settings get global mobile_data_preferred_uids")
+    adb(f"settings put global mobile_data_preferred_uids {UIDS['pw']}")
+    time.sleep(4)
+    X["mdpu_dumpsys"] = adb("dumpsys connectivity 2>/dev/null | grep -i -A3 -E 'preferred|MobileDataPreferredUids' | head -20")
+    s = snap("other-mdpu", [("pw", "def"), ("pa", "def"), ("pw", "wifi"), ("pw", "cell")], "mobile_data_preferred_uids=pw")
+    sm.append(f"mobile_data_preferred_uids=pw, both up: pw def={s['probes']['pw:def']} (pa def={s['probes']['pa:def']})")
+    adb("svc data disable"); time.sleep(8)
+    s = snap("other-mdpu-dataoff", [("pw", "def"), ("pa", "def")], "cellular off")
+    sm.append(f"cellular off: pw def={s['probes']['pw:def']}")
+    if SDK[0] >= 33:
+        chain9_enable(True)
+        adb("svc data enable"); wait_nets(True, True)
+        s = snap("other-mdpu-c9", [("pw", "def"), ("pw", "wifi"), ("pw", "cell")], "pw preferred-mobile; nothing on chain")
+    else:
+        adb("svc data enable"); wait_nets(True, True)
+    adb("settings delete global mobile_data_preferred_uids")
+    if SDK[0] >= 33:
+        chain9_enable(False)
+    time.sleep(3)
+    # setOemNetworkPreference: permission?
+    X["oem_pref"] = call(CM, "setOemNetworkPreference", "n", "n")[1]
+    sm.append(f"setOemNetworkPreference(null,null): {X['oem_pref'][-110:]}")
+    X["profile_pref"] = call(CM, "setProfileNetworkPreferences", "n", "n", "n")[1] if SDK[0] >= 33 else "-"
+    # LineageOS-style uid policy bits on AOSP
+    for bit, label in ((0x8000, "REJECT_WIFI(lineage)"), (0x10000, "REJECT_CELLULAR(lineage)")):
+        ok, line = call(NP, "setUidPolicy", f"i:{UIDS['pw']}", f"i:{bit}")
+        g = call(NP, "getUidPolicy", f"i:{UIDS['pw']}")[1]
+        s = snap(f"other-uidpolicy-{bit:x}", [("pw", "def"), ("pw", "wifi"), ("pw", "cell")], label)
+        sm.append(f"setUidPolicy(pw,{label}): {line[-60:]} get={g[-20:]} -> def={s['probes']['pw:def']} cell={s['probes']['pw:cell']}")
+        call(NP, "setUidPolicy", f"i:{UIDS['pw']}", "i:0")
+    # metered chains / data saver chain toggles
+    for ch in (10, 11, 12):
+        X[f"enable_chain{ch}"] = call(CM, "setFirewallChainEnabled", f"i:{ch}", "z:true")[1]
+    sm.append("setFirewallChainEnabled(10/11/12): " + "; ".join(X[f"enable_chain{c}"][-70:] for c in (10, 11, 12)))
+    for ch in (10, 11, 12):
+        call(CM, "setFirewallChainEnabled", f"i:{ch}", "z:false")
+    # restrict-background-blacklist on foreground pf
+    cmdv(f"cmd netpolicy add restrict-background-blacklist {UIDS['pf']}")
+    s1 = snap("other-rbb-bg", [("pf", "def"), ("pf", "cell")])
+    foreground(True)
+    s2 = snap("other-rbb-fg", [("pf", "def"), ("pf", "cell")])
+    foreground(False)
+    cmdv(f"cmd netpolicy remove restrict-background-blacklist {UIDS['pf']}")
+    sm.append(f"restrict-background-blacklist pf: background cell={s1['probes']['pf:cell']}, foreground cell={s2['probes']['pf:cell']}")
+    INFO["summary"]["other"] = " ;; ".join(sm)
+
+
+def reset():
+    log("RESET")
+    for c in ("settings delete global mobile_data_preferred_uids", "cmd netpolicy set restrict-background false",
+              "cmd connectivity airplane-mode disable", "svc data enable", "svc wifi enable"):
+        adb(c + " 2>&1")
+    ssid, _ = wifi_ssid()
+    adb(f"cmd netpolicy set metered-network {ssid} undefined 2>&1")
+    for pk in PROBES:
+        adb(f"cmd netpolicy remove restrict-background-blacklist {UIDS[pk]} 2>&1")
+        if SDK[0] >= 33:
+            call(CM, "setUidFirewallRule", "i:9", f"i:{UIDS[pk]}", "i:0")
+            call(CM, "updateMeteredNetworkDenyList", f"i:{UIDS[pk]}", "z:false")
+        if SDK[0] >= 35:
+            call(CM, "setUidFirewallRule", "i:12", f"i:{UIDS[pk]}", "i:0")
+        call(NP, "setUidPolicy", f"i:{UIDS[pk]}", "i:0")
+    if SDK[0] >= 33:
+        chain9_enable(False)
+    if INFO.get("mobile_data_always_on_before") not in (None, "null", "1"):
+        adb(f"settings put global mobile_data_always_on {INFO['mobile_data_always_on_before']}")
+    wait_nets(True, True, 60)
+    INFO["final"] = snap("final", [(p, v) for p in PROBES for v in ("def", "cell")])["probes"]
+
+
+EXPS = {"base": x_base, "metered": x_metered, "cut": x_cut, "switch": x_switch, "bind": x_bind, "other": x_other}
+try:
+    setup()
+    for e in A.exps.split(","):
+        e = e.strip()
+        if e not in EXPS:
+            continue
+        log(f"===== {e}")
+        try:
+            EXPS[e]()
+        except Exception:
+            import traceback
+            log(f"EXCEPTION in {e}: {traceback.format_exc()}")
+            INFO["summary"][e] = "EXCEPTION " + traceback.format_exc()[-400:]
+            INFO.setdefault("exceptions", {})[e] = traceback.format_exc()[-2000:]
+        save("running")
+    try:
+        reset()
+    except Exception:
+        import traceback
+        log("EXCEPTION in reset " + traceback.format_exc())
+    adb("logcat -d -b all > /data/local/tmp/nx/logcat.txt 2>/dev/null")
+    adbx(["pull", f"{D}/logcat.txt", os.path.join(OUT, "raw", "logcat.txt")], 120)
+    save("ok")
+except Exception:
+    import traceback
+    log("EXCEPTION " + traceback.format_exc())
+    INFO["exception"] = traceback.format_exc()[-1500:]
+    save("exception")
