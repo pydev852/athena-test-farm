@@ -2720,6 +2720,15 @@ def parse_loop(o):
     return [(int(m.group(1)), m.group(2), m.group(3)) for m in re.finditer(r"^L (\d+) (OPEN|BLOCKED|SENT) (\S+)", o, re.M)]
 
 
+def quota_check(step, res):
+    """every leak of the mobile-only app falls on a metered quota re-set by NPMS (AOSP window, not Athena's rule)"""
+    q = [d for r in res for d in r["pc"]["quota_ms"]]
+    if q:
+        check(step, "mobile-only leaks only within 500 ms of a metered quota re-set (bw_costly window)",
+              all(d is not None and abs(d) <= 500 for d in q), f"leak - nearest bandwidthRemoveInterfaceQuota: {q} ms",
+              expect="each leak next to a re-set")
+
+
 def switch_run(name, pattern, settle=30):
     """pw and pc connect every 25 ms on their default network while Wi-Fi follows pattern [(on, seconds)].
     Leak = pw open over Wi-Fi, pc open over cellular."""
@@ -2747,6 +2756,9 @@ def switch_run(name, pattern, settle=30):
     wifi_ips = {ip for ip, i in am.items() if i.startswith("wlan")}
     cell_ips = {ip for ip, i in am.items() if not i.startswith("wlan") and i != "lo"}
     L = {p: parse_loop(out.get(p, "")) for p in ("pw", "pc")}
+    # NPMS re-sets the metered interface quota (remove, then set) on network changes: bw_costly_<iface> is gone meanwhile
+    qo = adb("logcat -d -b main,system -v epoch -s netd:I 2>/dev/null | grep -F 'bandwidthRemoveInterfaceQuota'", 60)
+    quota = [int(float(m.group(1)) * 1000) for m in re.finditer(r"^\s*(\d+\.\d+)\s", qo, re.M)]
     res = []
     for i, (kind, tc) in enumerate(trans):
         if not tc:
@@ -2758,7 +2770,8 @@ def switch_run(name, pattern, settle=30):
             leak = [x for x in xs if x[1] == "OPEN" and x[2] in bad]
             good = [x for x in xs if x[1] == "OPEN" and x[2] not in bad]
             r[p] = {"n": len(xs), "leaks": len(leak), "leak_ms": [x[0] - tc for x in leak][:5], "open": len(good),
-                    "first_open_ms": good[0][0] - tc if good else None}
+                    "first_open_ms": good[0][0] - tc if good else None,
+                    "quota_ms": [min((x[0] - q for q in quota), key=abs) if quota else None for x in leak][:5]}
         res.append(r)
         log(f"SWITCH {name} {kind}: pw {r['pw']} | pc {r['pc']}")
     INFO.setdefault("switch", {})[name] = {"transitions": res, "attempts": {p: len(L[p]) for p in L}}
@@ -2774,8 +2787,9 @@ def sc_splitswitch():
     pw_leaks = sum(r["pw"]["leaks"] for r in res); pc_leaks = sum(r["pc"]["leaks"] for r in res)
     check("cycles", "Wi-Fi-only blocked app: 0 connects over Wi-Fi in 4 Wi-Fi arrivals", pw_leaks == 0 and res,
           f"{pw_leaks} leaks {[r['pw']['leak_ms'] for r in res if r['kind'] == 'wifi-on']}", expect="0 (watcher denies on Wi-Fi onAvailable)")
-    check("cycles", "mobile-only blocked app: 0 connects over cellular in 4 Wi-Fi losses", pc_leaks == 0 and res,
-          f"{pc_leaks} leaks {[r['pc']['leak_ms'] for r in res if r['kind'] == 'wifi-off']}", expect="0 (metered deny)")
+    check("cycles", "mobile-only blocked app: 0 connects over cellular in 4 Wi-Fi losses and arrivals", pc_leaks == 0 and res,
+          f"{pc_leaks} leaks {[(r['kind'], r['pc']['leak_ms']) for r in res if r['pc']['leaks']]}", expect="0 (metered deny)")
+    quota_check("cycles", res)
     ro = [r["pw"]["first_open_ms"] for r in res if r["kind"] == "wifi-off"]
     INFO["switch"]["cycles"]["pw_reopen_ms"] = ro
     check("cycles", f"Wi-Fi-only blocked app back on mobile data within {REOPEN_S} s after every Wi-Fi loss",
@@ -2786,6 +2800,7 @@ def sc_splitswitch():
     check("flap", "flapping Wi-Fi (6x off 3 s / on 3 s): 0 leaks of pw over Wi-Fi and pc over cellular",
           res and sum(r["pw"]["leaks"] + r["pc"]["leaks"] for r in res) == 0,
           f"pw {[r['pw']['leaks'] for r in res]} pc {[r['pc']['leaks'] for r in res]}", expect="0")
+    quota_check("flap", res)
     n = wait_nets(True, 90)
     split_snap("after-flap", n=n)
     # a Wi-Fi without internet next to mobile data: recorded (expected over-block of pw on mobile data, status line)
