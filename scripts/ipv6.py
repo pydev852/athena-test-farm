@@ -1069,6 +1069,8 @@ def sc_fire():
     s = "FIRE"
     if not net("dual", s) or not start_vpn():
         check(s, "VPN on dual stack", False, "", "SETUP"); return
+    # Blocked as far as ordinary connections go
+    check_blocked(s, 1)
     for k in ("udp4", "udp6", "tcp4", "tcp6"):
         ad = V6T if k[3] == "6" else V4T
         for app in ("pa", "pb"):
