@@ -319,6 +319,8 @@ def sc_apps():
 
     def fresh(step, name):
         UIDS["pn"] = pkg_uid(pn)
+        # Or Android itself keeps an app that is not open off the network
+        adb(f"dumpsys deviceidle whitelist +{pn}"); time.sleep(1)
         log(f"pn uid {UIDS['pn']} row {db_row('FarmN')}")
         return stopped(step, "pn", name)
 
