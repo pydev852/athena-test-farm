@@ -21,6 +21,8 @@ Scenarios
   REBOOT      start on boot: blocked again over both
   SWITCH      Wi-Fi <-> mobile data and between the Wi-Fi modes: no leak, allowed app back within 10 s
   TOGGLE      blocking in the app list works after a start in the app, kill -9, an update, Always-on and start on boot
+  TAPS        quick taps on the shield        REVOKE  another VPN app takes over
+  PORTALSET   "Use network DNS on captive portals" changed while the VPN runs
   DNS         a blocked name and an allowed one, to IPv4 and IPv6 DNS servers
   UDP         QUIC-like traffic and datagram sizes      BIG   1 GB download      MTU   1280 byte link
   LAN         local addresses of both families          UNISOC  Android's IPv6 refusal removed, as Unisoc's netd does
@@ -78,7 +80,7 @@ def save(status):
 def check(step, name, ok, detail="", kind=None):
     """PASS or FAIL; SETUP = the test could not be made; INFO = for the reader"""
     r = kind or ("PASS" if ok else "FAIL")
-    INFO["checks"].append({"step": step, "name": name, "result": r, "detail": str(detail)[:600], "t": round(time.time() - T0)})
+    INFO["checks"].append({"step": step, "name": name, "result": r, "detail": str(detail)[:2500], "t": round(time.time() - T0)})
     log(f"{r} {step} | {name} | {str(detail)[:400]}")
     save("running")
     return ok
@@ -767,24 +769,186 @@ def sc_switch():
     check_blocked(s, 1)
 
 
+TILE = "com.kin.athena.service.tiles.DnsQuickSettingsTile"
+
+
+def check_tile(step):
+    """the "DNS blocking" quick settings tile"""
+    def blocked():
+        r = cli(UIDS["pa"], [f"dns,198.18.0.1,t{int(time.time() * 1000)}.d99.v6t.test,1"])[0]
+        return None if not r["ok"] else not re.search(r"addrs=[0-9a-f]", r["detail"])
+    states = [blocked()]
+    for _ in range(2):
+        adb(f"cmd statusbar click-tile {PKG}/{TILE}")
+        time.sleep(5)
+        states.append(blocked())
+    check(step, "the DNS blocking tile turns blocking off and on again", states == [True, False, True], f"blocked: {states}")
+
+
+def shield_shown():
+    """what the shield shows: "off" is the theme's error red"""
+    adb(f"am start -W -n {PKG}/{ACT}", 60); time.sleep(3)
+    p = os.path.join(OUT, "ui", f"shield-{int(time.time())}.png")
+    with open(p, "wb") as f:
+        subprocess.run(["adb", "exec-out", "screencap", "-p"], stdout=f, timeout=30)
+    n = shield(uidump())
+    if not n:
+        return "no shield"
+    from PIL import Image
+    im = Image.open(p).convert("RGB")
+    x1, y1, x2, y2 = n["b"]
+    bg = im.getpixel((x1 + 2, y1 + 2))
+    px = [im.getpixel((x, y)) for x in range(x1, x2, 2) for y in range(y1, y2, 2)]
+    px = sorted((c for c in px if sum(abs(c[i] - bg[i]) for i in range(3)) > 60), key=lambda c: max(c) - min(c), reverse=True)
+    if not px:
+        return "flat"
+    top = px[:max(5, len(px) // 5)]
+    r, g, b = (sum(c[i] for c in top) // len(top) for i in range(3))
+    return f"{'off' if r > g + 50 and r > b + 30 and g < 120 else 'on'} rgb={r},{g},{b}"
+
+
+def shield(nodes):
+    W, H = 1080, 2400
+    m = re.search(r"(\d+)x(\d+)", adb("wm size"))
+    if m:
+        W, H = int(m.group(1)), int(m.group(2))
+    c = [n for n in nodes if n.get("clickable") == "true" and n.get("package") == PKG and n["b"][2] <= W * 0.35
+         and n["b"][1] >= H * 0.02 and n["b"][3] <= H * 0.2 and (n["b"][2] - n["b"][0]) < W * 0.3]
+    c.sort(key=lambda n: (n["b"][1], n["b"][0]))
+    return c[0] if c else None
+
+
+def sc_taps():
+    """quick taps on the shield: what it shows in the end is what the VPN does, and off stays off"""
+    s = "TAPS"
+    if not net("dual", s):
+        check(s, "dual-stack Wi-Fi", False, "", "SETUP"); return
+    stop_vpn()
+    start_vpn(ui=True)
+    adb(f"am start -W -n {PKG}/{ACT}", 60); time.sleep(3)
+    sh = shield(uidump())
+    on = shield_shown()
+    tap(sh, "shield")
+    time.sleep(1.5)
+    conf = find(uidump(), ["Confirm", "Disable"])
+    if not sh or not conf:
+        check(s, "shield and dialog found", False, "", "SETUP"); return
+    tap(find(uidump(), ["Cancel"]) or conf, "cancel")
+    time.sleep(2)
+    xy = lambda n: f"{(n['b'][0] + n['b'][2]) // 2} {(n['b'][1] + n['b'][3]) // 2}"
+    off_cmd, on_cmd = f"input tap {xy(sh)}; sleep {{p}}; input tap {xy(conf)}", f"input tap {xy(sh)}"
+    check(s, "shield colour while on", True, on, "INFO")
+    for pause in (0.8, 0.4):
+        for seq in ("off on off", "off on", "off on off on off"):
+            if not vpn_up():
+                start_vpn(ui=True)
+            adb(f"am start -W -n {PKG}/{ACT}", 60); time.sleep(3)
+            adb(f"; sleep {pause}; ".join((off_cmd if w == "off" else on_cmd).format(p=max(0.5, pause)) for w in seq.split()), 60)
+            name = f"{seq} ({pause} s apart)"
+            # It may take a moment, then it must not change by itself
+            time.sleep(12)
+            nodes = uidump()
+            if any("Disable Firewall" in (n.get("text") or "") for n in nodes):
+                tap(find(nodes, ["Cancel"]), "cancel"); time.sleep(2)
+            a = vpn_up(); time.sleep(10); b = vpn_up()
+            shown = shield_shown()
+            check(s, f"{name}: the shield shows what the VPN does", shown.startswith("on") == b and a == b, f"VPN {a} then {b}, shield {shown}")
+            if not b:
+                svc = adb(f"dumpsys activity services {PKG} | grep -E 'ServiceRecord.*VpnConnection'")
+                check(s, f"{name}: stopped for real", "VpnConnectionClient" not in svc and not tun(), f"{svc[:200]} tun {tun()}")
+    start_vpn(ui=True)
+
+
+def sc_revoke():
+    """another VPN app takes over"""
+    s = "REVOKE"
+    if not net("dual", s):
+        check(s, "dual-stack Wi-Fi", False, "", "SETUP"); return
+    stop_vpn()
+    start_vpn(ui=True)
+    build_dex("VpnPrepare", os.path.join(OUT, "prepare"), f"{D}/prep.dex")
+    o = root(f"CLASSPATH={D}/prep.dex app_process /system/bin VpnPrepare {PROBES['pa']}", 60)
+    down = wait_vpn(False, 15)
+    if not check(s, "Android took the VPN away", down, o, None if down else "SETUP"):
+        return
+    time.sleep(8)
+    check(s, "Athena does not fight for it", not vpn_up(), "")
+    check(s, "the shield shows off", not shield_shown().startswith("on"), shield_shown())
+    check(s, "apps have their internet back", probe(s, "pb", ("tcp4", "tcp6"))["tcp4"]["ok"], "")
+    adb(f"appops set {PKG} ACTIVATE_VPN allow")
+    root(f"CLASSPATH={D}/prep.dex app_process /system/bin VpnPrepare {PKG}", 60)
+    check(s, "Athena starts again", start_vpn(ui=True), tun())
+    check_blocked(s, 1)
+    check_ui(s + " after it", "dual")
+
+
+def sc_portalset():
+    """Filtering > "Use network DNS on captive portals" changed while the VPN runs"""
+    s = "PORTALSET"
+    adb(f"am force-stop {PKG}"); time.sleep(2)
+    v = {"useNetworkDns": False}  # with the network's DNS the switch is off
+    if A.settings:
+        v.update({k: x in ("1", "true") for k, x in (t.split("=") for t in A.settings.split(","))})
+    settings(v)
+    if not net("dual", s) or not start_vpn(ui=True):
+        check(s, "VPN on dual stack", False, "", "SETUP"); return
+    adb(f"am start -W -n {PKG}/{ACT}", 60); time.sleep(3)
+    pid = adb(f"pidof {PKG}")
+    adb("logcat -b crash -c")
+    W = int(re.search(r"(\d+)x", adb("wm size")).group(1))
+    gear = sorted((n for n in uidump() if n.get("clickable") == "true" and n["b"][0] >= W * 0.75 and n["b"][3] <= 500), key=lambda n: n["b"][1])
+    if gear:
+        tap(gear[0], "settings"); time.sleep(3)
+    n = find(uidump(), ["Filtering"])
+    if n:
+        tap(n, "Filtering"); time.sleep(3)
+    n = None
+    for _ in range(4):
+        nodes = uidump()
+        n = find(nodes, ["Use network DNS on captive portals"])
+        if n:
+            break
+        adb("input swipe 540 1700 540 900 400"); time.sleep(1.5)
+    if not n:
+        check(s, "the setting was found", False, [x.get("text") for x in nodes if x.get("text")][:20], "SETUP"); return
+    for i in range(3):
+        sw = sorted((x for x in uidump() if x.get("checkable") == "true"), key=lambda x: abs(x["b"][1] + x["b"][3] - n["b"][1] - n["b"][3]))
+        before = sw[0].get("checked") if sw else None
+        if sw:
+            tap(sw[0], "captive portal DNS switch"); time.sleep(4)
+        after = sorted((x for x in uidump() if x.get("checkable") == "true"), key=lambda x: abs(x["b"][1] + x["b"][3] - n["b"][1] - n["b"][3]))
+        crash = [l for l in adb("logcat -d -b crash").splitlines() if l.strip() and "beginning of" not in l]
+        check(s, f"change {i + 1}: Athena does not crash", adb(f"pidof {PKG}") == pid and not crash, f"switch {before} -> {after[0].get('checked') if after else None}, pid {pid} -> {adb(f'pidof {PKG}')} {[l[-160:] for l in crash[:4]]}")
+        if i == 0 and (not after or after[0].get("checked") == before) and not crash:
+            check(s, "the switch changed", False, "", "SETUP")
+        if crash:
+            break
+    check(s, "the VPN still runs", vpn_up(), tun())
+    adb("input keyevent KEYCODE_HOME")
+
+
 def sc_toggle():
     """blocking an app in the list has to work however the VPN was started"""
     s = "TOGGLE"
     if not net("dual", s):
         check(s, "dual-stack Wi-Fi", False, "", "SETUP"); return
     stop_vpn()
+    adb(f"cmd statusbar add-tile {PKG}/{TILE}")
     start_vpn(ui=True)
     check_ui(s + " started in the app", "dual")
+    check_tile(s + " started in the app")
     root(f"kill -9 $(pidof {PKG})")
     wait_vpn(False, 5)
     if check(s, "the VPN is back after kill -9", wait_vpn(True, 60)):
         time.sleep(8)
         check_ui(s + " restarted by Android after kill -9", "dual")
+        check_tile(s + " restarted by Android after kill -9")
     adbx(["install", "-r", A.apk], 200)
     wait_vpn(False, 5)
     if check(s, "the VPN is back after an update", wait_vpn(True, 90)):
         time.sleep(8)
         check_ui(s + " restarted after an update", "dual")
+        check_tile(s + " restarted after an update")
     for name, pkg in (("Always-on at boot", PKG), ("start on boot", "-")):
         o = always_on(pkg, 0)
         time.sleep(5)
@@ -796,6 +960,7 @@ def sc_toggle():
         if check(s, f"the VPN is back: {name}", wait_vpn(True, 150), o):
             time.sleep(15)
             check_ui(f"{s} {name}", "dual")
+            check_tile(f"{s} {name}")
     always_on("-", 0)
 
 
@@ -1081,7 +1246,7 @@ def main():
                 sc_life(sc)
             else:
                 {"LOCK": sc_lock, "REBOOT": sc_reboot, "SWITCH": sc_switch, "DNS": sc_dns, "UDP": sc_udp, "BIG": sc_big, "MTU": sc_mtu,
-                 "LAN": sc_lan, "TOGGLE": sc_toggle, "UNISOC": sc_unisoc, "SPEED": sc_speed}[sc]()
+                 "LAN": sc_lan, "TOGGLE": sc_toggle, "TAPS": sc_taps, "REVOKE": sc_revoke, "PORTALSET": sc_portalset, "UNISOC": sc_unisoc, "SPEED": sc_speed}[sc]()
         except Exception as ex:
             import traceback
             check(sc, "the scenario ran to its end", False, traceback.format_exc()[-500:], "SETUP")

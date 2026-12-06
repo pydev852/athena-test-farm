@@ -88,7 +88,7 @@ jobs:
       - name: Wi-Fi network (TAP, DHCP, router advertisements, NAT64, DNS, servers, tcpdump)
         run: |
           mkdir -p "$OUT/net"
-          sudo bash scripts/v6net.sh up > "$OUT/net/up.txt" 2>&1; tail -60 "$OUT/net/up.txt"
+          sudo bash scripts/v6net.sh up > "$OUT/net/up.txt" 2>&1; sudo apt-get install -y -qq python3-pil > /dev/null 2>&1; tail -60 "$OUT/net/up.txt"
           sudo nohup python3 -I scripts/v6srv.py "$PWD/$OUT/net" > "$OUT/net/v6srv.log" 2>&1 &
           sudo nohup tcpdump -i any -nn -tt -l -q 'dst portrange 20000-29999' >> "$OUT/net/wire.txt" 2> "$OUT/net/tcpdump.log" &
           # Mobile data: the emulator's user-mode network, seen before the runner redirects it
