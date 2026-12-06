@@ -24,6 +24,7 @@ Scenarios
   HELD        a blocked app's connections that are older than the VPN, or opened in the moment it starts
   REEST       the IPv6 switch tapped while the VPN runs (HELD_lock, REEST_lock: with "Block connections without VPN")
   DISC        SSDP, mDNS and broadcast answers from a LAN host      STORM  600 connects to a dead host beside normal traffic
+  FIRE        a blocked app that sends and closes the socket at once
   TAPS        quick taps on the shield        REVOKE  another VPN app takes over
   PORTALSET   "Use network DNS on captive portals" changed while the VPN runs
   DNS         a blocked name and an allowed one, to IPv4 and IPv6 DNS servers
@@ -1063,6 +1064,25 @@ def sc_storm():
     check(s, "the VPN runs", vpn_up(), "")
 
 
+def sc_fire():
+    """a blocked app that sends and closes the socket at once: Athena can't find out whose packet it is"""
+    s = "FIRE"
+    if not net("dual", s) or not start_vpn():
+        check(s, "VPN on dual stack", False, "", "SETUP"); return
+    for k in ("udp4", "udp6", "tcp4", "tcp6"):
+        ad = V6T if k[3] == "6" else V4T
+        for app in ("pa", "pb"):
+            p = port(s, app, "fire " + k)
+            r = cli(UIDS[app], [f"fire,{ad},{p},200,{k[:3]}"], 60)[0]
+            time.sleep(2)
+            w = wire([p])
+            d = f"{len(w)} packets on the wire of 200 tries; {r['detail']} {[x[1] for x in w[:1]]}"
+            if app == "pb":
+                check(s, f"blocked app, {k}: send and close at once", not w, d)
+            else:
+                check(s, f"allowed app, {k}: send and close at once", True, d, "INFO")
+
+
 def sc_held():
     """connections of a blocked app that are older than the VPN, or opened in the moment it starts"""
     s = "HELD"
@@ -1454,7 +1474,7 @@ def main():
                 sc_life(sc)
             else:
                 {"LOCK": sc_lock, "REBOOT": sc_reboot, "SWITCH": sc_switch, "DNS": sc_dns, "UDP": sc_udp, "BIG": sc_big, "MTU": sc_mtu,
-                 "LAN": sc_lan, "HELD": sc_held, "HELD_lock": lambda: lockdown(sc_held), "REEST": sc_reest, "REEST_lock": lambda: lockdown(sc_reest), "DISC": sc_disc, "STORM": sc_storm, "TOGGLE": sc_toggle, "TAPS": sc_taps, "REVOKE": sc_revoke, "PORTALSET": sc_portalset, "UNISOC": sc_unisoc, "SPEED": sc_speed}[sc]()
+                 "LAN": sc_lan, "FIRE": sc_fire, "HELD": sc_held, "HELD_lock": lambda: lockdown(sc_held), "REEST": sc_reest, "REEST_lock": lambda: lockdown(sc_reest), "DISC": sc_disc, "STORM": sc_storm, "TOGGLE": sc_toggle, "TAPS": sc_taps, "REVOKE": sc_revoke, "PORTALSET": sc_portalset, "UNISOC": sc_unisoc, "SPEED": sc_speed}[sc]()
         except Exception as ex:
             import traceback
             check(sc, "the scenario ran to its end", False, traceback.format_exc()[-500:], "SETUP")

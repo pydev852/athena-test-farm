@@ -17,6 +17,7 @@
 //   disc,<group>,<port>          a discovery question (SSDP, mDNS, broadcast): which answers come in 3 s
 //   slip,<addr>,<port>,<secs>,<tcp|udp>   opens connections as fast as it can, keeps those that open, and asks them at the end
 //   storm,<addr>,<port>,<count>,<secs>    that many connects at once, left hanging
+//   fire,<addr>,<port>,<count>,<tcp|udp>   sends (or connects) and closes the socket at once: nobody owns it any more
 //   loop,<addr>,<port>,<secs>,<tcp|udp> a try every 250 ms: "L <epoch ms> ok|fail <local>" lines
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -469,6 +470,30 @@ public class V6Cli {
                 Thread.sleep(Integer.parseInt(p[4]) * 1000L);
                 r.remote = to;
                 r.detail = "hanging=" + all.size() + " refused=" + bad;
+                break;
+            }
+            case "fire": {
+                r.remote = InetAddress.getByName(p[1]);
+                InetSocketAddress to = new InetSocketAddress(r.remote, Integer.parseInt(p[2]));
+                int n = Integer.parseInt(p[3]), sent = 0;
+                for (int i = 0; i < n; i++) {
+                    try {
+                        if (p[4].equals("udp")) {
+                            byte[] b = String.format("FIRE%08d", i).getBytes();
+                            try (DatagramSocket s = new DatagramSocket()) { s.send(new DatagramPacket(b, b.length, to)); }
+                        } else {
+                            java.nio.channels.SocketChannel c = java.nio.channels.SocketChannel.open();
+                            c.configureBlocking(false);
+                            c.connect(to);
+                            c.close();
+                        }
+                        sent++;
+                    } catch (Exception e) {
+                        r.detail = e + " ";
+                    }
+                    Thread.sleep(10);
+                }
+                r.detail += "sent=" + sent + "/" + n;
                 break;
             }
             case "hold": hold(r, InetAddress.getByName(p[1]), Integer.parseInt(p[2]), Integer.parseInt(p[3]), p[4].equals("udp")); break;
