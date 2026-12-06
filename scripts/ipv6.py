@@ -861,9 +861,10 @@ def sc_udp(s="UDP", mode="dual"):
         rs = cli(UIDS["pa"], [f"udp,{ad},{port(s, 'pa', f'udp{f} {z}')},{z}" for z in sizes], 60)
         res["sizes" + f] = {z: x["ok"] for z, x in zip(sizes, rs)}
         check(s, f"IPv{f} datagrams up to 1232 bytes", all(res["sizes" + f][z] for z in sizes[:4]), [x["detail"] for x in rs[:4]])
-        check(s, f"IPv{f} bigger datagrams", True, res["sizes" + f], "INFO")
-    if FORWARD:
-        check(s, "IPv6 carries every datagram size that IPv4 does", all(b or not a for a, b in zip(res["sizes4"].values(), res["sizes6"].values())), {"IPv4": res["sizes4"], "IPv6": res["sizes6"]})
+        direct = cli(UIDS["pv"], [f"udp,{ad},{port(s, 'pv', f'udp{f} {z}')},{z}" for z in sizes], 60)
+        direct = {z: x["ok"] for z, x in zip(sizes, direct)}
+        bad = [z for z in sizes if direct[z] and not res["sizes" + f][z]]
+        check(s, f"IPv{f} datagrams: every size that works without Athena", not bad, f"lost {bad}; without Athena {direct}; {[x['detail'][:60] for z, x in zip(sizes, rs) if z in bad]}")
     r = cli(UIDS["pb"], [f"quic,{ad},{port(s, 'pb', 'quic')},200,1200" for ad in (V4T, V6T)], 60)
     check(s, "blocked app: no QUIC-like traffic", not any(x["ok"] for x in r), [x["detail"][:80] for x in r])
 
@@ -1058,6 +1059,8 @@ def main():
         check("start", "dual-stack Wi-Fi", False, adb("ip addr; ip -6 route"), "SETUP")
         save("no Wi-Fi"); return 1
     adb("am wait-for-broadcast-idle", 120)
+    # A late BOOT_COMPLETED can have started its VPN already: the consent was given above
+    stop_vpn()
     check_control("start", "dual")
     if not setup_rules():
         check("start", "Athena starts and lists the probe apps", False, adb("dumpsys activity top | head -5"), "SETUP")
