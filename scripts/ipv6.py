@@ -943,12 +943,13 @@ def sc_portalset():
     if n:
         tap(n, "Filtering"); time.sleep(3)
     n = None
-    for _ in range(4):
+    for i in range(8):
         nodes = uidump()
         n = find(nodes, ["Use network DNS on captive portals"])
         if n:
             break
-        adb("input swipe 540 1700 540 900 400"); time.sleep(1.5)
+        # Up first: the page opens at the top, but the list can come in above it
+        adb("input swipe 540 800 540 1800 300" if i < 3 else "input swipe 540 1700 540 900 400"); time.sleep(1.5)
     if not n:
         check(s, "the setting was found", False, [x.get("text") for x in nodes if x.get("text")][:20], "SETUP"); return
     for i in range(3):
