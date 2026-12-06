@@ -149,6 +149,13 @@ def http(c, p):
             if not d:
                 return
             head += d
+            if head.startswith(b"ECHO"):
+                # A connection that stays open: everything comes back
+                c.settimeout(120)
+                while d:
+                    c.sendall(d)
+                    d = c.recv(65536)
+                return
         head, _, body = head.partition(b"\r\n\r\n")
         line = head.split(b"\r\n")[0].decode("ascii", "replace").split()
         u = urllib.parse.urlparse(line[1])

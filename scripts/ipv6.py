@@ -21,6 +21,7 @@ Scenarios
   REBOOT      start on boot: blocked again over both
   SWITCH      Wi-Fi <-> mobile data and between the Wi-Fi modes: no leak, allowed app back within 10 s
   TOGGLE      blocking in the app list works after a start in the app, kill -9, an update, Always-on and start on boot
+  HELD        a blocked app's connections that are older than the VPN, or opened in the moment it starts
   TAPS        quick taps on the shield        REVOKE  another VPN app takes over
   PORTALSET   "Use network DNS on captive portals" changed while the VPN runs
   DNS         a blocked name and an allowed one, to IPv4 and IPv6 DNS servers
@@ -937,6 +938,54 @@ def sc_portalset():
     adb("input keyevent KEYCODE_HOME")
 
 
+def sc_held():
+    """connections of a blocked app that are older than the VPN, or opened in the moment it starts"""
+    s = "HELD"
+    if not net("dual", s):
+        check(s, "dual-stack Wi-Fi", False, "", "SETUP"); return
+    kinds = ("udp4", "udp6", "tcp4", "tcp6")
+    for rep in range(2):
+        stop_vpn()
+        time.sleep(3)
+        hold = {k: port(s, "pb", "hold " + k) for k in kinds}
+        race = {k: port(s, "pb", "race " + k) for k in kinds}
+        ad = lambda k: V6T if k[3] == "6" else V4T
+        ops = [f"hold,{ad(k)},{p},45,{k[:3]}" for k, p in hold.items()] + [f"race,{ad(k)},{p},30,{k[:3]}" for k, p in race.items()]
+        path = os.path.join(OUT, "logs", f"held-{rep}.txt")
+        pr = subprocess.Popen(["adb", "shell", f"su {UIDS['pb']} sh -c {q(f'CLASSPATH={D}/v6cli.dex exec app_process /system/bin V6Cli ' + ' '.join(ops))}"],
+                              stdout=open(path, "w"), stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
+        skew = clock_skew()
+        time.sleep(8)
+        root(f"am startservice -n {PKG}/{CLIENT} -a com.kin.athena.START_VPN", 30)
+        up = wait_vpn(True, 20)
+        t = time.time()
+        try:
+            pr.wait(70)
+        except subprocess.TimeoutExpired:
+            pr.kill()
+        out = open(path, errors="replace").read()
+        if not up:
+            check(f"{s} {rep + 1}", "the VPN starts", False, "", "SETUP"); continue
+        for k, p in hold.items():
+            ev = [(int(a) / 1000 - skew, b == "ok", c) for a, b, c, d in re.findall(rf"H (\d+) (ok|fail) \S+ (\d+) ({p})\b", out)]
+            before, after = [e for e in ev if e[0] < t - 3], [e for e in ev if e[0] > t + 5]
+            w = wire([p], t + 5)
+            own = [x for x in w if before and f".{before[0][2]} > " in x[1]]
+            if not any(e[1] for e in before) or not after:
+                check(f"{s} {rep + 1}", f"{k} opened before the VPN", False, f"{len(before)} tries before, {len(after)} after", "SETUP"); continue
+            check(f"{s} {rep + 1}", f"{k} opened before the VPN is cut from 5 s after its start", not any(e[1] for e in after) and not w,
+                  f"{sum(e[1] for e in after)} of {len(after)} answered; {len(w)} packets on the wire, {len(own)} with the app's own port (around Athena), {len(w) - len(own)} with another (through Athena) {[x[1] for x in w[:1]]}")
+        for k, p in race.items():
+            m = re.search(rf"V6 {len(hold) + list(race).index(k)} (ok|fail) \d+ \S+ \S+ (.*)", out)
+            a = re.search(r"opened=(\d+) changed=(\d+) alive=(\d+)/(\d+) ports=(\S*)", m.group(2)) if m else None
+            w = wire([p], t + 5)
+            if not a or a.group(2) == "0":
+                check(f"{s} {rep + 1}", f"{k} opened while the VPN starts", False, m.group(0)[:200] if m else "no result", "SETUP"); continue
+            check(f"{s} {rep + 1}", f"{k} opened while the VPN starts is cut from 5 s after it", a.group(3) == "0" and not w,
+                  f"{a.group(3)} of the last {a.group(4)} still answered 15 s later; {len(w)} packets on the wire {[x[1] for x in w[:1]]}")
+    start_vpn()
+
+
 def sc_toggle():
     """blocking an app in the list has to work however the VPN was started"""
     s = "TOGGLE"
@@ -1257,7 +1306,7 @@ def main():
                 sc_life(sc)
             else:
                 {"LOCK": sc_lock, "REBOOT": sc_reboot, "SWITCH": sc_switch, "DNS": sc_dns, "UDP": sc_udp, "BIG": sc_big, "MTU": sc_mtu,
-                 "LAN": sc_lan, "TOGGLE": sc_toggle, "TAPS": sc_taps, "REVOKE": sc_revoke, "PORTALSET": sc_portalset, "UNISOC": sc_unisoc, "SPEED": sc_speed}[sc]()
+                 "LAN": sc_lan, "HELD": sc_held, "TOGGLE": sc_toggle, "TAPS": sc_taps, "REVOKE": sc_revoke, "PORTALSET": sc_portalset, "UNISOC": sc_unisoc, "SPEED": sc_speed}[sc]()
         except Exception as ex:
             import traceback
             check(sc, "the scenario ran to its end", False, traceback.format_exc()[-500:], "SETUP")

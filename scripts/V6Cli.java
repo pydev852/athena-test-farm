@@ -11,6 +11,9 @@
 //   dl,<addr>,<port>,<bytes>     download; crc32, speed, longest pause between reads
 //   ul,<addr>,<port>,<bytes>     upload; the crc32 the server saw
 //   quic,<addr>,<port>,<count>,<size>   that many datagrams in each direction, as a QUIC download
+//   hold,<addr>,<port>,<secs>,<tcp|udp>   one connection, a message every 250 ms: "H" lines, as for loop
+//   race,<addr>,<port>,<secs>,<tcp|udp>   opens a connection every 10 ms and keeps the last 60 as long as the address it gets
+//                                is the first one's; once it changes or opening fails, 15 s of messages on all it kept
 //   loop,<addr>,<port>,<secs>,<tcp|udp> a try every 250 ms: "L <epoch ms> ok|fail <local>" lines
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -224,6 +227,108 @@ public class V6Cli {
         r.detail = ok + "/" + n;
     }
 
+    /** A connection that is kept: UDP, or TCP to the server's echo. */
+    static class Kept {
+        final boolean udp;
+        DatagramSocket u;
+        Socket t;
+
+        Kept(InetAddress to, int port, boolean udp, int timeout) throws Exception {
+            this.udp = udp;
+            if (udp) {
+                u = new DatagramSocket();
+                u.connect(new InetSocketAddress(to, port));
+                u.setSoTimeout(timeout);
+            } else {
+                t = new Socket();
+                t.connect(new InetSocketAddress(to, port), timeout);
+                t.setSoTimeout(timeout);
+                t.setTcpNoDelay(true);
+            }
+        }
+
+        InetAddress local() { return udp ? u.getLocalAddress() : t.getLocalAddress(); }
+
+        int port() { return udp ? u.getLocalPort() : t.getLocalPort(); }
+
+        void ask(int n) throws Exception {
+            byte[] b = String.format("ECHO%08d", n).getBytes();
+            if (udp) {
+                u.send(new DatagramPacket(b, b.length));
+                DatagramPacket p = new DatagramPacket(new byte[100], 100);
+                u.receive(p);
+            } else {
+                t.getOutputStream().write(b);
+                byte[] a = new byte[12];
+                for (int i = 0, k; i < 12; i += k) if ((k = t.getInputStream().read(a, i, 12 - i)) < 0) throw new Exception("closed");
+            }
+        }
+
+        void close() {
+            try { if (udp) u.close(); else t.close(); } catch (Exception e) { /* gone already */ }
+        }
+    }
+
+    static void hold(Res r, InetAddress to, int port, int secs, boolean udp) throws Exception {
+        Kept k = new Kept(to, port, udp, 1000);
+        r.remote = to;
+        r.local = k.local();
+        int from = k.port(), ok = 0, n = 0;
+        long end = System.currentTimeMillis() + secs * 1000L;
+        while (System.currentTimeMillis() < end) {
+            long t = System.currentTimeMillis();
+            String res;
+            try {
+                k.ask(n);
+                res = "ok"; ok++;
+            } catch (Throwable e) {
+                res = "fail";
+            }
+            n++;
+            synchronized (System.out) { System.out.println("H " + t + " " + res + " " + a(r.local) + " " + from + " " + port); System.out.flush(); }
+            Thread.sleep(Math.max(20, 250 - (System.currentTimeMillis() - t)));
+        }
+        r.detail = ok + "/" + n;
+    }
+
+    static void race(Res r, InetAddress to, int port, int secs, boolean udp) throws Exception {
+        java.util.ArrayDeque<Kept> kept = new java.util.ArrayDeque<>();
+        long end = System.currentTimeMillis() + secs * 1000L, changed = 0;
+        InetAddress first = null;
+        int opened = 0;
+        while (System.currentTimeMillis() < end) {
+            try {
+                Kept k = new Kept(to, port, udp, 400);
+                if (first == null) first = k.local();
+                if (!k.local().equals(first)) { k.close(); changed = System.currentTimeMillis(); break; }
+                opened++;
+                kept.add(k);
+                if (kept.size() > 60) kept.removeFirst().close();
+            } catch (Exception e) {
+                if (first != null) { changed = System.currentTimeMillis(); break; }
+            }
+            Thread.sleep(10);
+        }
+        r.remote = to;
+        r.local = first;
+        int alive = 0;
+        StringBuilder ports = new StringBuilder();
+        long t0 = System.currentTimeMillis();
+        for (int round = 0; round < 15; round++) {
+            alive = 0;
+            ports.setLength(0);
+            for (Kept k : kept) {
+                boolean good = false;
+                try { if (udp) k.u.setSoTimeout(100); else k.t.setSoTimeout(100); k.ask(round); good = true; } catch (Exception e) { /* cut off */ }
+                if (good) { alive++; ports.append(k.port()).append(','); }
+            }
+            synchronized (System.out) { System.out.println("R " + System.currentTimeMillis() + " alive " + alive + "/" + kept.size() + " " + port); System.out.flush(); }
+            Thread.sleep(Math.max(10, 1000 * (round + 1) - (System.currentTimeMillis() - t0)));
+        }
+        r.detail = "opened=" + opened + " changed=" + changed + " alive=" + alive + "/" + kept.size() + " ports=" + ports;
+        if (changed == 0) throw new Exception("nothing changed: " + r.detail);
+    }
+
     static void run(Res r, String[] p) throws Exception {
         switch (p[0]) {
             case "tcp": tcp(r, InetAddress.getByName(p[1]), Integer.parseInt(p[2]), T); break;
@@ -296,6 +401,8 @@ public class V6Cli {
             case "dl": download(r, InetAddress.getByName(p[1]), Integer.parseInt(p[2]), Long.parseLong(p[3])); break;
             case "ul": upload(r, InetAddress.getByName(p[1]), Integer.parseInt(p[2]), Long.parseLong(p[3])); break;
             case "quic": quic(r, InetAddress.getByName(p[1]), Integer.parseInt(p[2]), Integer.parseInt(p[3]), Integer.parseInt(p[4])); break;
+            case "hold": hold(r, InetAddress.getByName(p[1]), Integer.parseInt(p[2]), Integer.parseInt(p[3]), p[4].equals("udp")); break;
+            case "race": race(r, InetAddress.getByName(p[1]), Integer.parseInt(p[2]), Integer.parseInt(p[3]), p[4].equals("udp")); break;
             case "loop": loop(r, InetAddress.getByName(p[1]), Integer.parseInt(p[2]), Integer.parseInt(p[3]), p[4].equals("udp")); break;
             default: throw new Exception("unknown op");
         }
