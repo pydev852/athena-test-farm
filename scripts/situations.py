@@ -13,6 +13,7 @@ Scenarios
   SETTINGS       switches changed while the VPN runs        TILE   what the quick settings tile shows
   CAST           searches, broadcasts and incoming connections on the Wi-Fi
   AUTOUPDATE     the blocklists' automatic update, turned off
+  LNP            Android 17: Athena without the local network permission
   GAMES          one UDP socket to many servers
   LOADKILL       the process dies on a busy phone           MEM    the phone runs out of memory
   CONFIG         clock, time zone, dark theme, font size, display size while the VPN runs
@@ -780,6 +781,28 @@ def sc_autoupdate():
     KILL(); wait_vpn(False, 5); wait_vpn(True, 60); time.sleep(12)
     w = work()
     check(s, "automatic update off and Athena's process restarted: still nothing planned", not w, w)
+
+
+def sc_lnp():
+    s = "LNP"
+    if not need(s):
+        return
+    perm = "android.permission.ACCESS_LOCAL_NETWORK"
+    for what in ("grant", "revoke"):
+        stop_vpn()
+        o = adb(f"pm {what} {PKG} {perm}")
+        start_vpn()
+        g = adb(f"dumpsys package {PKG} | grep -m2 'ACCESS_LOCAL_NETWORK: granted'")
+        works(f"{s} {what}")
+        r = lan_probe("pa")
+        check(f"{s} {what}", "allowed app reaches the local network", r["ok"], f"{r} | {g} {o}")
+    shield(); time.sleep(2)
+    check(s, "what Athena asks when it is opened", True, [n.get("text") for n in uidump() if n.get("text")][:12], "INFO")
+    shot("lnp")
+    adb("input keyevent KEYCODE_HOME")
+    stop_vpn()
+    adb(f"pm grant {PKG} {perm}")
+    start_vpn()
 
 
 def sc_games():
