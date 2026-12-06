@@ -858,13 +858,17 @@ def sc_udp(s="UDP", mode="dual"):
         res[f] = g
         check(s, f"IPv{f} QUIC-like traffic loses at most 2 %", g[0] >= g[1] * 0.98 and g[2] >= g[3] * 0.98, r)
         sizes = (1, 100, 1200, 1232, 1400, 1472, 2000, 4000, 8000)
-        rs = cli(UIDS["pa"], [f"udp,{ad},{port(s, 'pa', f'udp{f} {z}')},{z}" for z in sizes], 60)
-        res["sizes" + f] = {z: x["ok"] for z, x in zip(sizes, rs)}
-        check(s, f"IPv{f} datagrams up to 1232 bytes", all(res["sizes" + f][z] for z in sizes[:4]), [x["detail"] for x in rs[:4]])
-        direct = cli(UIDS["pv"], [f"udp,{ad},{port(s, 'pv', f'udp{f} {z}')},{z}" for z in sizes], 60)
-        direct = {z: x["ok"] for z, x in zip(sizes, direct)}
-        bad = [z for z in sizes if direct[z] and not res["sizes" + f][z]]
-        check(s, f"IPv{f} datagrams: every size that works without Athena", not bad, f"lost {bad}; without Athena {direct}; {[x['detail'][:60] for z, x in zip(sizes, rs) if z in bad]}")
+        pa, pv = [dict(zip(sizes, cli(UIDS[app], [f"udpn,{ad},{port(s, app, f'udp{f} {z}')},{z},5" for z in sizes], 90))) for app in ("pa", "pv")]
+        # A datagram over the path MTU may be lost once: Athena answers with Packet Too Big and the app's kernel fragments from then on
+        later = lambda r: r["detail"].split(": ")[-1].split()[2:] == ["echo"] * 4
+        show = {z: f"Athena {pa[z]['detail'][-70:]} | direct {pv[z]['detail'][-70:]}" for z in sizes}
+        bad = [z for z in sizes if later(pv[z]) and not later(pa[z])]
+        check(s, f"IPv{f} datagrams: every size that works without Athena, at most the first one lost", not bad, f"lost {bad} {show}")
+        check(s, f"IPv{f} datagrams up to 1232 bytes: not even the first one lost", all(pa[z]["detail"].count("echo") == 5 for z in sizes[:4]), [show[z] for z in sizes[:4]])
+        if f == "6":
+            # The same socket is gone; a new one to the same address must already know the MTU
+            one = cli(UIDS["pa"], [f"udpn,{ad},{port(s, 'pa', 'udp6 new')},2000,3"], 30)[0]
+            check(s, "IPv6: a new socket to the same address, and what the kernel knows", True, f"{one['detail']} | {adb(f'ip -6 route get {ad} uid ' + UIDS['pa'])} | {adb(f'ip -6 route show cache {ad}')}", "INFO")
     r = cli(UIDS["pb"], [f"quic,{ad},{port(s, 'pb', 'quic')},200,1200" for ad in (V4T, V6T)], 60)
     check(s, "blocked app: no QUIC-like traffic", not any(x["ok"] for x in r), [x["detail"][:80] for x in r])
 

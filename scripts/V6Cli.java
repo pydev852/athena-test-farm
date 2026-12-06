@@ -5,6 +5,7 @@
 //   host,<name>,<port>           the same by name: every address in the resolver's order, as an app does
 //   res,<name>                   resolve only
 //   udp,<addr>,<port>,<size>     one datagram to an echo server, up to three tries
+//   udpn,<addr>,<port>,<size>,<n>  n datagrams one after the other on one socket: what became of each
 //   udpc,<addr>,<port>           UDP connect() without sending: the address the route would use
 //   dns,<server>,<name>,<qtype>  query to port 53, the answer's addresses
 //   dl,<addr>,<port>,<bytes>     download; crc32, speed, longest pause between reads
@@ -252,6 +253,35 @@ public class V6Cli {
                 byte[] b = new byte[Integer.parseInt(p[3])];
                 for (int i = 0; i < b.length; i++) b[i] = (byte) (i * 7 + 1);
                 udp(r, InetAddress.getByName(p[1]), Integer.parseInt(p[2]), b, false, 3, 2000);
+                break;
+            }
+            case "udpn": {
+                byte[] b = new byte[Integer.parseInt(p[3])];
+                int n = Integer.parseInt(p[4]), ok = 0;
+                StringBuilder out = new StringBuilder();
+                r.remote = InetAddress.getByName(p[1]);
+                try (DatagramSocket s = new DatagramSocket()) {
+                    s.connect(new InetSocketAddress(r.remote, Integer.parseInt(p[2])));
+                    r.local = s.getLocalAddress();
+                    s.setSoTimeout(1500);
+                    for (int i = 0; i < n; i++) {
+                        String x;
+                        Arrays.fill(b, (byte) (i + 1));
+                        try {
+                            s.send(new DatagramPacket(b, b.length));
+                            DatagramPacket d = new DatagramPacket(new byte[65535], 65535);
+                            s.receive(d);
+                            x = Arrays.equals(Arrays.copyOf(d.getData(), d.getLength()), b) ? "echo" : "wrong" + d.getLength();
+                            if (x.equals("echo")) ok++;
+                        } catch (Exception e) {
+                            java.util.regex.Matcher m = java.util.regex.Pattern.compile("(sendto|recvfrom) failed: (E\\w+)").matcher(e.toString());
+                            x = m.find() ? m.group(1) + "-" + m.group(2) : e.getClass().getSimpleName();
+                        }
+                        out.append(x).append(' ');
+                    }
+                }
+                r.detail = ok + "/" + n + " " + out;
+                if (ok == 0) throw new Exception(r.detail);
                 break;
             }
             case "udpc":
