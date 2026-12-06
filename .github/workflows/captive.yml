@@ -34,6 +34,10 @@ on:
         description: 'JSON list of Athena/Android settings variants, one job each (captive.py --athena), e.g. ["", "dns=9.9.9.9", "bl=1", "aon=1", "lock=1", "pdns=off"]'
         default: '[""]'
 
+      ipv6:
+        description: "1: the portal Wi-Fi also has IPv6 (router advertisements), which the portal lets nothing out of"
+        default: ""
+
 permissions:
   contents: read
 
@@ -111,6 +115,18 @@ jobs:
             --cert "$RUNNER_TEMP/cp.pem" --key "$RUNNER_TEMP/cp.key" > "$OUT/portal/cpportal.log" 2>&1 &
           sleep 3; curl -s http://127.0.0.1:8099/state; echo
           sudo iptables -S | grep -E "CP_|tapcp"; sudo iptables -t nat -S | grep -E "CP_|MASQ"
+
+      - name: IPv6 on the portal network
+        if: inputs.mode != 'probe' && inputs.ipv6 == '1'
+        run: |
+          sudo apt-get install -y -qq radvd > /dev/null 2>&1
+          sudo systemctl stop radvd || true
+          sudo sysctl -qw net.ipv6.conf.all.disable_ipv6=0 net.ipv6.conf.tapcp.disable_ipv6=0 net.ipv6.conf.all.forwarding=1
+          sudo ip -6 addr add 2001:db8:77::1/64 dev tapcp nodad
+          printf 'interface tapcp { AdvSendAdvert on; MinRtrAdvInterval 5; MaxRtrAdvInterval 15; AdvDefaultLifetime 1800; prefix 2001:db8:77::/64 {}; };' | sudo tee /etc/radvd-cp.conf
+          sudo radvd -C /etc/radvd-cp.conf -p /run/radvd-cp.pid
+          sudo ip6tables -I FORWARD -i tapcp -j DROP
+          sleep 2; pgrep -a radvd
 
       - name: Prepare APK
         if: inputs.mode != 'probe'
