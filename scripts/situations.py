@@ -12,6 +12,8 @@ Scenarios
   AIR            airplane mode on and off       APPS        apps installed while "block new apps" is on
   SETTINGS       switches changed while the VPN runs        TILE   what the quick settings tile shows
   CAST           searches, broadcasts and incoming connections on the Wi-Fi
+  AUTOUPDATE     the blocklists' automatic update, turned off
+  GAMES          one UDP socket to many servers
   LOADKILL       the process dies on a busy phone           MEM    the phone runs out of memory
   CONFIG         clock, time zone, dark theme, font size, display size while the VPN runs
 """
@@ -245,7 +247,8 @@ def sc_othervpn():
     if not need(s):
         return
     log(adbx(["install", "-r", os.path.join(A.probes, "ov.apk")], 120)[-80:])
-    adb(f"appops set {OV} ACTIVATE_VPN allow")
+    # The allowlist: shell may start its service
+    adb(f"appops set {OV} ACTIVATE_VPN allow; dumpsys deviceidle whitelist +{OV}")
     before = adb(f"dumpsys notification --noredact | grep -c 'pkg={PKG} '")
     root(f"am startservice -n {OV}/.V")
     time.sleep(8)
@@ -311,7 +314,7 @@ def sc_apps():
     apk, pn = os.path.join(A.probes, "pn.apk"), "org.athenafarm.pn"
     stop_vpn()
     settings({"wiFiDefault": False, "cellularDefault": False})
-    start_vpn()
+    start_vpn(ui=True)
 
     def fresh(step, name):
         UIDS["pn"] = pkg_uid(pn)
@@ -321,16 +324,21 @@ def sc_apps():
     adbx(["install", "-r", apk], 120)
     time.sleep(5)
     fresh(s, "new apps blocked: an app installed while the VPN is on")
-    check(s, "an app allowed before stays allowed", works(s), "", "INFO")
     adbx(["uninstall", pn], 60)
     time.sleep(3)
     stop_vpn()
     adbx(["install", "-r", apk], 120)
     time.sleep(3)
-    start_vpn()
-    fresh(s, "new apps blocked: an app installed while Athena was off, then Athena started without opening it (boot, Always-on)")
-    adb(f"am start -W -n {PKG}/{ACT}"); time.sleep(10); adb("input keyevent KEYCODE_HOME")
-    fresh(s, "new apps blocked: the same after Athena was opened")
+    # As Android does after a reboot
+    log(root(f"am broadcast -a android.intent.action.BOOT_COMPLETED -f 0x20 -n {PKG}/com.kin.athena.data.service.BootReceiver"))
+    if check(s, "Athena starts as after a reboot", wait_vpn(True, 40), "", None if vpn_up() else "SETUP"):
+        time.sleep(10)
+        fresh(s, "new apps blocked: an app installed while Athena was off, then Athena started at boot")
+        adb(f"am start -W -n {PKG}/{ACT}"); time.sleep(12); shot("apps-list"); adb("input keyevent KEYCODE_HOME")
+        fresh(s, "new apps blocked: the same after Athena was opened (its list shows the app as blocked)")
+    stop_vpn()
+    start_vpn(ui=True)
+    fresh(s, "new apps blocked: the same after Athena was turned off and on")
     adbx(["uninstall", pn], 60)
     stop_vpn()
     settings({"wiFiDefault": True, "cellularDefault": True})
@@ -376,6 +384,8 @@ def sc_storage():
     s = "STORAGE"
     if not need(s):
         return
+    stop_vpn()
+    start_vpn(ui=True)
     adb("logcat -b crash -c")
     d = fill(); time.sleep(5); d = fill()
     FULL[0] = True
@@ -520,8 +530,10 @@ def sc_loadkill():
     back, n = [], 10
     try:
         for i in range(n):
-            # A start by the user, so the restart limit is fresh
-            start_vpn(8)
+            # A new start, so the limit of 3 restarts in 5 minutes is fresh
+            stop_vpn()
+            start_vpn(12)
+            adb("input keyevent KEYCODE_HOME")
             KILL()
             wait_vpn(False, 10)
             t = time.time()
@@ -660,9 +672,12 @@ def sc_tile():
         return [(n.get("text"), n.get("content-desc"), n.get("checked")) for n in nodes
                 if re.search(r"DNS|VPN required|Tap to enable", (n.get("text") or "") + (n.get("content-desc") or ""))]
 
-    adb(f"cmd statusbar add-tile {cmp}"); time.sleep(4)
+    old = adb("settings get secure sysui_qs_tiles")
+    adb(f"settings put secure sysui_qs_tiles 'custom({cmp}),wifi'"); time.sleep(6)
+    tile("first")
     v = tile("on")
     if not check(s, "the tile is there", bool(v), v, None if v else "SETUP"):
+        adb(f"settings put secure sysui_qs_tiles '{old}'")
         return
     check(s, "tile while the firewall is on", True, v, "INFO")
     for name in ("force-stopped", "off"):
@@ -672,7 +687,7 @@ def sc_tile():
         tile(name + "-first"); time.sleep(3)
         v = tile(name)
         check(s, f"firewall {name}: the tile does not say it blocks", not vpn_up() and "Active" not in str(v), v)
-    adb(f"cmd statusbar remove-tile {cmp}")
+    adb(f"settings put secure sysui_qs_tiles '{old}'")
     start_vpn()
 
 
@@ -734,6 +749,56 @@ def sc_cast():
     b = dict(zip(what, sit("pb", list(what.values()))))
     b.update(inbound("pb"))
     check(s, "blocked app on the local network", True, {k: v[0] for k, v in b.items()}, "INFO")
+
+
+def work():
+    """Athena's planned work: (state, interval in minutes)"""
+    p = os.path.join(OUT, "db", "work")
+    for f in ("", "-wal", "-shm"):
+        with open(p + f, "wb") as o:
+            subprocess.run(["adb", "exec-out", f"su 0 cat /data/data/{PKG}/no_backup/androidx.work.workdb{f}"], stdout=o, timeout=30)
+    c = sqlite3.connect(p)
+    return c.execute("SELECT state, interval_duration/60000, (SELECT group_concat(name) FROM WorkName n WHERE n.work_spec_id=w.id) FROM WorkSpec w WHERE state IN (0,1)").fetchall()
+
+
+def sc_autoupdate():
+    s = "AUTOUPDATE"
+    if not need(s):
+        return
+    check(s, "planned before Filtering was ever opened (the setting says every 1440 min)", all(x[1] in (0, 1440) for x in work()), work())
+    stop_vpn()
+    settings({"autoUpdateEnabled": False})
+    start_vpn()
+    if not open_settings("Filtering", "Set your own DNS server") and "Filtering" not in str([n.get("text") for n in uidump()]):
+        check(s, "Filtering opened", False, "", "SETUP"); return
+    time.sleep(4)
+    shot("filtering")
+    w = work()
+    if not check(s, "automatic update off: nothing planned", not w, w, None if not w else "SETUP"):
+        return
+    adb("input keyevent KEYCODE_HOME")
+    KILL(); wait_vpn(False, 5); wait_vpn(True, 60); time.sleep(12)
+    w = work()
+    check(s, "automatic update off and Athena's process restarted: still nothing planned", not w, w)
+
+
+def sc_games():
+    s = "GAMES"
+    if not need(s):
+        return
+    build_dex("SitCli", os.path.join(OUT, "sitdex"), f"{D}/sitcli.dex")
+
+    def fan(n):
+        base = Port.n + 1
+        Port.n += n
+        return sit("pa", [f"fan,{V4T},{base},{n}"])[0]
+
+    stop_vpn()
+    ctl = {n: fan(n) for n in (8, 16, 24, 48)}
+    start_vpn()
+    for n in ctl:
+        r = [fan(n) for _ in range(3)]
+        check(s, f"{n} servers asked at once from one socket: all answer", all(x[0] for x in r), f"{r}; without Athena {ctl[n]}", None if ctl[n][0] else "SETUP")
 
 
 def main():
