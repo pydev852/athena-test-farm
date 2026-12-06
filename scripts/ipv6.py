@@ -1089,7 +1089,7 @@ def sc_held():
             check(f"{s} {rep + 1}", "the VPN starts", False, "", "SETUP"); continue
         if lock:
             for j, (k, p) in enumerate(hold.items()):
-                m = re.search(rf"V6 {j} \\w+ \\d+ \\S+ \\S+ (.*)", out)
+                m = re.search(rf"V6 {j} \w+ \d+ \S+ \S+ (.*)", out)
                 w = wire([p])
                 check(f"{s} lockdown {rep + 1}", f"{k}: not one packet before, during and after the start", not w and bool(m), f"{len(w)} packets; {m.group(1)[:120] if m else 'no result'}")
             continue
