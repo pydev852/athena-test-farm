@@ -1,0 +1,173 @@
+name: ipv6
+
+# Athena's VPN on Wi-Fi networks with every mix of IPv4 and IPv6 (scripts/ipv6.py has the scenarios). The emulator's Wi-Fi is
+# a TAP of the runner (scripts/v6net.sh), the runner is the router, DNS server and internet (scripts/v6srv.py), and tcpdump
+# on the runner is the judge: one packet of a blocked app fails. One job per build x API x group.
+
+on:
+  workflow_dispatch:
+    inputs:
+      apk_tag:
+        description: "Release tag holding the APK to test"
+        default: "main-8b3d577-rel"
+      apk2_tag:
+        description: "SPEED only: release tag of the build to compare with"
+        default: ""
+      v6:
+        description: "What this build does with apps' IPv6: refuse or forward"
+        default: "refuse"
+      settings:
+        description: "Athena's boolean settings, e.g. useIpv6=1"
+        default: ""
+      api_levels:
+        description: "JSON list of emulator API levels (37 as 37.0)"
+        default: '["34"]'
+      groups:
+        description: "JSON list of scenario groups, one job each"
+        default: '["NET_dual,NET_v4,NET_v6,NET_dead", "START,KILL,UPDATE,LOCK,REBOOT", "SWITCH,DNS,UDP,LAN", "BIG,MTU,UNISOC"]'
+      sabotage:
+        description: "unblock: the blocked app is not blocked, the leak checks have to fail"
+        default: ""
+      reps:
+        description: "SPEED: rounds"
+        default: "5"
+      max_parallel:
+        description: "Maximum emulator jobs at once"
+        default: "6"
+
+permissions:
+  contents: read
+
+jobs:
+  setup:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.m.outputs.matrix }}
+    steps:
+      - id: m
+        env:
+          APIS: ${{ inputs.api_levels }}
+          GROUPS_JSON: ${{ inputs.groups }}
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json, os
+          inc = [{"api": str(a), "group": g, "gi": i} for a in json.loads(os.environ["APIS"]) for i, g in enumerate(json.loads(os.environ["GROUPS_JSON"]))]
+          assert 0 < len(inc) <= 40, len(inc)
+          print("matrix=" + json.dumps({"include": inc}))
+          PY
+
+  ipv6:
+    needs: setup
+    name: api${{ matrix.api }} ${{ matrix.group }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 110
+    strategy:
+      fail-fast: false
+      max-parallel: ${{ fromJSON(inputs.max_parallel) }}
+      matrix: ${{ fromJSON(needs.setup.outputs.matrix) }}
+    env:
+      OUT: out/api${{ matrix.api }}-g${{ matrix.gi }}
+      FARM_API: ${{ matrix.api }}
+      TAG: ${{ inputs.apk_tag }}
+      TAG2: ${{ inputs.apk2_tag }}
+      GROUP: ${{ matrix.group }}
+      V6: ${{ inputs.v6 }}
+      SETTINGS: ${{ inputs.settings }}
+      SABOTAGE: ${{ inputs.sabotage }}
+      REPS: ${{ inputs.reps }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+
+      - name: Wi-Fi network (TAP, DHCP, router advertisements, NAT64, DNS, servers, tcpdump)
+        run: |
+          mkdir -p "$OUT/net"
+          sudo bash scripts/v6net.sh up > "$OUT/net/up.txt" 2>&1; tail -60 "$OUT/net/up.txt"
+          sudo nohup python3 -I scripts/v6srv.py "$PWD/$OUT/net" > "$OUT/net/v6srv.log" 2>&1 &
+          sudo nohup tcpdump -i any -nn -tt -l -q 'dst portrange 20000-29999' > "$OUT/net/wire.txt" 2> "$OUT/net/tcpdump.log" &
+          sudo nohup tcpdump -i tapcp -nn -s 200 -C 60 -W 4 -Z root -w "$OUT/net/tap.pcap" 'icmp6 or icmp or port 53 or port 67 or (ip6 and not port 8080)' > /dev/null 2>&1 &
+          sudo bash scripts/v6net.sh mode dual
+          sleep 2; cat "$OUT/net/v6srv.log"; curl -s "http://192.168.77.1:8080/x"; curl -s "http://[2001:db8:77::1]:8080/x"; echo
+          ps aux | grep -E "radvd|dnsmasq|tayga|v6srv|tcpdump" | grep -v grep
+
+      - name: APKs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p apk apk2 probes
+          gh release download "$TAG" -R "$GITHUB_REPOSITORY" -p '*.apk' -D apk; mv apk/*.apk apk/app.apk
+          if [ -n "$TAG2" ]; then gh release download "$TAG2" -R "$GITHUB_REPOSITORY" -p '*.apk' -D apk2; mv apk2/*.apk apk2/app.apk; fi
+          sha256sum apk*/*.apk | tee "$OUT/apk.sha256"
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          JAR=$(ls -d "$ANDROID_HOME"/platforms/android-* | sort -V | tail -1)/android.jar
+          keytool -genkeypair -keystore p.jks -storepass android -keypass android -alias p -keyalg RSA -dname CN=probe -validity 3650 >/dev/null 2>&1
+          for x in pa:FarmA pb:FarmB pv:FarmV pu:FarmU; do
+            k=${x%:*}
+            printf '<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="org.athenafarm.%s" android:versionCode="1" android:versionName="1"><uses-sdk android:minSdkVersion="21" android:targetSdkVersion="34"/><uses-permission android:name="android.permission.INTERNET"/><application android:label="%s" android:hasCode="false"/></manifest>' "$k" "${x#*:}" > m.xml
+            "$BT/aapt2" link -o u.apk --manifest m.xml -I "$JAR"
+            "$BT/zipalign" -f 4 u.apk a.apk
+            "$BT/apksigner" sign --ks p.jks --ks-pass pass:android --out "probes/$k.apk" a.apk
+          done
+          ls -l probes
+
+      - name: Boot emulator (Wi-Fi on the TAP)
+        id: boot
+        timeout-minutes: 25
+        run: |
+          for i in 1 2; do
+            if bash scripts/cpemu.sh "${{ matrix.api }}" 900 "$OUT" -feature -WiFiPacketStream -wifi-tap tapcp; then echo "booted=1" >> "$GITHUB_OUTPUT"; exit 0; fi
+            pkill -f qemu-system || true; sleep 5
+          done
+          exit 1
+
+      - name: Scenarios
+        timeout-minutes: 80
+        run: |
+          python3 -I scripts/ipv6.py --apk apk/app.apk --apk2 "$([ -n "$TAG2" ] && echo apk2/app.apk)" --build "$TAG" --probes probes --out "$OUT" \
+            --scenarios "$GROUP" --v6 "$V6" --settings "$SETTINGS" --sabotage "$SABOTAGE" --reps "$REPS" \
+            --wire "$OUT/net/wire.txt" --dnslog "$OUT/net/dns.jsonl"
+
+      - name: Stop
+        if: always()
+        run: |
+          timeout 20 adb shell 'ip addr; ip -6 rule; ip -6 route show table all; dumpsys connectivity | head -80' > "$OUT/end.txt" 2>&1 || true
+          adb emu kill || true
+          sudo pkill tcpdump || true
+          sudo cp /run/v6net/*.log /run/v6net/*.conf "$OUT/net/" || true
+          sudo chmod -R a+rX out || true
+          gzip -f "$OUT"/net/wire.txt || true
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ipv6-api${{ matrix.api }}-g${{ matrix.gi }}
+          path: out/
+          if-no-files-found: warn
+
+  merge:
+    needs: ipv6
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: ipv6-*
+          path: all
+      - name: Merge results
+        run: |
+          mkdir -p merged
+          python3 -I scripts/v6merge.py all > merged/ipv6.md
+          cat merged/ipv6.md >> "$GITHUB_STEP_SUMMARY"
+          cat merged/ipv6.md
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ipv6-table
+          path: merged/
