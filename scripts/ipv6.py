@@ -277,7 +277,14 @@ def stop_vpn():
         if wait_vpn(False, 15):
             time.sleep(2)
     adb(f"am force-stop {PKG}")
-    return wait_vpn(False, 20)
+    down = wait_vpn(False, 20)
+    if FORWARD and RULES[0]:
+        # These stops are the harness's: IPv6 on again, and no deaths counted
+        settings({"allowIpv6": True}, drop=("ipv6Starts",))
+    return down
+
+
+RULES = [False]  # the rules and settings are written
 
 
 def pkg_uid(pkg):
@@ -338,7 +345,7 @@ def enc(n):
     return o + bytes([n])
 
 
-def settings(values):
+def settings(values, drop=()):
     """DataStore booleans; Athena stopped"""
     f = f"/data/data/{PKG}/files/datastore/settings.preferences_pb"
     b = subprocess.run(["adb", "exec-out", f"su 0 cat {f}"], capture_output=True, timeout=30).stdout
@@ -348,7 +355,7 @@ def settings(values):
             n, j = varint(b, i + 1)
             e = b[j:j + n]
             k, kj = varint(e, 1)
-            if e[kj:kj + k].decode() not in values:
+            if e[kj:kj + k].decode() not in values and e[kj:kj + k].decode() not in drop:
                 out += b[i:j + n]
             i = j + n
     except Exception:  # no file yet: "cat: ... No such file"
@@ -1402,6 +1409,7 @@ def setup_rules(with_settings=True):
     log("LIST " + root(f"chown -R {own} {fd} && restorecon -R {fd}; ls -l {fd} | head -12"))
     if A.settings and with_settings:
         settings({k: v in ("1", "true") for k, v in (t.split("=") for t in A.settings.split(","))})
+    RULES[0] = True
     ok = {r[0]: r for r in rows}
     return len(ok) == len(PROBES)
 
