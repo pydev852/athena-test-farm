@@ -806,12 +806,23 @@ def check_tile(step):
         # From a blocklist: the tile leaves the user's own domains alone
         r = cli(UIDS["pa"], ["dns,198.18.0.1,d98.v6t.test,1"])[0]
         return None if not r["ok"] else not re.search(r"addrs=[0-9a-f]", r["detail"])
-    states = [blocked()]
+    states, shown = [blocked()], []
     for _ in range(2):
-        adb(f"cmd statusbar click-tile {PKG}/{TILE}")
-        time.sleep(5)
+        adb("input keyevent KEYCODE_HOME; cmd statusbar expand-settings")
+        time.sleep(3)
+        n = [x for x in uidump() if re.search(r"\bDNS\b", (x.get("text") or "") + " " + (x.get("content-desc") or "")) and "systemui" in x.get("package", "")]
+        if not n:
+            adb("cmd statusbar collapse")
+            check(step, "the DNS blocking tile was found", False, "", "SETUP"); return
+        shown.append(n[0].get("content-desc") or n[0].get("text"))
+        tap(n[0], f"tile {shown[-1]}")
+        time.sleep(3)
+        n = [x for x in uidump() if re.search(r"\bDNS\b", (x.get("text") or "") + " " + (x.get("content-desc") or "")) and "systemui" in x.get("package", "")]
+        shown.append((n[0].get("content-desc") or n[0].get("text")) if n else "gone")
+        adb("cmd statusbar collapse")
+        time.sleep(3)
         states.append(blocked())
-    check(step, "the DNS blocking tile turns blocking off and on again", states == [True, False, True], f"blocked: {states}")
+    check(step, "the DNS blocking tile turns blocking off and on again", states == [True, False, True], f"blocked: {states}; the tile showed {shown}")
 
 
 def shield_shown():
@@ -1145,6 +1156,21 @@ def sc_held():
     start_vpn()
 
 
+def sc_tile():
+    """the tile after a start in the app and after a restart by Android"""
+    if not net("dual", "TILE"):
+        check("TILE", "dual-stack Wi-Fi", False, "", "SETUP"); return
+    stop_vpn()
+    adb(f"cmd statusbar add-tile {PKG}/{TILE}")
+    start_vpn(ui=True)
+    check_tile("TILE started in the app")
+    root(f"kill -9 $(pidof {PKG})")
+    wait_vpn(False, 5)
+    if check("TILE", "the VPN is back after kill -9", wait_vpn(True, 60)):
+        time.sleep(8)
+        check_tile("TILE restarted by Android after kill -9")
+
+
 def sc_toggle():
     """blocking an app in the list has to work however the VPN was started"""
     s = "TOGGLE"
@@ -1476,7 +1502,7 @@ def main():
                 sc_life(sc)
             else:
                 {"LOCK": sc_lock, "REBOOT": sc_reboot, "SWITCH": sc_switch, "DNS": sc_dns, "UDP": sc_udp, "BIG": sc_big, "MTU": sc_mtu,
-                 "LAN": sc_lan, "FIRE": sc_fire, "HELD": sc_held, "HELD_lock": lambda: lockdown(sc_held), "REEST": sc_reest, "REEST_lock": lambda: lockdown(sc_reest), "DISC": sc_disc, "STORM": sc_storm, "TOGGLE": sc_toggle, "TAPS": sc_taps, "REVOKE": sc_revoke, "PORTALSET": sc_portalset, "UNISOC": sc_unisoc, "SPEED": sc_speed}[sc]()
+                 "LAN": sc_lan, "FIRE": sc_fire, "HELD": sc_held, "HELD_lock": lambda: lockdown(sc_held), "REEST": sc_reest, "REEST_lock": lambda: lockdown(sc_reest), "DISC": sc_disc, "STORM": sc_storm, "TOGGLE": sc_toggle, "TILE": sc_tile, "TAPS": sc_taps, "REVOKE": sc_revoke, "PORTALSET": sc_portalset, "UNISOC": sc_unisoc, "SPEED": sc_speed}[sc]()
         except Exception as ex:
             import traceback
             check(sc, "the scenario ran to its end", False, traceback.format_exc()[-500:], "SETUP")
