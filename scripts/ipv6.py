@@ -1038,11 +1038,11 @@ def sc_storm():
         check(s, "VPN on dual stack", False, "", "SETUP"); return
     fams = "46" if FORWARD else "4"
     for f in fams:
-        dead = "2001:db8:100::dead" if f == "6" else "203.0.113.250"
+        dead, sp = "2001:db8:100::dead" if f == "6" else "203.0.113.250", port(s, "pu", "storm")
         L = Loops(s, "pa", 100, tuple(f"tcp{x}" for x in fams) + tuple(f"udp{x}" for x in fams))
         time.sleep(10)
         t = time.time()
-        pr = subprocess.Popen(["adb", "shell", f"su {UIDS['pu']} sh -c {q(f'ulimit -n 4096; CLASSPATH={D}/v6cli.dex exec app_process /system/bin V6Cli storm,{dead},{port(s, chr(112) + chr(117), chr(115))},600,50')}"],
+        pr = subprocess.Popen(["adb", "shell", f"su {UIDS['pu']} sh -c {q(f'ulimit -n 4096; CLASSPATH={D}/v6cli.dex exec app_process /system/bin V6Cli storm,{dead},{sp},600,50')}"],
                               stdout=open(os.path.join(OUT, "logs", f"storm{f}.txt"), "w"), stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
         time.sleep(60)
         L.stop()
