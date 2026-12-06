@@ -49,6 +49,7 @@ up)
 	nat iptables PREROUTING "-i nat64" 192.168.77.1
 	nat ip6tables PREROUTING "-i $T ! -d 2001:db8:64:64::/96" "[2001:db8:77::1]"
 	# Mobile data is the emulator's own user-mode network: its connections come from the runner itself
+	for p in tcp udp; do iptables -w -t raw -A OUTPUT -d 203.0.113.0/24 -p $p --dport 20000:29999 -j NFLOG --nflog-group 5; done
 	for p in tcp:8080 udp:9090; do iptables -w -t nat -A OUTPUT -d 203.0.113.0/24 -p ${p%:*} --dport 20000:29999 -j DNAT --to-destination 192.168.77.1:${p#*:}; done
 	iptables -w -t nat -A POSTROUTING -s 192.168.77.0/24 -o "$WAN" -j MASQUERADE
 	iptables -w -t nat -A POSTROUTING -s 192.168.255.0/24 -o "$WAN" -j MASQUERADE

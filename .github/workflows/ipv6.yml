@@ -90,7 +90,9 @@ jobs:
           mkdir -p "$OUT/net"
           sudo bash scripts/v6net.sh up > "$OUT/net/up.txt" 2>&1; tail -60 "$OUT/net/up.txt"
           sudo nohup python3 -I scripts/v6srv.py "$PWD/$OUT/net" > "$OUT/net/v6srv.log" 2>&1 &
-          sudo nohup tcpdump -i any -nn -tt -l -q 'dst portrange 20000-29999' > "$OUT/net/wire.txt" 2> "$OUT/net/tcpdump.log" &
+          sudo nohup tcpdump -i any -nn -tt -l -q 'dst portrange 20000-29999' >> "$OUT/net/wire.txt" 2> "$OUT/net/tcpdump.log" &
+          # Mobile data: the emulator's user-mode network, seen before the runner redirects it
+          sudo nohup tcpdump -i nflog:5 -nn -tt -l -q >> "$OUT/net/wire.txt" 2> "$OUT/net/tcpdump-mobile.log" &
           sudo nohup tcpdump -i tapcp -nn -s 200 -C 60 -W 4 -Z root -w "$OUT/net/tap.pcap" 'icmp6 or icmp or port 53 or port 67 or (ip6 and not port 8080)' > /dev/null 2>&1 &
           sudo bash scripts/v6net.sh mode dual
           sleep 2; cat "$OUT/net/v6srv.log"; curl -s "http://192.168.77.1:8080/x"; curl -s "http://[2001:db8:77::1]:8080/x"; echo

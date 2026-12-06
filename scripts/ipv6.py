@@ -403,7 +403,8 @@ def wire(ports, t0=0):
                 break
             WIRE_POS[0] = f.tell()
             m = re.match(r"(\d+\.\d+) .*? > \S+?\.(2\d{4}): ", l)
-            if m:
+            # Out: the runner's own packets to the phone, whose ephemeral port may look like one of ours
+            if m and " Out " not in l:
                 WIRE.setdefault(int(m.group(2)), []).append((float(m.group(1)), l.strip()))
     return [x for p in ports for x in WIRE.get(p, []) if x[0] >= t0]
 
@@ -505,7 +506,7 @@ def check_bypass(step, mode):
     check(step, "app that bypasses the VPN uses the Wi-Fi directly", ok, {k: (v["ok"], v["local"]) for k, v in r.items()})
 
 
-def ui_toggle(label):
+def ui_toggle(label, quick=False):
     """taps the Wi-Fi icon of that app in Athena's list; the time of the tap"""
     adb(f"am start -W -n {PKG}/{ACT}", 60)
     time.sleep(3)
@@ -520,8 +521,9 @@ def ui_toggle(label):
             continue
         icons = [n for n in nodes if rows and n.get("content-desc") == "WiFi" and abs((n["b"][1] + n["b"][3]) - (rows[0]["b"][1] + rows[0]["b"][3])) < 200]
         if icons:
-            tap(icons[0], f"Wi-Fi icon of {label}")
             t = time.time()
+            tap(icons[0], f"Wi-Fi icon of {label}")
+            time.sleep(0 if quick else 3)
             adb("input keyevent KEYCODE_HOME")
             return t
         time.sleep(2)
