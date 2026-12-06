@@ -22,6 +22,8 @@ Scenarios
   SWITCH      Wi-Fi <-> mobile data and between the Wi-Fi modes: no leak, allowed app back within 10 s
   TOGGLE      blocking in the app list works after a start in the app, kill -9, an update, Always-on and start on boot
   HELD        a blocked app's connections that are older than the VPN, or opened in the moment it starts
+  REEST       the IPv6 switch tapped while the VPN runs (HELD_lock, REEST_lock: with "Block connections without VPN")
+  DISC        SSDP, mDNS and broadcast answers from a LAN host      STORM  600 connects to a dead host beside normal traffic
   TAPS        quick taps on the shield        REVOKE  another VPN app takes over
   PORTALSET   "Use network DNS on captive portals" changed while the VPN runs
   DNS         a blocked name and an allowed one, to IPv4 and IPv6 DNS servers
@@ -55,7 +57,7 @@ D = "/data/local/tmp/v6"
 ACT = "com.kin.athena.presentation.MainActivity"
 CLIENT = "com.kin.athena.service.vpn.service.VpnConnectionClient"
 PROBES = {k: f"org.athenafarm.{k}" for k in ("pa", "pb", "pv", "pu")}
-CAPS = {"dual": (1, 1), "v4": (1, 0), "v6": (1, 1), "dead": (1, 0), "mtu": (1, 1)}  # what works without Athena
+CAPS = {"v6dns": (1, 1), "dual": (1, 1), "v4": (1, 0), "v6": (1, 1), "dead": (1, 0), "mtu": (1, 1)}  # what works without Athena
 T0 = time.time()
 TL = open(os.path.join(OUT, "timeline.txt"), "a")
 INFO = {"build": A.build, "api": os.environ.get("FARM_API"), "gh_run": os.environ.get("GITHUB_RUN_ID"), "v6": A.v6,
@@ -148,7 +150,7 @@ def net(mode, why=""):
     """the Wi-Fi in this mode, connected. True once the phone has the addresses it should and Android checked it"""
     host(f"sudo bash {HERE}/v6net.sh mode {mode}")
     adb("svc wifi disable"); time.sleep(3); adb("svc wifi enable")
-    want4, want6 = mode != "v6", mode != "v4"
+    want4, want6 = mode not in ("v6", "v6dns"), mode != "v4"
     t = time.time()
     while time.time() - t < 90:
         a = addrs("wlan0")
@@ -600,6 +602,13 @@ def sc_net(mode):
     check_allowed(s, mode)
     check_blocked(s)
     check_bypass(s, mode)
+    if mode in ("v6", "v6dns"):
+        t0 = time.time()
+        u = f"n{int(t0)}"
+        r = cli(UIDS["pa"], [f"res,{u}.d55.v6t.test", f"dns,198.18.0.1,{u}x.d55.v6t.test,28"])
+        seen = [e.get("peer", "") for e in dns_seen(u, t0)]
+        check(s, "names resolve on an IPv6-only network", all(x["ok"] for x in r), r)
+        check(s, "Athena asks the network's IPv6 DNS server", any(":" in x for x in seen), f"asked from {seen}", None if FORWARD or mode == "v6dns" else "INFO")
     check_ui(s + " UI", mode)
 
 
@@ -936,6 +945,114 @@ def sc_portalset():
             break
     check(s, "the VPN still runs", vpn_up(), tun())
     adb("input keyevent KEYCODE_HOME")
+
+
+def ui_setting(page, title):
+    """taps a switch in Athena's settings; its state before and after"""
+    adb(f"am start -W -n {PKG}/{ACT}", 60); time.sleep(2.5)
+    W = int(re.search(r"(\d+)x", adb("wm size")).group(1))
+    for _ in range(3):
+        if find(uidump(), [title]):
+            break
+        if find(uidump(), [page]):
+            tap(find(uidump(), [page]), page); time.sleep(2); continue
+        gear = sorted((n for n in uidump() if n.get("clickable") == "true" and n["b"][0] >= W * 0.75 and n["b"][3] <= 500), key=lambda n: n["b"][1])
+        if gear:
+            tap(gear[0], "settings"); time.sleep(2.5)
+    def sw():
+        nodes = uidump()
+        n = find(nodes, [title])
+        c = [x for x in nodes if x.get("checkable") == "true"]
+        return min(c, key=lambda x: abs(x["b"][1] + x["b"][3] - n["b"][1] - n["b"][3])) if n and c else None
+    a = sw()
+    if not a:
+        return None, None, None
+    tap(a, title)
+    t = time.time()
+    time.sleep(5)
+    b = sw()
+    return a.get("checked"), b.get("checked") if b else None, t
+
+
+def sc_reest():
+    """the IPv6 switch tapped while the VPN runs: nothing of a blocked app may slip out while the tun changes"""
+    s = "REEST"
+    if not net("dual", s) or not start_vpn(ui=True):
+        check(s, "VPN on dual stack", False, "", "SETUP"); return
+    lock = "prohibit" in adb("ip -6 rule")
+    for i in range(4):
+        kinds = ("tcp4", "tcp6", "udp4", "udp6")
+        ps = {k: port(s, "pb", "slip " + k) for k in kinds}
+        ops = [f"slip,{V6T if k[3] == '6' else V4T},{p},40,{k[:3]}" for k, p in ps.items()]
+        path = os.path.join(OUT, "logs", f"reest-{i}-{int(time.time())}.txt")
+        pr = subprocess.Popen(["adb", "shell", f"su {UIDS['pb']} sh -c {q(f'CLASSPATH={D}/v6cli.dex exec app_process /system/bin V6Cli ' + ' '.join(ops))}"],
+                              stdout=open(path, "w"), stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
+        time.sleep(3)
+        before, after, t = ui_setting("Network", "IPv6")
+        try:
+            pr.wait(60)
+        except subprocess.TimeoutExpired:
+            pr.kill()
+        n = f"{s}{' lockdown' if lock else ''} {i + 1} ({before} -> {after})"
+        if after in (None, before):
+            check(n, "the IPv6 switch changed", False, "", "SETUP"); return
+        out = open(path, errors="replace").read()
+        for j, (k, p) in enumerate(ps.items()):
+            m = re.search(rf"V6 {j} (ok|fail) \d+ \S+ \S+ (.*)", out)
+            w = wire([p])
+            check(n, f"{k}: nothing slips out", not w and bool(m), f"{len(w)} packets over {w[-1][0] - w[0][0] if w else 0:.2f} s, first {w[0][0] - t if w else 0:.2f} s after the tap; {m.group(2)[:200] if m else 'no result'}")
+        adb("input keyevent KEYCODE_HOME")
+        check(n, "the VPN runs", vpn_up(), tun())
+
+
+def lockdown(f):
+    """a scenario under "Block connections without VPN" """
+    always_on(PKG, 1)
+    time.sleep(5)
+    start_vpn(ui=True)
+    ok = "prohibit" in adb("ip -6 rule")
+    if check(f.__name__ + " lockdown", "lockdown is set", ok, "", None if ok else "SETUP"):
+        f()
+    always_on("-", 0)
+    time.sleep(5)
+    start_vpn(ui=True)
+
+
+def sc_disc():
+    """LAN discovery: the answers come from the host, not from the group asked"""
+    s = "DISC"
+    if not net("dual", s) or not start_vpn():
+        check(s, "VPN on dual stack", False, "", "SETUP"); return
+    to = {"SSDP": ("239.255.255.250", 1900), "mDNS": ("224.0.0.251", 5353), "broadcast": ("192.168.77.255", 9999), "255.255.255.255": ("255.255.255.255", 9999)}
+    res = {app: dict(zip(to, cli(UIDS[app], [f"disc,{a},{p}" for a, p in to.values()]))) for app in ("pv", "pa", "pb")}
+    for k in to:
+        c, r = res["pv"][k], res["pa"][k]
+        check(s, f"{k}: an allowed app gets the answers it gets without Athena", r["ok"] and r["detail"] == c["detail"], f"with {r['detail'][:120]} | without {c['detail'][:120]}", None if c["ok"] else "SETUP")
+        check(s, f"{k}: blocked app", True, res["pb"][k]["detail"][:120], "INFO")
+
+
+def sc_storm():
+    """hundreds of connects to a dead host must not stop the rest"""
+    s = "STORM"
+    if not net("dual", s) or not start_vpn():
+        check(s, "VPN on dual stack", False, "", "SETUP"); return
+    fams = "46" if FORWARD else "4"
+    for f in fams:
+        dead = "2001:db8:100::dead" if f == "6" else "203.0.113.250"
+        L = Loops(s, "pa", 100, tuple(f"tcp{x}" for x in fams) + tuple(f"udp{x}" for x in fams))
+        time.sleep(10)
+        t = time.time()
+        pr = subprocess.Popen(["adb", "shell", f"su {UIDS['pu']} sh -c {q(f'ulimit -n 4096; CLASSPATH={D}/v6cli.dex exec app_process /system/bin V6Cli storm,{dead},{port(s, chr(112) + chr(117), chr(115))},600,50')}"],
+                              stdout=open(os.path.join(OUT, "logs", f"storm{f}.txt"), "w"), stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
+        time.sleep(60)
+        L.stop()
+        pr.kill()
+        st = open(os.path.join(OUT, "logs", f"storm{f}.txt")).read()[-200:].strip()
+        for k in L.kinds:
+            ev = [e for e in L.events(k) if t + 3 < e[0] < t + 50]
+            ok = sum(e[1] for e in ev)
+            check(s, f"600 hanging IPv{f} connects: {k} of another app works on", len(ev) > 50 and ok >= len(ev) * 0.98, f"{ok} of {len(ev)}; storm {st}")
+    check(s, "the VPN runs", vpn_up(), "")
 
 
 def sc_held():
@@ -1306,7 +1423,7 @@ def main():
                 sc_life(sc)
             else:
                 {"LOCK": sc_lock, "REBOOT": sc_reboot, "SWITCH": sc_switch, "DNS": sc_dns, "UDP": sc_udp, "BIG": sc_big, "MTU": sc_mtu,
-                 "LAN": sc_lan, "HELD": sc_held, "TOGGLE": sc_toggle, "TAPS": sc_taps, "REVOKE": sc_revoke, "PORTALSET": sc_portalset, "UNISOC": sc_unisoc, "SPEED": sc_speed}[sc]()
+                 "LAN": sc_lan, "HELD": sc_held, "HELD_lock": lambda: lockdown(sc_held), "REEST": sc_reest, "REEST_lock": lambda: lockdown(sc_reest), "DISC": sc_disc, "STORM": sc_storm, "TOGGLE": sc_toggle, "TAPS": sc_taps, "REVOKE": sc_revoke, "PORTALSET": sc_portalset, "UNISOC": sc_unisoc, "SPEED": sc_speed}[sc]()
         except Exception as ex:
             import traceback
             check(sc, "the scenario ran to its end", False, traceback.format_exc()[-500:], "SETUP")

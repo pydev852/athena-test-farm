@@ -14,6 +14,9 @@
 //   hold,<addr>,<port>,<secs>,<tcp|udp>   one connection, a message every 250 ms: "H" lines, as for loop
 //   race,<addr>,<port>,<secs>,<tcp|udp>   opens a connection every 10 ms and keeps the last 60 as long as the address it gets
 //                                is the first one's; once it changes or opening fails, 15 s of messages on all it kept
+//   disc,<group>,<port>          a discovery question (SSDP, mDNS, broadcast): which answers come in 3 s
+//   slip,<addr>,<port>,<secs>,<tcp|udp>   opens connections as fast as it can, keeps those that open, and asks them at the end
+//   storm,<addr>,<port>,<count>,<secs>    that many connects at once, left hanging
 //   loop,<addr>,<port>,<secs>,<tcp|udp> a try every 250 ms: "L <epoch ms> ok|fail <local>" lines
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -401,6 +404,73 @@ public class V6Cli {
             case "dl": download(r, InetAddress.getByName(p[1]), Integer.parseInt(p[2]), Long.parseLong(p[3])); break;
             case "ul": upload(r, InetAddress.getByName(p[1]), Integer.parseInt(p[2]), Long.parseLong(p[3])); break;
             case "quic": quic(r, InetAddress.getByName(p[1]), Integer.parseInt(p[2]), Integer.parseInt(p[3]), Integer.parseInt(p[4])); break;
+            case "disc": {
+                r.remote = InetAddress.getByName(p[1]);
+                try (java.net.MulticastSocket s = new java.net.MulticastSocket()) {
+                    s.setBroadcast(true);
+                    byte[] b = ("M-SEARCH " + p[2]).getBytes();
+                    s.send(new DatagramPacket(b, b.length, r.remote, Integer.parseInt(p[2])));
+                    java.util.TreeSet<String> got = new java.util.TreeSet<>();
+                    long end = System.currentTimeMillis() + 3000;
+                    while (System.currentTimeMillis() < end) {
+                        s.setSoTimeout((int) Math.max(1, end - System.currentTimeMillis()));
+                        DatagramPacket d = new DatagramPacket(new byte[200], 200);
+                        try { s.receive(d); } catch (java.net.SocketTimeoutException e) { break; }
+                        got.add(new String(d.getData(), 0, Math.min(5, d.getLength())).trim() + "@" + a(d.getAddress()));
+                    }
+                    r.detail = got.toString();
+                    if (got.isEmpty()) throw new Exception("no answer");
+                }
+                break;
+            }
+            case "slip": {
+                InetAddress to = InetAddress.getByName(p[1]);
+                int port = Integer.parseInt(p[2]), n = 0, alive = 0;
+                boolean udp = p[4].equals("udp");
+                long end = System.currentTimeMillis() + Integer.parseInt(p[3]) * 1000L;
+                java.util.ArrayList<Kept> kept = new java.util.ArrayList<>();
+                while (System.currentTimeMillis() < end) {
+                    n++;
+                    Kept k = null;
+                    try {
+                        k = new Kept(to, port, udp, 60);
+                        // A UDP socket opens without a packet: only an answer counts
+                        if (udp) k.ask(n);
+                        if (kept.size() < 200) kept.add(k); else k.close();
+                    } catch (Exception e) {
+                        if (k != null) k.close();
+                    }
+                    Thread.sleep(2);
+                }
+                StringBuilder s = new StringBuilder();
+                for (Kept k : kept) {
+                    s.append(a(k.local())).append(':').append(k.port());
+                    try { if (udp) k.u.setSoTimeout(500); else k.t.setSoTimeout(500); k.ask(1); alive++; s.append("(alive)"); } catch (Exception e) { /* cut off */ }
+                    s.append(' ');
+                }
+                r.remote = to;
+                r.detail = "tries=" + n + " opened=" + kept.size() + " alive=" + alive + " " + s.substring(0, Math.min(300, s.length()));
+                break;
+            }
+            case "storm": {
+                InetAddress to = InetAddress.getByName(p[1]);
+                java.util.ArrayList<java.nio.channels.SocketChannel> all = new java.util.ArrayList<>();
+                int bad = 0;
+                for (int i = 0; i < Integer.parseInt(p[3]); i++) {
+                    try {
+                        java.nio.channels.SocketChannel c = java.nio.channels.SocketChannel.open();
+                        c.configureBlocking(false);
+                        c.connect(new InetSocketAddress(to, Integer.parseInt(p[2])));
+                        all.add(c);
+                    } catch (Exception e) {
+                        bad++;
+                    }
+                }
+                Thread.sleep(Integer.parseInt(p[4]) * 1000L);
+                r.remote = to;
+                r.detail = "hanging=" + all.size() + " refused=" + bad;
+                break;
+            }
             case "hold": hold(r, InetAddress.getByName(p[1]), Integer.parseInt(p[2]), Integer.parseInt(p[3]), p[4].equals("udp")); break;
             case "race": race(r, InetAddress.getByName(p[1]), Integer.parseInt(p[2]), Integer.parseInt(p[3]), p[4].equals("udp")); break;
             case "loop": loop(r, InetAddress.getByName(p[1]), Integer.parseInt(p[2]), Integer.parseInt(p[3]), p[4].equals("udp")); break;

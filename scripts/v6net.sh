@@ -5,7 +5,7 @@
 #   dual  DHCPv4 + router advertisements          v4    DHCPv4 only
 #   v6    router advertisements only, with DNS64 and NAT64 (tayga, 2001:db8:64:64::/96)
 #   dead  like dual, but every IPv6 packet from the phone except neighbour discovery is dropped without an answer
-#   mtu   like dual, with a 1280 byte link
+#   mtu   like dual, with a 1280 byte link        v6dns like v6, but DNS through NAT64 gets no answer
 # TCP and UDP ports 20000-29999 of any address reach v6srv's echo servers, so every probe can have a port of its own.
 set -u
 R=/run/v6net; mkdir -p $R
@@ -54,6 +54,10 @@ up)
 	iptables -w -t nat -A POSTROUTING -s 192.168.77.0/24 -o "$WAN" -j MASQUERADE
 	iptables -w -t nat -A POSTROUTING -s 192.168.255.0/24 -o "$WAN" -j MASQUERADE
 	for t in iptables ip6tables; do for i in $T nat64; do $t -w -I FORWARD -i $i -j ACCEPT; $t -w -I FORWARD -o $i -j ACCEPT; $t -w -I INPUT -i $i -j ACCEPT; done; done
+	# A dead host: 203.0.113.250 and 2001:db8:100::dead never answer
+	iptables -w -t raw -A PREROUTING -d 203.0.113.250 -j DROP
+	ip6tables -w -t raw -N V6GONE
+	ip6tables -w -t raw -A V6GONE -d 2001:db8:100::dead -j DROP
 	ip6tables -w -t raw -N V6DEAD
 	for t in 133 135 136; do ip6tables -w -t raw -A V6DEAD -p icmpv6 --icmpv6-type $t -j RETURN; done
 	ip6tables -w -t raw -A V6DEAD -j DROP
@@ -63,6 +67,10 @@ mode)
 	pkill -x dnsmasq; pkill -x radvd
 	sleep 1
 	ip6tables -w -t raw -F PREROUTING
+	ip6tables -w -t raw -A PREROUTING -i $T -j V6GONE
+	# v6dns: as v6, but only the network's own IPv6 DNS server answers
+	iptables -w -D INPUT -i nat64 -p udp --dport 5300 -j DROP 2>/dev/null
+	want=$2; [ "$2" = v6dns ] && { iptables -w -I INPUT -i nat64 -p udp --dport 5300 -j DROP; set -- mode v6; }
 	echo "$2" > $R/mode
 	mtu=1500; [ "$2" = mtu ] && mtu=1280
 	ip link set $T mtu $mtu

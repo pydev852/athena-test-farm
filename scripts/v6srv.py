@@ -222,6 +222,28 @@ def udp(fam, addr, port):
     return s
 
 
+def discovery(group, port):
+    """a LAN host that answers discovery: SSDP, mDNS (to the asker's own port), and a broadcast"""
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, b"tapcp")
+    s.bind(("", port))
+    if group:
+        s.setsockopt(socket.IPPROTO_IP, socket.IP_ADD_MEMBERSHIP, socket.inet_aton(group) + socket.inet_aton(V4))
+    while True:
+        d, p = s.recvfrom(4096)
+        note(discovery=port, peer=p[0], sport=p[1], text=d[:40].decode("latin1"))
+        # From another port, as many devices do, and from the port asked
+        o = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        o.bind((V4, 0))
+        o.sendto(b"OTHER " + d[:40], p)
+        o.close()
+        s.sendto(b"SAME " + d[:40], p)
+
+
+for args in (("239.255.255.250", 1900), ("224.0.0.251", 5353), (None, 9999)):
+    threading.Thread(target=guard, args=(discovery, *args), daemon=True).start()
 for fam, addr, any_ in ((socket.AF_INET, V4, "0.0.0.0"), (socket.AF_INET6, V6, "::")):
     threading.Thread(target=dns_udp, args=(udp(fam, addr, 5300),), daemon=True).start()
     threading.Thread(target=echo, args=(udp(fam, addr, 9090),), daemon=True).start()
