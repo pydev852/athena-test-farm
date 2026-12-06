@@ -1091,7 +1091,8 @@ def sc_fire():
             w = wire([p])
             d = f"{len(w)} packets on the wire of 200 tries; {r['detail']} {[x[1] for x in w[:1]]}"
             if app == "pb":
-                check(s, f"blocked app, {k}: send and close at once", not w, d)
+                # Over IPv4 Athena lets packets without a known owner through: known, and accepted by the owner (2026-12-06)
+                check(s, f"blocked app, {k}: send and close at once" + (" (known and accepted)" if w and k[3] == "4" else ""), not w, d, "INFO" if w and k[3] == "4" else None)
             else:
                 check(s, f"allowed app, {k}: send and close at once", True, d, "INFO")
 
