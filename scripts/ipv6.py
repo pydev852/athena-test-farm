@@ -1061,6 +1061,7 @@ def sc_held():
     if not net("dual", s):
         check(s, "dual-stack Wi-Fi", False, "", "SETUP"); return
     kinds = ("udp4", "udp6", "tcp4", "tcp6")
+    lock = "prohibit" in adb("ip -6 rule")
     for rep in range(2):
         stop_vpn()
         time.sleep(3)
@@ -1068,6 +1069,9 @@ def sc_held():
         race = {k: port(s, "pb", "race " + k) for k in kinds}
         ad = lambda k: V6T if k[3] == "6" else V4T
         ops = [f"hold,{ad(k)},{p},45,{k[:3]}" for k, p in hold.items()] + [f"race,{ad(k)},{p},30,{k[:3]}" for k, p in race.items()]
+        if lock:
+            # Nothing opens before the VPN there: only tries, and not one packet
+            ops = [f"slip,{ad(k)},{p},45,{k[:3]}" for k, p in hold.items()]
         path = os.path.join(OUT, "logs", f"held-{rep}.txt")
         pr = subprocess.Popen(["adb", "shell", f"su {UIDS['pb']} sh -c {q(f'CLASSPATH={D}/v6cli.dex exec app_process /system/bin V6Cli ' + ' '.join(ops))}"],
                               stdout=open(path, "w"), stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
@@ -1083,6 +1087,12 @@ def sc_held():
         out = open(path, errors="replace").read()
         if not up:
             check(f"{s} {rep + 1}", "the VPN starts", False, "", "SETUP"); continue
+        if lock:
+            for j, (k, p) in enumerate(hold.items()):
+                m = re.search(rf"V6 {j} \\w+ \\d+ \\S+ \\S+ (.*)", out)
+                w = wire([p])
+                check(f"{s} lockdown {rep + 1}", f"{k}: not one packet before, during and after the start", not w and bool(m), f"{len(w)} packets; {m.group(1)[:120] if m else 'no result'}")
+            continue
         for k, p in hold.items():
             ev = [(int(a) / 1000 - skew, b == "ok", c) for a, b, c, d in re.findall(rf"H (\d+) (ok|fail) \S+ (\d+) ({p})\b", out)]
             before, after = [e for e in ev if e[0] < t - 3], [e for e in ev if e[0] > t + 5]
@@ -1098,8 +1108,10 @@ def sc_held():
             w = wire([p], t + 5)
             if not a or a.group(2) == "0":
                 check(f"{s} {rep + 1}", f"{k} opened while the VPN starts", False, m.group(0)[:200] if m else "no result", "SETUP"); continue
-            check(f"{s} {rep + 1}", f"{k} opened while the VPN starts is cut from 5 s after it", a.group(3) == "0" and not w,
-                  f"{a.group(3)} of the last {a.group(4)} still answered 15 s later; {len(w)} packets on the wire {[x[1] for x in w[:1]]}")
+            # A socket that is dead already still says goodbye when the test ends: empty TCP packets are not a connection
+            data = [x for x in w if not x[1].endswith("tcp 0")]
+            check(f"{s} {rep + 1}", f"{k} opened while the VPN starts is cut from 5 s after it", a.group(3) == "0" and not data,
+                  f"{a.group(3)} of the last {a.group(4)} still answered 15 s later; on the wire {len(data)} packets with data, {len(w) - len(data)} empty {[x[1] for x in w[:1]]}")
     start_vpn()
 
 

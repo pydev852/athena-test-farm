@@ -322,7 +322,7 @@ public class V6Cli {
             ports.setLength(0);
             for (Kept k : kept) {
                 boolean good = false;
-                try { if (udp) k.u.setSoTimeout(100); else k.t.setSoTimeout(100); k.ask(round); good = true; } catch (Exception e) { /* cut off */ }
+                try { if (udp) k.u.setSoTimeout(15); else k.t.setSoTimeout(15); k.ask(round); good = true; } catch (Exception e) { /* cut off */ }
                 if (good) { alive++; ports.append(k.port()).append(','); }
             }
             synchronized (System.out) { System.out.println("R " + System.currentTimeMillis() + " alive " + alive + "/" + kept.size() + " " + port); System.out.flush(); }
