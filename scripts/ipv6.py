@@ -268,6 +268,11 @@ def start_vpn(settle=6, ui=False):
 
 
 def stop_vpn():
+    """as the user stops it: a force-stop would be a death to Athena, and two with IPv6 on in 5 minutes turn IPv6 off"""
+    if vpn_up():
+        root(f"am startservice -n {PKG}/{CLIENT} -a com.kin.athena.vpn.controller.ACTION_STOP_VPN", 30)
+        if wait_vpn(False, 15):
+            time.sleep(2)
     adb(f"am force-stop {PKG}")
     return wait_vpn(False, 20)
 
@@ -279,6 +284,8 @@ def pkg_uid(pkg):
 
 def db_edit(sqls):
     """SQL statements in Athena's database, with Athena stopped"""
+    if vpn_up():
+        stop_vpn()
     adb(f"am force-stop {PKG}"); time.sleep(2)
     dd = f"/data/data/{PKG}/databases"
     root(f"mkdir -p {D}/db; for f in packages packages-wal packages-shm; do [ -f {dd}/$f ] && cp {dd}/$f {D}/db/ || : > {D}/db/$f; done; chmod 777 {D}/db; chmod 666 {D}/db/*")
@@ -642,6 +649,7 @@ def sc_life(which):
             vpn_gap(s, f"stop and start {i + 1}", a)
     elif which == "KILL":
         for i in range(2):
+            stop_vpn(); start_vpn(ui=True)
             vpn_gap(s, f"kill -9 #{i + 1}", lambda: root(f"kill -9 $(pidof {PKG})"), 120)
             if not vpn_up():
                 start_vpn()
@@ -708,10 +716,12 @@ def sc_lock():
     if ls:
         no_leak(f"{s} reboot", "the blocked app while the phone started", ls)
     check_blocked(f"{s} reboot", 2)
-    check_allowed(f"{s} reboot", "dual")
+    # The deaths above turn Athena's IPv6 off on purpose: only IPv4 counts here
+    r = probe(f"{s} reboot", "pa", ("tcp4", "udp4"))
+    check(f"{s} reboot", "allowed app has its IPv4", all(x["ok"] for x in r.values()), r)
     always_on("-", 0)
     time.sleep(5)
-    start_vpn()
+    stop_vpn(); start_vpn()
 
 
 def sc_reboot():
@@ -943,6 +953,7 @@ def sc_toggle():
         time.sleep(8)
         check_ui(s + " restarted by Android after kill -9", "dual")
         check_tile(s + " restarted by Android after kill -9")
+    stop_vpn(); start_vpn(ui=True)
     adbx(["install", "-r", A.apk], 200)
     wait_vpn(False, 5)
     if check(s, "the VPN is back after an update", wait_vpn(True, 90)):
@@ -952,7 +963,7 @@ def sc_toggle():
     for name, pkg in (("Always-on at boot", PKG), ("start on boot", "-")):
         o = always_on(pkg, 0)
         time.sleep(5)
-        start_vpn(ui=True)
+        stop_vpn(); start_vpn(ui=True)
         adb("svc power reboot", 30)
         time.sleep(15)
         wait_boot()
