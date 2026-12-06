@@ -20,6 +20,7 @@ Scenarios
   LOCK        Always-on with "Block connections without VPN": kill, update and reboot, not one packet
   REBOOT      start on boot: blocked again over both
   SWITCH      Wi-Fi <-> mobile data and between the Wi-Fi modes: no leak, allowed app back within 10 s
+  TOGGLE      blocking in the app list works after a start in the app, kill -9, an update, Always-on and start on boot
   DNS         a blocked name and an allowed one, to IPv4 and IPv6 DNS servers
   UDP         QUIC-like traffic and datagram sizes      BIG   1 GB download      MTU   1280 byte link
   LAN         local addresses of both families          UNISOC  Android's IPv6 refusal removed, as Unisoc's netd does
@@ -250,7 +251,10 @@ def wait_vpn(up=True, secs=30):
     return False
 
 
-def start_vpn(settle=6):
+def start_vpn(settle=6, ui=False):
+    """started by Athena's service, or as a user does"""
+    if not vpn_up() and ui:
+        start_vpn_ui()
     if not vpn_up():
         root(f"am startservice -n {PKG}/{CLIENT} -a com.kin.athena.START_VPN", 30)
         if not wait_vpn(True, 20):
@@ -580,7 +584,7 @@ def sc_net(mode):
         check(s, "the Wi-Fi comes up", False, addrs("wlan0"), "SETUP"); return
     if not check_control(s + " control", mode):
         return
-    if not check(s, "the VPN starts", start_vpn(), tun()):
+    if not check(s, "the VPN starts", start_vpn(ui=True), tun()):
         return
     INFO["data"][s + "_routes"] = adb("ip -6 route show table all | grep -E 'tun|unreachable'; ip -6 rule | head -12")
     check_allowed(s, mode)
@@ -761,6 +765,38 @@ def sc_switch():
     no_leak(s, "the blocked app during all switches", list(B.ports.values()), t0)
     check(s, "the blocked app kept trying", all(len(B.events(k)) > 100 for k in B.kinds), {k: len(B.events(k)) for k in B.kinds})
     check_blocked(s, 1)
+
+
+def sc_toggle():
+    """blocking an app in the list has to work however the VPN was started"""
+    s = "TOGGLE"
+    if not net("dual", s):
+        check(s, "dual-stack Wi-Fi", False, "", "SETUP"); return
+    stop_vpn()
+    start_vpn(ui=True)
+    check_ui(s + " started in the app", "dual")
+    root(f"kill -9 $(pidof {PKG})")
+    wait_vpn(False, 5)
+    if check(s, "the VPN is back after kill -9", wait_vpn(True, 60)):
+        time.sleep(8)
+        check_ui(s + " restarted by Android after kill -9", "dual")
+    adbx(["install", "-r", A.apk], 200)
+    wait_vpn(False, 5)
+    if check(s, "the VPN is back after an update", wait_vpn(True, 90)):
+        time.sleep(8)
+        check_ui(s + " restarted after an update", "dual")
+    for name, pkg in (("Always-on at boot", PKG), ("start on boot", "-")):
+        o = always_on(pkg, 0)
+        time.sleep(5)
+        start_vpn(ui=True)
+        adb("svc power reboot", 30)
+        time.sleep(15)
+        wait_boot()
+        adb("svc power stayon true; input keyevent KEYCODE_WAKEUP; wm dismiss-keyguard")
+        if check(s, f"the VPN is back: {name}", wait_vpn(True, 150), o):
+            time.sleep(15)
+            check_ui(f"{s} {name}", "dual")
+    always_on("-", 0)
 
 
 def dns_seen(needle, t0):
@@ -1038,7 +1074,7 @@ def main():
                 sc_life(sc)
             else:
                 {"LOCK": sc_lock, "REBOOT": sc_reboot, "SWITCH": sc_switch, "DNS": sc_dns, "UDP": sc_udp, "BIG": sc_big, "MTU": sc_mtu,
-                 "LAN": sc_lan, "UNISOC": sc_unisoc, "SPEED": sc_speed}[sc]()
+                 "LAN": sc_lan, "TOGGLE": sc_toggle, "UNISOC": sc_unisoc, "SPEED": sc_speed}[sc]()
         except Exception as ex:
             import traceback
             check(sc, "the scenario ran to its end", False, traceback.format_exc()[-500:], "SETUP")
