@@ -31,7 +31,7 @@ Scenarios
   LAN         local addresses of both families          UNISOC  Android's IPv6 refusal removed, as Unisoc's netd does
   SPEED       --apk2 against --apk, in turns: speed and CPU time per MB
 """
-import argparse, json, os, re, sqlite3, subprocess, sys, threading, time, urllib.request
+import argparse, json, os, re, sqlite3, subprocess, sys, threading, time, urllib.parse, urllib.request
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--apk", required=True)
@@ -795,7 +795,8 @@ TILE = "com.kin.athena.service.tiles.DnsQuickSettingsTile"
 def check_tile(step):
     """the "DNS blocking" quick settings tile"""
     def blocked():
-        r = cli(UIDS["pa"], [f"dns,198.18.0.1,t{int(time.time() * 1000)}.d99.v6t.test,1"])[0]
+        # From a blocklist: the tile leaves the user's own domains alone
+        r = cli(UIDS["pa"], ["dns,198.18.0.1,d98.v6t.test,1"])[0]
         return None if not r["ok"] else not re.search(r"addrs=[0-9a-f]", r["detail"])
     states = [blocked()]
     for _ in range(2):
@@ -1389,6 +1390,16 @@ def setup_rules(with_settings=True):
     if A.sabotage != "unblock":
         sql.append(("UPDATE applications SET internet_access=0, cellular_access=0 WHERE package_id=?", (PROBES["pb"],)))
     rows = db_edit(sql)
+    # A blocklist with one name, as if downloaded already (file name: the URL encoded)
+    url, fd = "https://lists.v6t.test/farm.txt", f"/data/data/{PKG}/files"
+    cfg = {"hosts": {"enabled": True, "automaticRefresh": False, "items": [{"title": "Farm", "location": url, "state": "DENY"}], "exceptions": []}}
+    for name, text in (("hosts.json", json.dumps(cfg)), (urllib.parse.quote(url, safe=""), "0.0.0.0 d98.v6t.test\n")):
+        p = os.path.join(OUT, "list.tmp")
+        open(p, "w").write(text)
+        adbx(["push", p, f"{D}/list.tmp"], 30)
+        root(f"mkdir -p {fd} && cp {D}/list.tmp {fd}/{name}")
+    own = adb(f"su 0 stat -c %u:%g /data/data/{PKG}")
+    log("LIST " + root(f"chown -R {own} {fd} && restorecon -R {fd}; ls -l {fd} | head -12"))
     if A.settings and with_settings:
         settings({k: v in ("1", "true") for k, v in (t.split("=") for t in A.settings.split(","))})
     ok = {r[0]: r for r in rows}
