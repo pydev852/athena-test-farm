@@ -294,6 +294,19 @@ def db_edit(sqls):
     return rows
 
 
+def db_row(label):
+    """what Athena saved for an app (internet_access = Wi-Fi), read while it runs"""
+    p = os.path.join(OUT, "db", "live")
+    for f in ("", "-wal", "-shm"):
+        with open(p + f, "wb") as o:
+            subprocess.run(["adb", "exec-out", f"su 0 cat /data/data/{PKG}/databases/packages{f}"], stdout=o, timeout=30)
+    try:
+        c = sqlite3.connect(p)
+        return c.execute("SELECT package_id, uid, internet_access, cellular_access FROM applications WHERE display_name=?", (label,)).fetchall()
+    except sqlite3.Error as e:
+        return repr(e)
+
+
 def varint(b, i):
     n = s = 0
     while True:
@@ -524,7 +537,10 @@ def ui_toggle(label, quick=False):
             t = time.time()
             tap(icons[0], f"Wi-Fi icon of {label}")
             time.sleep(0 if quick else 3)
+            with open(os.path.join(OUT, "ui", f"toggle-{int(t)}.png"), "wb") as f:
+                subprocess.run(["adb", "exec-out", "screencap", "-p"], stdout=f, timeout=30)
             adb("input keyevent KEYCODE_HOME")
+            log(f"saved for {label}: {db_row(label)}")
             return t
         time.sleep(2)
     log(f"no icon for {label}: {[n.get('text') or n.get('content-desc') for n in nodes][:20]}")
