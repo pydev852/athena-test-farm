@@ -874,8 +874,9 @@ def sc_unisoc():
     stop_vpn()
     if not net("dual", s) or not check_control(s + " control", "dual"):
         return
-    loop = ("while true; do for t in $(ip -6 route show table all type unreachable 2>/dev/null | grep -E ^unreachable.default | "
-            "grep -oE \"table [0-9]+\" | cut -d\" \" -f2); do ip -6 route del unreachable default table $t && echo deleted $t $(date +%s); done; sleep 0.02; done")
+    # ip leaves the word "unreachable" out when asked for that type only
+    loop = ("while true; do ip -6 route show table all 2>/dev/null | grep '^unreachable default' | grep -v 'table unspec' | sed 's/.* table \\([^ ]*\\).*/\\1/' | "
+            "while read t; do ip -6 route del unreachable default table $t && echo deleted $t $(date +%s); done; sleep 0.02; done")
     p = subprocess.Popen(["adb", "shell", f"su 0 sh -c {q(loop)}"], stdout=open(os.path.join(OUT, "logs", "unisoc.txt"), "w"), stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
     time.sleep(1)
     start_vpn(15)
@@ -893,7 +894,7 @@ def sc_unisoc():
     check_blocked(s)
     stop_vpn()
     p.kill()
-    root("pkill -f 'ip -6 route show table all type'", 10)
+    root("pkill -f 'route del unreachable default'", 10)
     start_vpn()
 
 
