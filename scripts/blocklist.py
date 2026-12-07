@@ -68,6 +68,12 @@ EL_DOMAINS = ["youtube.com", "www.youtube.com", "google.com", "www.google.com", 
 HTTP_CHECK_BODY = CHECK_BODY + "||example.org^\n||connectivitycheck.gstatic.com^\n"
 HTTP_PROBES = [("doubleclick.net", "/", "blocked"), ("example.org", "/", "blocked"), ("example.com", "/", "allowed"),
                ("connectivitycheck.gstatic.com", "/generate_204", "captive")]
+# ipblock profile: the same plain-HTTP probes after the names were looked up through the VPN (blocked, so Athena looks them
+# up itself): a listed name on its own server must get no answer (address of a blocked name), a listed name on a big CDN
+# (Cloudflare) and an allowed name must
+IPB_CHECK_BODY = CHECK_BODY + "||example.org^\n||a.applovin.com^\n||adx.ads.vungle.com^\n"
+IPB_PROBES = [("a.applovin.com", "/", "blocked"), ("adx.ads.vungle.com", "/", "blocked"), ("example.org", "/", "cdn"),
+              ("example.com", "/", "allowed")]
 SETS = ["[ab]", "[cd]", "[ef]", "[gh]", "[jk]", "[mn]", "[pq]", "[rs]", "[tu]", "[vw]"]
 
 
@@ -144,6 +150,8 @@ def profile_lists(p):
         return [(t, u, None) for t, u in REAL[:3]]
     if p == "httphost":
         return [(t, u, None) for t, u in REAL[:3]] + [(CHECK[0], CHECK[1], lambda f: open(f, "w").write(HTTP_CHECK_BODY))]
+    if p == "ipblock":
+        return [(t, u, None) for t, u in REAL[:3]] + [(CHECK[0], CHECK[1], lambda f: open(f, "w").write(IPB_CHECK_BODY))]
     chk = (CHECK[0], CHECK[1], lambda f: open(f, "w").write(CHECK_BODY))
     if p == "synth":
         def g(f):
@@ -507,24 +515,31 @@ HTTP_IPS = {}
 def http_check(label):
     """Each probe whole and split, to the address the name had before the VPN (its DNS may be blocked now)"""
     res = {"label": label, "vpn": athena_vpn(UID), "results": {}, "t": round(time.time() - T0, 1)}
-    for name, path, kind in HTTP_PROBES:
+    if A.profile == "ipblock" and res["vpn"]:
+        # The apps ask for the names (blocked answers through the VPN): Athena learns their addresses in the background
+        for n in res["vpn"]:
+            adb(f"su 0 ndc resolver flushnet {n}", 15)
+        res["lookups"] = {name: adb(f"ping -c 1 -W 2 {name} 2>&1 | head -2", 20)[:120] for name, _, _ in PROBES}
+        time.sleep(3)
+    for name, path, kind in PROBES:
         ip = HTTP_IPS.get(name)
         for mode in ("whole", "split"):
             o = adb(f"{D}/httphost {ip} {name} {path} {mode} 2>&1", 30) if ip else "no address"
             res["results"][f"{name}:{mode}"] = o
     got = res["results"]
     answered = lambda k: " status=" in got[k]
-    res["blocked_ok"] = all(not answered(f"{n}:{m}") for n, _, k in HTTP_PROBES if k == "blocked" for m in ("whole", "split"))
-    res["allowed_ok"] = all(answered(f"{n}:{m}") for n, _, k in HTTP_PROBES if k == "allowed" for m in ("whole", "split"))
-    res["captive_ok"] = all(" status=204 " in got[f"{n}:{m}"] + " " for n, _, k in HTTP_PROBES if k == "captive" for m in ("whole", "split"))
+    res["blocked_ok"] = all(not answered(f"{n}:{m}") for n, _, k in PROBES if k == "blocked" for m in ("whole", "split"))
+    res["allowed_ok"] = all(answered(f"{n}:{m}") for n, _, k in PROBES if k in ("allowed", "cdn") for m in ("whole", "split"))
+    res["captive_ok"] = all(" status=204 " in got[f"{n}:{m}"] + " " for n, _, k in PROBES if k == "captive" for m in ("whole", "split"))
     log(f"HTTP {label}: {json.dumps(res)}")
     return res
 
 
-if A.profile == "httphost" and os.path.exists(HTTPHOST):
+PROBES = IPB_PROBES if A.profile == "ipblock" else HTTP_PROBES
+if A.profile in ("httphost", "ipblock") and os.path.exists(HTTPHOST):
     adbx(["push", HTTPHOST, f"{D}/httphost"], 30)
     adb(f"chmod 755 {D}/httphost")
-    for name, _, _ in HTTP_PROBES:
+    for name, _, _ in PROBES:
         o = adb(f"ping -c 1 -W 2 {name} 2>&1 | head -2", 20)
         m = re.search(r"PING \S+ \((\d+\.\d+\.\d+\.\d+)\)", o)
         if m:
@@ -749,4 +764,5 @@ RES["cant_populate_seq"] = [[round(float(l.split()[0]) - T0, 1), l.split()[2], i
 RES["loading_seq"] = [[round(float(l.split()[0]) - T0, 1), l.split()[2], l.split("Loading rules from", 1)[1].strip()[:40]] for l in L if "Loading rules from" in l][:300]
 RES["paths"] = sorted({t["path"] for t in sig})
 RES["hosts_path"] = any(t["path"] == "hosts" for t in sig)
+RES["ipblock_lines"] = [l[-220:] for l in L if re.search(r"an address of|address of a blocked name|Blocked addresses|of the blocked", l)][:40]
 finish("ok")

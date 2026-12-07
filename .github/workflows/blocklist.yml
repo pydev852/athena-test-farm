@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       configs:
-        description: 'JSON list of "tag|api|ram_mb|profile" (profile: real, hosts, hostsbig, abphosts, rx<R>-c3|-hosts[-late], synth, abp, builtin, easylist, httphost; api 37 as 37.0; RAM up to 8192 on a 16 GB runner)'
+        description: 'JSON list of "tag|api|ram_mb|profile" (profile: real, hosts, hostsbig, abphosts, rx<R>-c3|-hosts[-late], synth, abp, builtin, easylist, httphost, ipblock; api 37 as 37.0; RAM up to 8192 on a 16 GB runner)'
         default: '["old-180|36|4096|real", "main-469a828-rel|36|4096|real"]'
       repeat:
         description: "Repetitions of every config"
