@@ -1,0 +1,9 @@
+{
+ "dclk": ["*.doubleclick.net"],
+ "gads": ["googleads.g.doubleclick.net", "googleads4.g.doubleclick.net"],
+ "synd": ["*.googlesyndication.com", "*.googleadservices.com", "*.2mdn.net", "imasdk.googleapis.com", "*.googletagservices.com"],
+ "ytweb": ["www.youtube.com", "youtube.com", "m.youtube.com", "s.youtube.com"],
+ "jnn": ["jnn-pa.googleapis.com"],
+ "adall": ["*.doubleclick.net", "*.googlesyndication.com", "*.googleadservices.com", "*.2mdn.net", "imasdk.googleapis.com", "*.googletagservices.com", "s.youtube.com", "www.youtube.com", "youtube.com", "m.youtube.com"],
+ "dummy": ["ytblock-probe.example.com"]
+}
