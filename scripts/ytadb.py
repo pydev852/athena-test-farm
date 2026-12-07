@@ -124,8 +124,8 @@ def top_ids():
         if not m:
             continue
         # View flags: the first char after '{hash ' is V (visible) / I / G
-        f = re.search(r"\{[0-9a-f]+ ([VIG.])", l)
-        if f and f.group(1) == "V":
+        f = re.search(r"\{[0-9a-f]+ ([VIG.])\S* \S+ (-?\d+),(-?\d+)-(-?\d+),(-?\d+)", l)
+        if f and f.group(1) == "V" and int(f.group(4)) > int(f.group(2)) and int(f.group(5)) > int(f.group(3)):
             vis.add(m.group(1))
     return sorted(vis), o
 
@@ -423,6 +423,11 @@ class _(NetCut):
         if self.t_cut is not None and time.time() - self.t_cut > self.hold:
             return self.cut(False)
         return None
+
+
+@exp("probe")
+class _(Base):
+    desc = "which videos play at all from this IP (bot check), 20 s each"
 
 
 @exp("info")

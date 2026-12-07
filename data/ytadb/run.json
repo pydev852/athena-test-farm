@@ -1,8 +1,9 @@
 {
- "configs": ["36|info", "33|info", "35|info"],
- "n": 3,
- "watch": 40,
+ "configs": ["35|probe", "36|probe"],
+ "videos": "data/ytadb/probe.txt",
+ "n": 22,
+ "watch": 20,
  "yt_tag": "/apk/google-inc/youtube/youtube-21-47-484-release/youtube-21-47-484-3-android-apk-download/",
  "max_parallel": 3,
- "note": "smoke 4: 'Sign in to confirm you're not a bot' on API 34/35 (GMS 23.18): newer image GMS? Cancel tapped"
+ "note": "probe: which videos escape the datacenter-IP bot check (08 saw dQw4w9WgXcQ play)"
 }

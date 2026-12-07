@@ -21,6 +21,7 @@ jobs:
       n: ${{ steps.m.outputs.n }}
       watch: ${{ steps.m.outputs.watch }}
       yt_tag: ${{ steps.m.outputs.yt_tag }}
+      videos: ${{ steps.m.outputs.videos }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - id: m
@@ -38,6 +39,7 @@ jobs:
           print("n=" + str(run.get("n", 10)))
           print("watch=" + str(run.get("watch", 45)))
           print("yt_tag=" + run.get("yt_tag", ""))
+          print("videos=" + run.get("videos", "data/ytadb/videos.txt"))
           PY
           cat "$GITHUB_OUTPUT"
 
@@ -83,7 +85,7 @@ jobs:
           emulator-boot-timeout: 900
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -writable-system
           disable-animations: true
-          script: python3 -I scripts/ytadb.py --exp ${{ matrix.exp }} --videos data/ytadb/videos.txt --n ${{ needs.setup.outputs.n }} --watch ${{ needs.setup.outputs.watch }} --apk yt --out ${{ env.OUT }}
+          script: python3 -I scripts/ytadb.py --exp ${{ matrix.exp }} --videos ${{ needs.setup.outputs.videos }} --n ${{ needs.setup.outputs.n }} --watch ${{ needs.setup.outputs.watch }} --apk yt --out ${{ env.OUT }}
 
       - name: Thumbnails
         if: always()
