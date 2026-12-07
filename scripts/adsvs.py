@@ -851,6 +851,8 @@ INFO["private_dns_before"] = {k: adb(f"settings get global {k}") for k in ("priv
 log(f"install probe app: {adbx(['install', '-r', A.probeapp], 120)[-100:]}")
 PU = pkg_uid("org.athenafarm.probeapp")
 INFO["probe_uid"] = PU
+# the probe app stands in for an app that keeps working with the screen off (else doze cuts its network in the idle phase)
+adb("dumpsys deviceidle whitelist +org.athenafarm.probeapp")
 if not PU:
     finish("fail: probe app install")
 o = adbx(["install", "-r", "-g", A.apk], 300)
