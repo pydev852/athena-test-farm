@@ -213,6 +213,8 @@ SHOT = [0]
 
 
 def shot(tag):
+    if APP == "dnsnet":
+        return  # see kick()
     SHOT[0] += 1
     adbx(["exec-out", "screencap", "-p"], 30, os.path.join(OUT, "shots", f"{SHOT[0]:02d}-{tag}.png"))
 
@@ -297,8 +299,17 @@ def launch():
     log(f"launch {c}: {adb(f'am start -W -n {c}', 60)[-160:] if c else 'no launcher'}")
 
 
+KICKS = [0]
+
+
 def kick():
     """the app's own way to switch its VPN on, besides the launcher"""
+    KICKS[0] += 1
+    if APP == "dnsnet" and KICKS[0] <= 2:
+        # DNSNet: its START broadcast without opening its UI (with the UI on screen the emulator froze twice right after
+        # the VPN start); as root, so the receiver may start its foreground service
+        log("dnsnet START broadcast (no UI): " + root(f"am broadcast --receiver-foreground -a {PKG}.START -n {PKG}/.ActionReceiver", 30)[-160:])
+        return
     launch()
     if APP == "dnsnet":
         time.sleep(4)
