@@ -318,8 +318,24 @@ INFO["device"] = {k: adb(f"getprop {p}") for k, p in (("release", "ro.build.vers
                                                        ("fingerprint", "ro.build.fingerprint"), ("type", "ro.build.type"))}
 INFO["yt_preinstalled"] = adb(f"dumpsys package {YT} 2>/dev/null | grep -m2 -E 'versionName|codePath'")
 
+# root is used for setup only: the image's own YouTube 19.17.42 (another signature) blocks installing the official APK
+# (run 47940371489: INSTALL_FAILED_UPDATE_INCOMPATIBLE), so it is hidden under a tmpfs and the framework restarted
+log("adb root: " + adbx(["root"], 30)); time.sleep(3); adbx(["wait-for-device"], 60)
+_sp = adb(f"pm path {YT}").replace("package:", "").strip().splitlines()
+log(f"system YouTube at {_sp}")
+if _sp and _sp[0].startswith(("/system", "/product", "/vendor", "/system_ext")):
+    log("hide: " + adb(f"mount -t tmpfs tmpfs {os.path.dirname(_sp[0])} && stop; sleep 2; start", 60))
+    _t = time.time(); time.sleep(10)
+    while time.time() - _t < 240:
+        if adb("pm path android", 10).startswith("package:") and "mCurrentFocus" in focus():
+            break
+        time.sleep(3)
+    time.sleep(10)
+    log(f"framework back after {time.time() - _t:.0f}s, YouTube now: {adb(f'pm path {YT}')!r}")
+    for c in ("svc power stayon true", "input keyevent KEYCODE_WAKEUP", "wm dismiss-keyguard"):
+        adb(c)
+
 if A.mode == "mitm":
-    log("adb root: " + adbx(["root"], 30)); time.sleep(3); adbx(["wait-for-device"], 60)
     ca = open("apk/ca.txt").read().strip()
     name = os.path.basename(ca)
     adbx(["push", ca, f"/data/local/tmp/{name}"], 30)
@@ -332,12 +348,19 @@ if A.mode == "mitm":
     log("CA check: " + adb(f"ls -la /system/etc/security/cacerts/{name}; ls /system/etc/security/cacerts | wc -l"))
     for t in ("iptables", "ip6tables"):
         log(t + ": " + adb(f"{t} -I OUTPUT -p udp --dport 443 -j REJECT && {t} -I OUTPUT -p udp --dport 80 -j REJECT && echo ok"))
+    # run 47940371489: the guest connected to youtubei over IPv6 and the runner (mitmdump) has no IPv6 route, so every
+    # youtubei call failed; refuse IPv6 TCP in the guest so the app uses IPv4 through the proxy
+    log("ip6 tcp: " + adb("ip6tables -I OUTPUT -p tcp ! -d ::1 -j REJECT --reject-with tcp-reset && echo ok"))
     # restart zygote-forked processes that may have read the old store
     adb(f"am force-stop {YT}")
 
 o = adbx(["install", "-r", "-g", "apk/yt.apk"], 600)
 log(f"yt install: {o[-200:]}")
-INFO["yt_version"] = adb(f"dumpsys package {YT} 2>/dev/null | grep -m1 versionName")
+INFO["yt_version"] = re.findall(r"versionName=(\S+)", adb(f"dumpsys package {YT} 2>/dev/null | grep versionName"))
+INFO["yt_path"] = adb(f"pm path {YT}")
+log(f"YouTube version {INFO['yt_version']} path {INFO['yt_path']}")
+if not INFO["yt_version"] or not INFO["yt_version"][0].startswith("21."):
+    finish("fail: official YouTube not installed")
 INFO["yt_uid"] = pkg_uid(YT)
 adb(f"pm grant {YT} android.permission.POST_NOTIFICATIONS")
 

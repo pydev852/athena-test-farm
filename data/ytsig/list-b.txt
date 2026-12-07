@@ -1,7 +1,7 @@
-# deep links: plain vs &pp= (player params that dropped every ad field on the web). id-or-url start secs
+# deep links: plain vs &pp= (2AMB, 8AEB). Rerun 2: CgIQBg== dropped (it makes YouTube log an ad view). id-or-url start secs
 https://www.youtube.com/watch?v=6C-xmYnZ_Rc&pp=2AMB 0 50
 https://www.youtube.com/watch?v=or7HNFrK3Lg 0 50
-https://www.youtube.com/watch?v=SiIsHbsI_oY&pp=CgIQBg%3D%3D 0 50
+https://www.youtube.com/watch?v=SiIsHbsI_oY&pp=2AMB 0 50
 https://www.youtube.com/watch?v=kJQP7kiw5Fk 0 50
 https://www.youtube.com/watch?v=dQw4w9WgXcQ&pp=2AMB 0 50
 https://www.youtube.com/watch?v=q6fgVVmdpgY 0 50
@@ -9,5 +9,5 @@ https://youtu.be/VYKmtdqO3Zc?pp=8AEB 0 50
 https://www.youtube.com/watch?v=gU7PYxcVqlg 0 50
 https://www.youtube.com/watch?v=YJ6MBae2ODE&pp=2AMB 0 50
 https://www.youtube.com/watch?v=_Jm620Z6wyo 0 50
-https://www.youtube.com/watch?v=Q8l1KqWsaMU&pp=CgIQBg%3D%3D 0 50
+https://www.youtube.com/watch?v=Q8l1KqWsaMU&pp=2AMB 0 50
 https://www.youtube.com/watch?v=i06U2avzGl0 0 50
