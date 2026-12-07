@@ -435,6 +435,9 @@ def start_vpn_generic(pkg, uid):
                     last_start[0] = time.time()
             elif not up and i and i % 12 == 0 and kicks < 5:
                 kicks += 1; kick()
+        elif APP == "dnsnet" and i < 16:
+            if i == 8:
+                kick()  # the second UI-less try
         else:
             log(f"focus elsewhere ({f}); kick")
             if kicks < 6:
