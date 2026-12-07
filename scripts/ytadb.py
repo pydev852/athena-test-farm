@@ -438,6 +438,32 @@ class _(Base):
     desc = "which videos play at all from this IP (bot check), 20 s each"
 
 
+MCTL = "app_process -Djava.class.path=/data/local/tmp/mctl.dex /system/bin MCtl " + YT
+
+
+class Seek(Base):
+    """MediaController transport controls on YouTube's session while an ad shows (shell has MEDIA_CONTENT_CONTROL)"""
+    cmd = "seek 1000"
+    def setup(self):
+        log("push mctl: " + adbx(["push", "scripts/mctl/mctl.dex", "/data/local/tmp/mctl.dex"], 60))
+        sh_setup(MCTL + " state")
+    def on_ad(self, vid, hits, nodes, k):
+        if k > 3:
+            return None
+        return f"mctl {self.cmd}: " + adb(f"{MCTL} {self.cmd}", 30).replace("\n", " | ")[-300:]
+
+
+@exp("seek")
+class _(Seek):
+    desc = "while an ad shows, MediaController.seekTo(1 s) on YouTube's media session (shell = Shizuku)"
+
+
+@exp("seekfwd")
+class _(Seek):
+    desc = "while an ad shows, MediaController.seekTo(position + 30 s) on YouTube's media session"
+    cmd = "skip"
+
+
 @exp("info")
 class _(Base):
     desc = "facts only: package, signer, components, media session and accessibility of the ad UI"
