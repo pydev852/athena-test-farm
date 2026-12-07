@@ -1,0 +1,107 @@
+name: ytmitm
+
+# Can the official YouTube app's TLS be intercepted on-device without root? Per job: official YouTube APK (signer checked),
+# mitmdump on the runner as the device's global HTTP proxy, and a MITM CA installed the way a user, ADB/Shizuku or a
+# device policy app could (ytmitm/run.py lists the scenarios). Records which TLS handshakes YouTube accepts.
+
+on:
+  push:
+    branches: [yt-mitm]
+  workflow_dispatch:
+    inputs:
+      configs:
+        description: 'JSON list of "api|scenario,scenario,..."'
+        default: '["33|base,user,sys", "33|do", "33|wp", "36|base,user,sys", "36|do", "36|wp"]'
+      max_parallel:
+        description: "Maximum emulator jobs at once"
+        default: "3"
+
+permissions:
+  contents: read
+
+jobs:
+  setup:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.m.outputs.matrix }}
+    steps:
+      - id: m
+        env:
+          CFGS: ${{ inputs.configs || '["33|base,user,sys", "33|do", "33|wp", "36|base,user,sys", "36|do", "36|wp"]' }}
+        run: |
+          python3 - <<'EOF' >> "$GITHUB_OUTPUT"
+          import json, os
+          inc = []
+          for c in json.loads(os.environ["CFGS"]):
+              api, sc = c.split("|")
+              inc.append({"api": api, "sc": sc, "id": f"api{api}-{sc.replace(',', '-')}"})
+          print("matrix=" + json.dumps({"include": inc}))
+          EOF
+
+  ytmitm:
+    needs: setup
+    name: ${{ matrix.id }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      max-parallel: ${{ fromJSON(inputs.max_parallel || '3') }}
+      matrix: ${{ fromJSON(needs.setup.outputs.matrix) }}
+    env:
+      OUT: out/${{ matrix.id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+
+      - name: Official YouTube APK, probe app, mitmproxy
+        run: |
+          mkdir -p apk "$OUT"
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          JAR=$(ls -d "$ANDROID_HOME"/platforms/android-* | sort -V | tail -1)/android.jar
+          curl -sSL -A "Mozilla/5.0 (Linux; Android 14)" -o apk/yt.apk "https://d.apkpure.com/b/XAPK/com.google.android.youtube?version=latest"
+          "$BT/apksigner" verify --print-certs apk/yt.apk 2>/dev/null | grep -E "certificate SHA-256" | tee "$OUT/yt-signers.txt"
+          # YouTube's signing certificate (and its v3.1 rotation successor)
+          grep -q 3d7a1223019aa39d9ea0e3436ab7c0896bfb4fb679f4de5fe7c23f326c8f994a "$OUT/yt-signers.txt"
+          "$BT/aapt2" dump badging apk/yt.apk 2>/dev/null | grep -E "^package|sdkVersion" | tee "$OUT/yt-badging.txt"
+          grep -q "name='com.google.android.youtube'" "$OUT/yt-badging.txt"
+          bash ytmitm/build-app.sh "$BT" "$JAR" apk/probe.apk
+          pipx install mitmproxy >/dev/null 2>&1 || pip install --user mitmproxy
+          timeout 8 mitmdump -p 18080 >/dev/null 2>&1 || true
+          ls ~/.mitmproxy
+          cp ~/.mitmproxy/mitmproxy-ca-cert.pem "$OUT/ca.pem"
+          echo base > "$RUNNER_TEMP/scen"
+          YTMITM_OUT="$OUT" YTMITM_SCENARIO_FILE="$RUNNER_TEMP/scen" nohup mitmdump --listen-host 127.0.0.1 -p 8080 \
+            -s ytmitm/ytlog.py --set ssl_insecure=true --set stream_large_bodies=2m > "$OUT/mitmdump.log" 2>&1 &
+          sleep 3; tail -3 "$OUT/mitmdump.log"
+
+      - name: Boot emulator
+        id: boot
+        run: |
+          bash scripts/emu.sh "${{ matrix.api }}" x86_64 google_apis swiftshader_indirect latest 720 "$OUT" && echo "booted=1" >> "$GITHUB_OUTPUT" || echo "booted=0" >> "$GITHUB_OUTPUT"
+
+      - name: Scenarios
+        if: steps.boot.outputs.booted == '1'
+        run: |
+          python3 -I ytmitm/run.py --api ${{ matrix.api }} --scenarios "${{ matrix.sc }}" --yt apk/yt.apk --probe apk/probe.apk \
+            --ca "$OUT/ca.pem" --out "$OUT" --scen-file "$RUNNER_TEMP/scen"
+
+      - name: Stop
+        if: always()
+        run: |
+          adb emu kill >/dev/null 2>&1 || true
+          pkill mitmdump || true
+          rm -f "$OUT"/ca.pem.key 2>/dev/null; true
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ytmitm-${{ matrix.id }}
+          path: out/
+          if-no-files-found: warn

@@ -1,0 +1,14 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="org.athenafarm.mitm" android:versionCode="1" android:versionName="1">
+	<uses-sdk android:minSdkVersion="24" android:targetSdkVersion="34" />
+	<uses-permission android:name="android.permission.INTERNET" />
+	<application android:label="MitmProbe" android:networkSecurityConfig="@xml/nsc" android:testOnly="true">
+		<receiver android:name=".Admin" android:exported="true" android:permission="android.permission.BIND_DEVICE_ADMIN">
+			<meta-data android:name="android.app.device_admin" android:resource="@xml/device_admin" />
+			<intent-filter>
+				<action android:name="android.app.action.DEVICE_ADMIN_ENABLED" />
+				<action android:name="android.app.action.PROFILE_PROVISIONING_COMPLETE" />
+			</intent-filter>
+		</receiver>
+		<receiver android:name=".Cmd" android:exported="true" />
+	</application>
+</manifest>
