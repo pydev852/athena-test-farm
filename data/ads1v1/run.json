@@ -1,5 +1,2 @@
-{"configs": ["old-180|old|ad|33", "adsall-0ab2f89|new|ad|33", "old-180|old|adx|33", "adsall-0ab2f89|new|adx|33",
-             "old-180|old|pro|33", "adsall-0ab2f89|new|oisd|33",
-             "old-180|old|ad|36", "adsall-0ab2f89|new|ad|36", "old-180|old|adx|36", "adsall-0ab2f89|new|adx|36",
-             "old-180|old|pro|36", "adsall-0ab2f89|new|oisd|36"],
- "probe_tag": "adprobe-1", "max_parallel": 4, "note": "full 1v1, API 33 and 36, with CNAME over TCP"}
+{"configs": ["adsall2-17ec09d|new|ad|36"],
+ "probe_tag": "adprobe-1", "max_parallel": 1, "note": "ads-all2 17ec09d (ads-all + ECH + HTTP host), API 36"}

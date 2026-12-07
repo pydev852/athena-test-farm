@@ -7,7 +7,7 @@ name: ads1v1
 
 on:
   push:
-    branches: [ads-1v1]
+    branches: [ads-all2]
     paths: [data/ads1v1/run.json]
   workflow_dispatch:
     inputs:
