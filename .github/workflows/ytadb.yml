@@ -2,7 +2,7 @@ name: ytadb
 
 # Ads in the official YouTube app (logged out) under changes an adb shell (the privileges Shizuku gives an app) can
 # make: scripts/ytadb.py. One emulator job per "api|experiment" in data/ytadb/run.json; runs on a push of that file to
-# this branch. YouTube: the image's preinstalled build, or the official APK(s) of release yt_tag (signer checked).
+# this branch. YouTube: the image's preinstalled build, or the official APK downloaded from the APKMirror page yt_tag on the runner (signer checked, never re-hosted).
 
 on:
   push:
@@ -64,12 +64,11 @@ jobs:
       - name: YouTube APK
         if: needs.setup.outputs.yt_tag != ''
         env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ needs.setup.outputs.yt_tag }}
+          PAGE: ${{ needs.setup.outputs.yt_tag }}
         run: |
-          mkdir -p yt "$OUT"
-          gh release download "$TAG" -R "$GITHUB_REPOSITORY" -p '*.apk' -D yt
-          sha256sum yt/*.apk | tee "$OUT/yt-apks.sha256"
+          mkdir -p "$OUT"
+          bash scripts/ytapk.sh "$PAGE" yt; mv yt/signer.txt "$OUT/yt-apk-signer.txt" 2>/dev/null; true
+          ls -la yt
 
       - name: Emulator run
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
@@ -82,23 +81,15 @@ jobs:
           ram-size: 4096M
           disk-size: 8G
           emulator-boot-timeout: 900
-          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -tcpdump ${{ github.workspace }}/emu.pcap
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
           disable-animations: true
           script: python3 -I scripts/ytadb.py --exp ${{ matrix.exp }} --videos data/ytadb/videos.txt --n ${{ needs.setup.outputs.n }} --watch ${{ needs.setup.outputs.watch }} --apk yt --out ${{ env.OUT }}
 
-      - name: Signer, SNIs, thumbnails
+      - name: Thumbnails
         if: always()
         run: |
           mkdir -p "$OUT"
-          AS=$(ls -d $ANDROID_HOME/build-tools/*/apksigner | tail -1)
-          if [ -f "$OUT/yt-base.apk" ]; then "$AS" verify --print-certs "$OUT/yt-base.apk" > "$OUT/yt-signer.txt" 2>&1; head -5 "$OUT/yt-signer.txt"; rm -f "$OUT/yt-base.apk"; fi
-          if [ -f emu.pcap ]; then
-            sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq tshark >/dev/null 2>&1 || true
-            tshark -r emu.pcap -Y 'tls.handshake.extensions_server_name || quic' -T fields -e frame.time_epoch -e ip.dst -e udp.dstport -e tcp.dstport -e tls.handshake.extensions_server_name 2>/dev/null | awk -F'\t' '$5!=""' > "$OUT/sni.tsv" || true
-            tshark -r emu.pcap -Y 'dns.flags.response==0' -T fields -e frame.time_epoch -e dns.qry.name 2>/dev/null > "$OUT/dns.tsv" || true
-            wc -l "$OUT/sni.tsv" "$OUT/dns.tsv" || true
-            ls -la emu.pcap
-          fi
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq imagemagick >/dev/null 2>&1 || true
           if command -v mogrify >/dev/null && [ -d "$OUT/shots" ]; then (cd "$OUT/shots" && mogrify -resize 360x -quality 70 -format jpg *.png && rm -f *.png); fi
           du -sh "$OUT"
 

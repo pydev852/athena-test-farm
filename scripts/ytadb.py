@@ -98,8 +98,7 @@ def uidump(tag):
 
 AD_TXT = re.compile(r"^(skip|skip ad|skip ads|sponsored|ad|ad ·.*|.*\bsponsored\b.*|visit advertiser|"
                     r"my ad center|why this ad.*|ad \d+ of \d+.*|.*\bad \d+ of \d+.*|video will play after ad.*)$", re.I)
-AD_ID = re.compile(r"(skip_ad|ad_progress|ad_badge|ad_countdown|ad_text|ad_cta|ad_title|player_learn_more|"
-                   r"ad_info|ad_overlay|modern_skip|ad_attribution|ad_choices|instream_ad)", re.I)
+AD_ID = re.compile(r"(?:^|[/_])(?:skip|ads?|sponsored|instream|adchoices)(?:_|$)", re.I)
 
 
 def ad_nodes(nodes):
@@ -113,7 +112,7 @@ def ad_nodes(nodes):
     return hits
 
 
-TOP_ID = re.compile(r"app:id/(\w*(?:skip|ad_|_ad\b|ads_|instream)\w*)", re.I)
+TOP_ID = re.compile(r"app:id/((?:\w+_)?(?:skip|ads?|sponsored|instream|adchoices)(?:_\w+)?)\b", re.I)
 
 
 def top_ids():
@@ -158,11 +157,28 @@ FIRST_RUN = ["no thanks", "not now", "dismiss", "skip", "got it", "ok", "accept 
              "continue", "allow", "don't allow", "no, thanks"]
 
 
+def anr_wait(nodes):
+    """the emulator's 'X isn't responding' dialog: tap Wait (system dialog, focus checked)"""
+    if not any("isn't responding" in n.get("text", "") for n in nodes):
+        return False
+    f = focus()
+    for n in nodes:
+        if n.get("text", "").strip().lower() == "wait" and ("Application Not Responding" in f or "android" in f):
+            x1, y1, x2, y2 = n["b"]
+            adb(f"input tap {(x1 + x2) // 2} {(y1 + y2) // 2}")
+            log(f"TAP ANR Wait ({f})")
+            return True
+    log(f"ANR dialog, no tap: {f}")
+    return False
+
+
 def clear_dialogs():
     """first-run screens of YouTube and permission dialogs (only taps when the focused window is YouTube or a
     permission dialog)"""
     for _ in range(4):
         nodes, _, _ = uidump("dlg")
+        if anr_wait(nodes):
+            time.sleep(2); continue
         f = focus()
         hit = None
         for want in FIRST_RUN:
@@ -363,9 +379,6 @@ def install_youtube():
     RES["youtube"] = v
     log(f"youtube: {v}")
     # pull base.apk for the signer check on the host
-    bp = [l.split(":", 1)[1] for l in adb(f"pm path {YT}").splitlines() if l.startswith("package:") and "base.apk" in l]
-    if bp:
-        adbx(["pull", bp[0], os.path.join(OUT, "yt-base.apk")], 300)
 
 
 def main():
@@ -397,6 +410,8 @@ def main():
         while time.time() - t0 < A.watch:
             ts = round(time.time() - t0, 1)
             nodes, dt, idle_err = uidump(f"v{i}")
+            if anr_wait(nodes):
+                RES.setdefault("anr", 0); RES["anr"] += 1
             hits = ad_nodes(nodes)
             tids, topraw = top_ids()
             md = media()
