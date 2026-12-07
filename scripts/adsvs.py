@@ -853,6 +853,11 @@ PU = pkg_uid("org.athenafarm.probeapp")
 INFO["probe_uid"] = PU
 # the probe app stands in for an app that keeps working with the screen off (else doze cuts its network in the idle phase)
 adb("dumpsys deviceidle whitelist +org.athenafarm.probeapp")
+# Android 16 blocks the network of apps in the background (and of never-started ones); the probe app stands in for an
+# app in use, so: active standby bucket, not stopped, allowed in the background
+for c in ("am set-standby-bucket org.athenafarm.probeapp active", f"cmd netpolicy add restrict-background-whitelist {PU}",
+          "cmd package set-stopped-state org.athenafarm.probeapp false", "am set-inactive org.athenafarm.probeapp false"):
+    log(f"{c}: {adb(c)[-120:]}")
 if not PU:
     finish("fail: probe app install")
 o = adbx(["install", "-r", "-g", A.apk], 300)
@@ -877,6 +882,26 @@ if os.path.exists(DNSTCP):
     adbx(["push", DNSTCP, f"{D}/dnstcp"], 30)
     adb(f"chmod 755 {D}/dnstcp")
 INFO["probe_uid_check"] = asu("id", 20)
+def probe_net():
+    return asu(f"echo www.google.com > {D}/pnc.in; {D}/adprobe dns -s 8.8.8.8:53 {D}/pnc.in 2>&1", 30)
+
+
+pc = probe_net()
+INFO["probe_net_check"] = pc[-200:]
+if "not permitted" in pc:
+    INFO["probe_firewall"] = root(f"dumpsys connectivity trafficcontroller 2>/dev/null | grep -iE 'chain|{PU}' | head -40", 30)
+    log(f"probe app has no network: {pc[-200:]}; firewall: {INFO['probe_firewall'][:1500]}")
+    for c in ("cmd netpolicy set restrict-background false", "settings put global restrict_background_data 0",
+              "cmd connectivity set-background-networking-enabled-for-uid " + PU + " true",
+              "cmd deviceidle disable", "cmd netpolicy add app-idle-whitelist " + PU):
+        log(f"{c}: {adb(c)[-120:]}")
+    pc = probe_net()
+    INFO["probe_net_check2"] = pc[-200:]
+    if "not permitted" in pc:
+        # last resort: the shell uid (as the 1v1); apps that leave system uids out of their VPN (TrackerControl) see nothing
+        log("probe app still has no network: probes run as the shell uid")
+        INFO["probe_uid_fallback"] = "shell 2000 (probe app uid had no network)"
+        PU = "2000"
 
 corp = {c: [l.strip().lower() for l in open(os.path.join(A.data, c + ".txt")) if l.strip() and not l.startswith("#")] for c in CORPORA}
 ALL = sorted({n for c in CORPORA for n in corp[c]})
