@@ -52,7 +52,7 @@ jobs:
     needs: [setup, lists]
     name: ${{ matrix.id }}
     runs-on: ubuntu-latest
-    timeout-minutes: 75
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       max-parallel: ${{ fromJSON(needs.setup.outputs.max_parallel) }}
