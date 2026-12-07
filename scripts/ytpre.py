@@ -195,7 +195,8 @@ def clear_dialogs(tag):
 
 def media():
     o = adb("dumpsys media_session 2>/dev/null", 20)
-    st = re.findall(r"state=PlaybackState \{state=(\w+)\((\d+)\), position=(-?\d+), buffered position=(-?\d+), speed=([\d.]+), updated=(\d+)", o)
+    st = re.findall(r"state=PlaybackState \{state=(\w+?)(?:\((\d+)\))?, position=(-?\d+), buffered position=(-?\d+), speed=([\d.]+), updated=(\d+)", o)
+    st = [x for x in st if x[2] != "0" or x[0] not in ("7", "0", "ERROR", "NONE")] or st
     md = re.findall(r"metadata: size=\d+, description=([^\n]*)", o)
     return {"t": time.time(), "state": st[:3], "meta": md[:3]}
 
@@ -249,15 +250,19 @@ def play(i, vid, start, secs, how):
     shot(f"v{i}-a")
     t_end = time.time() + secs
     k = 0
+    rec["probe"] = []
     while time.time() < t_end:
-        time.sleep(5)
+        time.sleep(2)
         k += 1
         m = media()
+        a = adb("dumpsys activity top 2>/dev/null | grep -o -E 'ad_progress_text|player_learn_more_button|skip_ad_button|"
+                "modern_skip_ad_text|ad_countdown|skip_ad|ad_text_badge' | sort -u | tr '\\n' ' '", 20)
+        m["ad"] = a.strip()
         rec["media"].append(m)
-        log(f"MEDIA {i} {m['state']} {m['meta'][:1]}")
-        if k % 4 == 0:
+        log(f"MEDIA {i} {m['state'][:1]} ad=[{m['ad']}]")
+        if k % 6 == 0:
             shot(f"v{i}-{k}")
-        if k == 3 and not m["state"]:
+        if k == 8 and not m["state"]:
             rec["dialogs"] += clear_dialogs(f"-v{i}b")
     rec["t1"] = time.time()
     open(os.environ.get("YTCUR", "/tmp/ytcur.txt"), "w").write("")
@@ -407,7 +412,7 @@ t_stop = time.time() + float(os.environ.get("YT_BUDGET_S", "4800"))
 for i, (vid, start, secs) in enumerate(vids):
     if time.time() > t_stop:
         log("time budget reached"); break
-    how = "fresh" if i % 3 == 0 else "warm"
+    how = "fresh"  # a VIEW intent into a running app keeps the old video, so every play starts the app afresh
     if how == "fresh":
         adb(f"am force-stop {YT}")
         time.sleep(1)

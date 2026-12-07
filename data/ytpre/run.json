@@ -1,5 +1,26 @@
-{"rev": 3, "configs": [
- {"id": "base-p1", "mode": "mitm", "api": 33, "videos": "p1.txt", "act": "none"},
- {"id": "base-p2", "mode": "mitm", "api": 33, "videos": "p2.txt", "act": "none"},
- {"id": "amrst-p1", "mode": "mitm", "api": 33, "videos": "p1.txt", "act": "am_rst"}
-]}
+{
+ "rev": 4,
+ "configs": [
+  {
+   "id": "base-r",
+   "mode": "mitm",
+   "api": 33,
+   "videos": "rick.txt",
+   "act": "none"
+  },
+  {
+   "id": "amrst-r",
+   "mode": "mitm",
+   "api": 33,
+   "videos": "rick.txt",
+   "act": "am_rst"
+  },
+  {
+   "id": "amdrop-r",
+   "mode": "mitm",
+   "api": 33,
+   "videos": "rick.txt",
+   "act": "am_drop"
+  }
+ ]
+}
