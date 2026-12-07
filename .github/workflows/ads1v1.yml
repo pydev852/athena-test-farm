@@ -1,0 +1,115 @@
+name: ads1v1
+
+# Ad-blocking comparison (scripts/ads1v1.py): one build, one list condition and one API level per emulator job; the
+# list files are fetched once per run so every job blocks with the same files. Corpora in data/ads1v1.
+
+on:
+  workflow_dispatch:
+    inputs:
+      configs:
+        description: 'JSON list of "tag|kind|cond|api" (kind old|new; cond old: ad, adx, pro; new: ad, adx, oisd)'
+        default: '["old-180|old|ad|33", "adsall-0ab2f89|new|ad|33"]'
+      probe_tag:
+        description: "Release with the adprobe binary (scripts/adprobe, linux/amd64)"
+        default: "adprobe-1"
+      max_parallel:
+        description: "Maximum emulator jobs at once"
+        default: "4"
+
+permissions:
+  contents: read
+
+jobs:
+  setup:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.m.outputs.matrix }}
+    steps:
+      - id: m
+        env:
+          CFGS: ${{ inputs.configs }}
+        run: |
+          python3 - <<'EOF' >> "$GITHUB_OUTPUT"
+          import json, os
+          inc = []
+          for c in json.loads(os.environ["CFGS"]):
+              tag, kind, cond, api = c.split("|")
+              inc.append({"tag": tag, "kind": kind, "cond": cond, "api": api, "id": f"{kind}-{cond}-api{api}"})
+          assert 0 < len(inc) <= 16 and len({x["id"] for x in inc}) == len(inc), inc
+          print("matrix=" + json.dumps({"include": inc}))
+          EOF
+          cat "$GITHUB_OUTPUT"
+
+  lists:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: python3 -I scripts/ads1v1.py --fetch lists
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: lists
+          path: lists/
+
+  ads:
+    needs: [setup, lists]
+    name: ${{ matrix.id }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      max-parallel: ${{ fromJSON(inputs.max_parallel) }}
+      matrix: ${{ fromJSON(needs.setup.outputs.matrix) }}
+    env:
+      OUT: out/${{ matrix.id }}
+      FARM_API: ${{ matrix.api }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: lists
+          path: lists
+
+      - name: Prepare APK and probes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ matrix.tag }}
+          PROBE: ${{ inputs.probe_tag }}
+        run: |
+          mkdir -p apk "$OUT" probe
+          gh release download "$TAG" -R "$GITHUB_REPOSITORY" -p '*.apk' -D apk
+          mv apk/*.apk apk/app.apk
+          sha256sum apk/app.apk | tee "$OUT/apk.sha256"
+          gh release download "$PROBE" -R "$GITHUB_REPOSITORY" -p 'adprobe*' -D probe
+          mv probe/adprobe* probe/adprobe && chmod 755 probe/adprobe
+          sha256sum probe/adprobe lists/* | tee "$OUT/inputs.sha256"
+          gcc -O2 -static -o scripts/dnstcp scripts/dnstcp.c
+
+      - name: Emulator run
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        with:
+          api-level: ${{ matrix.api }}
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          cores: 3
+          ram-size: 4096M
+          disk-size: 6G
+          emulator-boot-timeout: 900
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
+          disable-animations: true
+          script: python3 -I scripts/ads1v1.py --apk apk/app.apk --build ${{ matrix.tag }} --kind ${{ matrix.kind }} --cond ${{ matrix.cond }} --lists lists --data data/ads1v1 --probe probe/adprobe --out ${{ env.OUT }}
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ads-${{ matrix.id }}
+          path: out/
+          if-no-files-found: warn
