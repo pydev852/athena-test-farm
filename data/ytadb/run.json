@@ -4,5 +4,5 @@
  "watch": 40,
  "yt_tag": "/apk/google-inc/youtube/youtube-21-47-484-release/youtube-21-47-484-3-android-apk-download/",
  "max_parallel": 3,
- "note": "smoke 2: YouTube 21.47.484 from APKMirror on the runner, ANR dialog handling"
+ "note": "smoke 3: system YouTube removed (root, -writable-system, bench setup only), official 21.47.484 installed"
 }

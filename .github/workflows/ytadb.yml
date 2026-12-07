@@ -81,7 +81,7 @@ jobs:
           ram-size: 4096M
           disk-size: 8G
           emulator-boot-timeout: 900
-          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -writable-system
           disable-animations: true
           script: python3 -I scripts/ytadb.py --exp ${{ matrix.exp }} --videos data/ytadb/videos.txt --n ${{ needs.setup.outputs.n }} --watch ${{ needs.setup.outputs.watch }} --apk yt --out ${{ env.OUT }}
 

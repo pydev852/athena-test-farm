@@ -163,7 +163,7 @@ def anr_wait(nodes):
         return False
     f = focus()
     for n in nodes:
-        if n.get("text", "").strip().lower() == "wait" and ("Application Not Responding" in f or "android" in f):
+        if n.get("text", "").strip().lower() == "wait" and n.get("package") == "android":
             x1, y1, x2, y2 = n["b"]
             adb(f"input tap {(x1 + x2) // 2} {(y1 + y2) // 2}")
             log(f"TAP ANR Wait ({f})")
@@ -218,6 +218,7 @@ class Base:
     def setup(self): pass
     def before(self, vid): pass
     def on_ad(self, vid, hits, nodes, k): return None
+    def on_clear(self): return None
 
 
 @exp("base")
@@ -247,8 +248,10 @@ class _(Base):
         save("pm-dump.txt", d)
         comps = sorted(set(re.findall(rf"{re.escape(YT)}/([\w.$]+)", d)))
         save("components.txt", "\n".join(comps))
-        ad = [c for c in comps if re.search(r"(?i)(\bads?\b|\.ads?\.|admob|adservice|advert|adid|AdActivity|"
-                                            r"measurement|doubleclick|promo|attribution|interstitial)", c)]
+        # the manifest of 21.47.484 has no ad component; the closest are Firebase measurement (analytics)
+        ad = ["com.google.android.gms.measurement.AppMeasurementReceiver",
+              "com.google.android.gms.measurement.AppMeasurementService",
+              "com.google.android.gms.measurement.AppMeasurementJobService"]
         RES["notes"].append({"ad_components": ad})
         for c in ad[:40]:
             sh_setup(f"pm disable-user --user 0 {YT}/{c}")
@@ -359,26 +362,79 @@ class _(Base):
         return f"key {key}: " + adb(f"cmd media_session dispatch {key}", 20)[:100]
 
 
+@exp("mute")
+class _(Base):
+    desc = "while an ad shows, appops PLAY_AUDIO ignore for YouTube (muted); allowed again when the ad is gone"
+    muted = False
+    def on_ad(self, vid, hits, nodes, k):
+        if not self.muted:
+            adb(f"appops set {YT} PLAY_AUDIO ignore"); self.muted = True
+            return "mute: " + adb("dumpsys audio | grep -iE 'muted|PLAY_AUDIO' | grep -v '^$' | tail -4", 20)[:300]
+        return None
+    def on_clear(self):
+        if self.muted:
+            adb(f"appops set {YT} PLAY_AUDIO allow"); self.muted = False
+            return "unmute"
+        return None
+
+
 @exp("info")
 class _(Base):
     desc = "facts only: package, signer, components, media session and accessibility of the ad UI"
 
 
 # ---------------------------------------------------------------- main
+def wait_boot(to=600):
+    t0 = time.time()
+    adbx(["wait-for-device"], to)
+    while time.time() - t0 < to:
+        if adb("getprop sys.boot_completed", 10).strip() == "1":
+            time.sleep(8)
+            return True
+        time.sleep(4)
+    return False
+
+
+def remove_system_youtube():
+    """Test-bench setup only (root, emulator started with -writable-system): the image's preinstalled YouTube is signed
+    with another key, so the official APK cannot update it. Delete it from /product and reboot. Users' phones run the
+    Play-updated official YouTube, so this step has no counterpart in the method being tested."""
+    log("adb root: " + adbx(["root"], 60))
+    time.sleep(4); adbx(["wait-for-device"], 120)
+    r = adbx(["remount"], 120)
+    log("remount: " + r[-300:])
+    if "reboot" in r.lower():
+        adbx(["reboot"], 60); wait_boot()
+        log("adb root: " + adbx(["root"], 60)); time.sleep(4); adbx(["wait-for-device"], 120)
+        log("remount 2: " + adbx(["remount"], 120)[-300:])
+    log("rm: " + adb("rm -rf /product/app/YouTube /system/product/app/YouTube; ls /product/app | head -50", 60))
+    adbx(["reboot"], 60)
+    ok = wait_boot()
+    adbx(["unroot"], 60); time.sleep(4); adbx(["wait-for-device"], 120); wait_boot(120)
+    log(f"rebooted={ok} id={adb('id')} youtube path after removal: {adb(f'pm path {YT}')!r}")
+
+
 def install_youtube():
     p = adb(f"pm path {YT}")
-    v = adb(f"dumpsys package {YT} | grep -E 'versionName|versionCode|codePath|flags=' | head -8")
+    v = adb(f"dumpsys package {YT} | grep -E 'versionName|versionCode|codePath' | head -4")
     log(f"preinstalled: {p} {v}")
     RES["preinstalled"] = {"path": p, "ver": v}
     if A.apk and os.path.isdir(A.apk) and os.listdir(A.apk):
+        if p:
+            remove_system_youtube()
         apks = sorted(os.path.join(A.apk, f) for f in os.listdir(A.apk) if f.endswith(".apk"))
-        o = adbx(["install-multiple", "-r", "-d", "-g"] + apks, 300) if len(apks) > 1 else adbx(["install", "-r", "-d", "-g"] + apks, 300)
+        o = adbx(["install", "-r", "-g"] + apks, 600)
         log(f"install {apks}: {o[-300:]}")
         RES["install"] = o[-300:]
-    v = adb(f"dumpsys package {YT} | grep -E 'versionName|versionCode|codePath' | head -6")
+    v = adb(f"dumpsys package {YT} | grep -E 'versionName|versionCode|codePath' | head -4")
     RES["youtube"] = v
     log(f"youtube: {v}")
-    # pull base.apk for the signer check on the host
+    if A.apk and "21." not in v:
+        RES["status"] = "official YouTube not installed"
+        json.dump(RES, open(os.path.join(OUT, "summary.json"), "w"), indent=1)
+        sys.exit(0)
+    # no notification prompt
+    adb(f"pm revoke {YT} android.permission.POST_NOTIFICATIONS; appops set {YT} POST_NOTIFICATION ignore")
 
 
 def main():
@@ -421,16 +477,18 @@ def main():
             if ad:
                 act = E.on_ad(vid, hits, nodes, k)
                 k += 1
+            else:
+                act = E.on_clear()
             s = {"t": ts, "ad": ad, "ui": hits[:6], "top": tids, "dump_s": round(dt, 1), "idle_err": idle_err,
                  "n_nodes": len(nodes), "media": md, "focus": focus()[-90:], "act": act, "shot": os.path.basename(p)}
             samples.append(s)
             log(f"  {vid} t={ts} ad={ad} ui={[h['t'] or h['d'] or h['id'] for h in hits][:4]} top={tids[:4]} "
                 f"dump={dt:.1f}s nodes={len(nodes)} media={md['state'][:1]} act={act}")
-            if A.exp == "info" and i == 0 and len(samples) < 4:
-                open(os.path.join(OUT, "top", f"top-{i}-{len(samples)}.txt"), "w").write(
-                    adb("dumpsys activity top", 60) + "\n")
-                open(os.path.join(OUT, "top", f"media-{i}-{len(samples)}.txt"), "w").write(
-                    adb("dumpsys media_session", 60) + "\n")
+            if A.exp == "info" and len(samples) in (2, 6, 12):
+                tag = f"{i}-{len(samples)}-{'ad' if ad else 'noad'}"
+                open(os.path.join(OUT, "top", f"top-{tag}.txt"), "w").write(adb("dumpsys activity top", 60) + "\n")
+                open(os.path.join(OUT, "top", f"media-{tag}.txt"), "w").write(adb("dumpsys media_session", 60) + "\n")
+                open(os.path.join(OUT, "top", f"audio-{tag}.txt"), "w").write(adb("dumpsys audio", 60) + "\n")
             time.sleep(max(0.0, 2.0 - (time.time() - t0 - ts)))
         # did the content play? the media session position at the end, and an error text on screen
         nodes, _, _ = uidump(f"v{i}-end")
