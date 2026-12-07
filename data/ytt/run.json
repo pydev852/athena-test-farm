@@ -15,5 +15,6 @@
   "gvhold": "uid=$UID\nlog=1\nquic=1\ngv_hold=8000\ngv_win=3000\n",
   "gvrst": "uid=$UID\nlog=1\nquic=1\ngv_rst=1\n",
   "apirst": "uid=$UID\nlog=1\nquic=1\napi_rst=30000\napi_gap=10000\n"
- }
+ },
+ "rerun": 1
 }

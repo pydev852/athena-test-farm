@@ -82,8 +82,9 @@ jobs:
 
       - name: Packet capture on the runner (server names and bytes of the emulator's connections)
         run: |
-          sudo mkdir -p /tmp/cap; sudo nohup tcpdump -Z root -i eth0 -n -s 1600 -w /tmp/cap/emu.pcap 'tcp port 443 or udp port 443 or tcp port 80 or port 53' > /tmp/cap/tcpdump.log 2>&1 &
-          sleep 3; sudo ls -la /tmp/cap; sudo cat /tmp/cap/tcpdump.log
+          sudo mkdir -p /tmp/cap
+          sudo sh -c "nohup tcpdump -Z root -i eth0 -n -s 1600 -w /tmp/cap/emu.pcap 'tcp port 443 or udp port 443 or tcp port 80 or port 53' > /tmp/cap/tcpdump.log 2>&1 &"
+          sleep 3; sudo ls -la /tmp/cap; sudo cat /tmp/cap/tcpdump.log || true
           sleep 2; hostname -I | tr ' ' ',' | sed 's/,$//' > /home/runner/local.txt; cat /home/runner/local.txt
 
       - name: Emulator run
@@ -105,7 +106,7 @@ jobs:
         if: always()
         run: |
           sudo pkill -INT tcpdump || true; sleep 3
-          sudo ls -la /tmp/cap; sudo cat /tmp/cap/tcpdump.log
+          sudo ls -la /tmp/cap; sudo cat /tmp/cap/tcpdump.log || true
           sudo cp /tmp/cap/emu.pcap /tmp/emu.pcap && sudo chown "$(id -u)" /tmp/emu.pcap || true
           python3 -I scripts/ytpcap.py /tmp/emu.pcap "$OUT/flows.json" "$(cat /home/runner/local.txt)" | tee "$OUT/flows.txt" || true
           cd "$OUT/shots" 2>/dev/null && mogrify -resize 360x -quality 70 -format jpg *.png && rm -f *.png || true
