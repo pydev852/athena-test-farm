@@ -472,17 +472,21 @@ def dns_check(label):
     blocked_ok = all(not ip(r[d]) or ip(r[d]).group(1) in ("0.0.0.0", "127.0.0.1") for d in BLOCK_DOMAINS)
     allow_ok = all(ip(r[d]) and ip(r[d]).group(1) not in ("0.0.0.0", "127.0.0.1") for d in ALLOW_DOMAINS)
     res = {"label": label, "vpn": vp, "results": r, "ad_blocked": blocked_ok, "normal_resolves": allow_ok, "t": round(time.time() - T0, 1)}
-    if os.path.exists(DNSTCP) and label != "baseline-no-vpn":
-        # DNS over TCP to the VPN's DNS address, as resolvers do for long answers: pipelined, then a byte at a time
+    if os.path.exists(DNSTCP):
+        # DNS over TCP, as resolvers do for long answers and apps with their own resolver do: to the VPN's DNS address
+        # and to public servers the app picks itself, pipelined, then a byte at a time. Without the VPN only the public
+        # servers, to show that they answer over TCP from here.
         names = BLOCK_DOMAINS + ALLOW_DOMAINS
         tcp = {}
-        for mode in ("pipe", "bytes"):
-            o = adb(f"{D}/dnstcp 198.18.0.1 {mode} {' '.join(names)} 2>&1", 30)
-            tcp[mode] = o.splitlines()
-            got = {l.split()[0]: l for l in tcp[mode] if l.split()}
-            a = lambda d: (re.search(r" a=(\d+\.\d+\.\d+\.\d+)", got.get(d, "")) or [None, None])[1]
-            tcp[f"{mode}_ad_blocked"] = all(d in got and "no-answer" not in got[d] and a(d) in (None, "0.0.0.0", "127.0.0.1") for d in BLOCK_DOMAINS)
-            tcp[f"{mode}_normal_resolves"] = all(a(d) not in (None, "0.0.0.0", "127.0.0.1") for d in ALLOW_DOMAINS)
+        for server in (("8.8.8.8", "1.1.1.1") if label == "baseline-no-vpn" else ("198.18.0.1", "8.8.8.8", "1.1.1.1")):
+            for mode in ("pipe", "bytes"):
+                k = f"{server}_{mode}"
+                o = adb(f"{D}/dnstcp {server} {mode} {' '.join(names)} 2>&1", 30)
+                tcp[k] = o.splitlines()
+                got = {l.split()[0]: l for l in tcp[k] if l.split()}
+                a = lambda d: (re.search(r" a=(\d+\.\d+\.\d+\.\d+)", got.get(d, "")) or [None, None])[1]
+                tcp[f"{k}_ad_blocked"] = all(d in got and "no-answer" not in got[d] and a(d) in (None, "0.0.0.0", "127.0.0.1") for d in BLOCK_DOMAINS)
+                tcp[f"{k}_normal_resolves"] = all(a(d) not in (None, "0.0.0.0", "127.0.0.1") for d in ALLOW_DOMAINS)
         res["tcp"] = tcp
     if A.profile == "easylist":
         el = {}
