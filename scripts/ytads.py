@@ -175,6 +175,11 @@ def clear_dialogs(tag):
         f = focus()
         texts = [n.get("text") or n.get("content-desc") for n in nodes if n.get("text") or n.get("content-desc")]
         log(f"UI {tag} focus={f} texts={texts[:30]}")
+        if any("isn't responding" in (n.get("text") or "") for n in nodes):
+            n, t = find(nodes, ["Wait"])
+            if n:
+                x1, y1, x2, y2 = n["b"]; adb(f"input tap {(x1 + x2) // 2} {(y1 + y2) // 2}"); log("TAP Wait on an ANR dialog")
+                acted.append("anr-wait"); time.sleep(1.5); continue
         if "permissioncontroller" in f:
             n, t = find(nodes, ["Allow", "Don't allow"])
             if n and tap("permissioncontroller", n, "perm " + t):
@@ -309,8 +314,11 @@ def start_athena(pkg, uid):
 log(f"START {json.dumps(INFO)}")
 adbx(["wait-for-device"], 120)
 for c in ("settings put system screen_off_timeout 2147483647", "svc power stayon true", "locksettings set-disabled true",
-          "input keyevent KEYCODE_WAKEUP", "wm dismiss-keyguard", "logcat -G 16M"):
+          "input keyevent KEYCODE_WAKEUP", "wm dismiss-keyguard", "logcat -G 16M", "svc wifi disable", "svc data enable"):
     adb(c)
+# the emulator's -tcpdump sees the first NIC (cellular) only, so Wi-Fi stays off
+time.sleep(8)
+log("default net: " + adb("dumpsys connectivity 2>/dev/null | grep -m2 -E 'NetworkAgentInfo.*(MOBILE|WIFI|CELLULAR)' | cut -c1-160"))
 INFO["device"] = {k: adb(f"getprop {p}") for k, p in (("release", "ro.build.version.release"), ("sdk", "ro.build.version.sdk"),
                                                        ("fingerprint", "ro.build.fingerprint"), ("type", "ro.build.type"))}
 INFO["yt_preinstalled"] = adb(f"dumpsys package {YT} 2>/dev/null | grep -m2 -E 'versionName|codePath'")
@@ -329,9 +337,26 @@ if A.mode == "mitm":
     log("CA check: " + adb(f"ls -la /system/etc/security/cacerts/{name}; ls /system/etc/security/cacerts | wc -l"))
     for t in ("iptables", "ip6tables"):
         log(t + ": " + adb(f"{t} -I OUTPUT -p udp --dport 443 -j REJECT && {t} -I OUTPUT -p udp --dport 80 -j REJECT && echo ok"))
+    # the runner has no IPv6: mitmdump could not reach IPv6 servers, so the guest uses IPv4 only for TCP
+    log("ip6 tcp: " + adb("ip6tables -I OUTPUT -p tcp ! -o lo -j REJECT --reject-with tcp-reset && echo ok"))
     # restart zygote-forked processes that may have read the old store
     adb(f"am force-stop {YT}")
 
+if adb("id").startswith("uid=0") or "restarting" in adbx(["root"], 30) or adb("id").startswith("uid=0"):
+    adbx(["wait-for-device"], 60)
+    # the image's YouTube (/product/app/YouTube) has another signer: hide it and restart the framework so the
+    # official APK installs as a new package
+    sysdir = adb(f"pm path {YT} 2>/dev/null | head -1").replace("package:", "").rsplit("/", 1)[0]
+    if sysdir.startswith(("/product", "/system")):
+        log(f"hide {sysdir}: " + adb(f"mount -t tmpfs tmpfs {sysdir} && stop && sleep 2 && start && echo ok", 60))
+        for _ in range(90):
+            time.sleep(2)
+            if adb("getprop sys.boot_completed") == "1" and "package:" in adb("pm path android 2>/dev/null"):
+                break
+        time.sleep(10)
+        for c in ("svc power stayon true", "input keyevent KEYCODE_WAKEUP", "wm dismiss-keyguard"):
+            adb(c)
+        log("after framework restart: " + adb(f"pm path {YT} 2>&1 | head -2"))
 o = adbx(["install", "-r", "-g", "apk/yt.apk"], 600)
 log(f"yt install: {o[-200:]}")
 INFO["yt_version"] = adb(f"dumpsys package {YT} 2>/dev/null | grep -m1 versionName")
