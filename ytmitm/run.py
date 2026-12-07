@@ -71,13 +71,42 @@ class Job:
         self.log.write(line)
         self.log.flush()
 
+    def hide_preinstalled_youtube(self):
+        """google_apis images ship YouTube in /product/app/YouTube signed with another key, so the official Play APK
+        cannot replace it. Hide that APK with a tmpfs (init mount namespace) and restart the framework so the package
+        manager drops the system package; then the official APK installs as a normal app."""
+        p = sh(f"pm path {YT}")
+        self.note("preinstalled youtube", p + "\n" + sh(f"dumpsys package {YT} | grep -E 'versionName|codePath' | head -3"))
+        d = re.search(r"package:(/\S+)/[^/]+\.apk", p)
+        if not d:
+            return
+        self.note("hide", su(f"mount -t tmpfs tmpfs {d.group(1)}; ls -la {d.group(1)}; stop; sleep 2; start"))
+        t0 = time.time()
+        time.sleep(20)
+        while time.time() - t0 < 300:
+            if "package:" in sh("pm path android", 20) and sh("getprop sys.boot_completed", 10).strip() == "1":
+                break
+            time.sleep(5)
+        time.sleep(20)
+        self.note("after restart", sh(f"pm path {YT}; pm list packages | grep -c ."))
+
     def setup(self):
-        self.note("install youtube", run(["adb", "install", "-r", "-g", self.a.yt], 600))
+        r = run(["adb", "install", "-r", "-g", self.a.yt], 600)
+        if "INSTALL_FAILED_UPDATE_INCOMPATIBLE" in r:
+            self.note("install youtube (first try)", r)
+            self.hide_preinstalled_youtube()
+            r = run(["adb", "install", "-r", "-g", self.a.yt], 600)
+        self.note("install youtube", r)
+        if "Success" not in r:
+            raise SystemExit("official YouTube APK not installed")
         self.note("install probe", run(["adb", "install", "-r", "-t", "-g", self.a.probe], 120))
         self.note("yt version", sh(f"dumpsys package {YT} | grep -E 'versionName|targetSdk|flags=' | head -5"))
         self.shell_checks()
         self.note("proxy", sh("settings put global http_proxy 10.0.2.2:8080; settings get global http_proxy"))
-        self.note("block udp 443", su("iptables -I OUTPUT -p udp --dport 443 -j REJECT; ip6tables -I OUTPUT -p udp --dport 443 -j REJECT; iptables -S OUTPUT | head"))
+        # Only the proxy path is open: no QUIC, and no direct TCP 80/443 for clients that fall back to DIRECT after a
+        # proxy TLS failure (OkHttp/Chromium both do), so every web connection is seen by mitmdump.
+        self.note("block direct web", su("for t in iptables ip6tables; do $t -I OUTPUT -p udp --dport 443 -j REJECT; "
+                                         "$t -I OUTPUT -p tcp --dport 443 -j REJECT; $t -I OUTPUT -p tcp --dport 80 -j REJECT; done; iptables -S OUTPUT | head"))
 
     def shell_checks(self):
         """What the shell uid (= Shizuku/ADB) can and cannot do about CA trust."""
