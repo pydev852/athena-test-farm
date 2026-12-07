@@ -30,6 +30,8 @@ P.add_argument("--videos", required=True)
 P.add_argument("--watch", type=int, default=45)
 P.add_argument("--athena", default="")
 P.add_argument("--out", required=True)
+P.add_argument("--rounds", type=int, default=2, help="feed arms: home/search/shorts rounds")
+P.add_argument("--shorts", type=int, default=25, help="feed arms: Shorts swipes per round")
 A = P.parse_args()
 
 OUT = os.path.abspath(A.out)
@@ -289,6 +291,17 @@ def watch(idx, vid, uid):
             if new:
                 v["events"].append({"t": round(dt, 1), "block": new})
                 log(f"  {blk.how} {API_HOST} {new}; uid conns {uid_conns(uid)}")
+        if s["ps"] == 3 and v.get("first_play") is None:
+            v["first_play"] = round(dt, 2)
+            log(f"  first PLAYING at {dt:.1f}s")
+        if v.get("first_play") is not None:
+            if s["ps"] == 6:
+                v["buf_samples"] = v.get("buf_samples", 0) + 1
+                if v.get("_lastps") != 6:
+                    v["stalls"] = v.get("stalls", 0) + 1
+                    v.setdefault("stall_at", []).append(round(dt, 1))
+                    log(f"  BUFFERING at {dt:.1f}s")
+            v["_lastps"] = s["ps"]
         if s["adish"] and first_ad is None:
             first_ad = dt
             log(f"  ad-ish views at {dt:.1f}s: {s['adish']}")
@@ -335,6 +348,8 @@ def watch(idx, vid, uid):
         v["yt"] = m.group(1) if m else st[-300:]
         log(f"  athena yt: {v['yt']}")
         v["athena_vpn"] = bool(athena_vpn(RES.get("athena_uid")))
+    v.pop("_lastps", None)
+    v["first_ad"] = round(first_ad, 1) if first_ad is not None else None
     RES["videos"].append(v)
     json.dump(v, open(os.path.join(OUT, "raw", f"v{idx:02d}.json"), "w"))
     ids = {}
@@ -352,6 +367,10 @@ RCV = ATH + "/com.kin.athena.service.utils.receiver.TestControlReceiver"
 YT_MODES = {
     "off": "--ez yt false",
     "timer": "--ez yt true --el ytDelayMs 10000 --el ytWindowMs 0 --el ytIdleMs 15000",
+    # H5: QUIC to youtubei/googlevideo/youtube.com refused, no cut ever (the delay never comes)
+    "quic": "--ez yt true --ez ytQuic true --el ytDelayMs 999999999 --el ytIdleMs 15000",
+    # H8 (Shorts): cut youtubei 1.5 s after any googlevideo bytes and keep refusing it while video flows
+    "cut": "--ez yt true --el ytDelayMs 1500 --el ytMinBytes 1 --el ytWindowMs 0 --el ytIdleMs 15000",
     "burst": "--ez yt true --el ytDelayMs 5000 --el ytBurstIdleMs 8000 --el ytWindowMs 3000 --el ytIdleMs 15000",
 }
 
@@ -565,6 +584,8 @@ adb(f"cmd appops set {YT} POST_NOTIFICATION ignore")
 
 if A.arm.startswith("athena:"):
     athena_setup(A.arm.split(":", 1)[1])
+elif A.arm.startswith("feed:"):
+    athena_setup("cut" if A.arm == "feed:athena" else "off")
 arm_setup(uid)
 
 # first start: the home screen, a look at what it shows
@@ -578,6 +599,120 @@ for i in range(3):
         break
     time.sleep(2); n = uidump(f"first-launch-{i}")
     log(f"after dismiss: {texts(n)[:30]}")
+
+AD_FEED = re.compile(r"^(ad|sponsored)$|\bsponsored\b|^ad [\u00b7\u2022]|visit advertiser|why this ad|my ad center|"
+                     r"\bad \d+ of \d+\b|^(shop now|install|learn more|sign up|get offer|book now|download)$", re.I)
+ERR_TXT = re.compile(r"something went wrong|tap to retry|^retry$|you're offline|no connection|couldn't|try again|"
+                     r"connect to the internet|error", re.I)
+
+
+def screen():
+    m = re.search(r"(\d+)x(\d+)", adb("wm size"))
+    return (int(m.group(1)), int(m.group(2))) if m else (1080, 2400)
+
+
+def feed_phase(name, uid, swipes, wait, block_at=None, swipe_kind="feed"):
+    """swipe through one surface, dump the UI after each swipe and count ad labels, errors and new items"""
+    W, H = screen()
+    ph = {"name": name, "steps": [], "ads": [], "errors": [], "items": 0}
+    seen = set()
+    blk = Block(uid, "reset") if block_at is not None else None
+    t0 = time.time()
+    st0 = tctl("STATUS") if A.arm == "feed:athena" else ""
+    for i in range(swipes + 1):
+        dt = time.time() - t0
+        if blk is not None and i >= block_at:
+            new = blk.add(resolve(API_HOST))
+            if new:
+                log(f"  [{name}] block youtubei {new} (stand-in for an Athena per-uid SNI reset)")
+                ph.setdefault("block", []).append({"i": i, "t": round(dt, 1), "ips": new})
+        nodes = uidump(f"{name}-{i:02d}")
+        nyt = [n for n in nodes if n.get("package") == YT]
+        tx = [x.strip() for x in texts(nyt) if x and x.strip()]
+        ads = sorted({x[:80] for x in tx if AD_FEED.search(x)})
+        errs = sorted({x[:80] for x in tx if ERR_TXT.search(x)})
+        new_items = [x for x in tx if len(x) > 25 and x not in seen]
+        seen.update(new_items)
+        ph["steps"].append({"i": i, "t": round(dt, 1), "ads": ads, "errors": errs, "new": len(new_items), "n": len(tx)})
+        if ads:
+            ph["ads"].append({"i": i, "ads": ads})
+        if errs:
+            ph["errors"].append({"i": i, "errors": errs})
+        log(f"  [{name}] step {i} t={dt:.0f}s new={len(new_items)} ads={ads} errors={errs} sample={[x for x in tx if len(x) > 25][:3]}")
+        if i % 3 == 0 or ads or errs:
+            shot(f"{name}-{i:02d}")
+        if i == swipes:
+            break
+        f = focus()
+        if YT not in f:
+            log(f"  [{name}] YouTube not in front ({f}); bringing it back")
+            adb(f"monkey -p {YT} -c android.intent.category.LAUNCHER 1", 30); time.sleep(3)
+            continue
+        if swipe_kind == "shorts":
+            adb(f"input swipe {W // 2} {int(H * 0.75)} {W // 2} {int(H * 0.25)} 200")
+        else:
+            adb(f"input swipe {W // 2} {int(H * 0.8)} {W // 2} {int(H * 0.3)} 350")
+        time.sleep(wait)
+    ph["items"] = len(seen)
+    if blk is not None:
+        n, cnt = blk.clear()
+        ph["unblocked"] = n
+        ph["counters"] = cnt
+    if st0:
+        m0 = re.search(r'"yt":(\{[^}]*\})', st0); m1 = re.search(r'"yt":(\{[^}]*\})', tctl("STATUS"))
+        ph["yt_before"] = m0.group(1) if m0 else st0[-200:]
+        ph["yt_after"] = m1.group(1) if m1 else ""
+        log(f"  [{name}] athena yt after: {ph['yt_after']}")
+    ph["ad_steps"] = len(ph["ads"])
+    ph["error_steps"] = len(ph["errors"])
+    log(f"PHASE {name}: steps={len(ph['steps'])} ad_steps={ph['ad_steps']} error_steps={ph['error_steps']} items={ph['items']}")
+    return ph
+
+
+def tap_text(want):
+    nodes = uidump("tap-" + want.replace(" ", "_"))
+    for n in nodes:
+        if n.get("package") == YT and (n.get("text") or n.get("content-desc") or "").strip().lower() == want.lower():
+            f = focus()
+            if YT not in f:
+                log(f"REFUSE tap {want}: focus {f}"); return False
+            x1, y1, x2, y2 = n["b"]
+            adb(f"input tap {(x1 + x2) // 2} {(y1 + y2) // 2}")
+            log(f"TAP {want} ({f})")
+            return True
+    log(f"no '{want}' to tap")
+    return False
+
+
+def feed_run(uid):
+    how = A.arm.split(":", 1)[1]
+    blk_at = 1 if how == "rst" else None
+    RES["phases"] = []
+    for rnd in range(A.rounds):
+        # Home feed: launcher start, then scroll
+        adb(f"am force-stop {YT}"); time.sleep(2)
+        adb(f"monkey -p {YT} -c android.intent.category.LAUNCHER 1", 30); time.sleep(10)
+        dismiss(uidump(f"home{rnd}-pre"))
+        RES["phases"].append(feed_phase(f"home{rnd}", uid, 12, 3, blk_at))
+        # search results (ad-heavy queries)
+        q = ["car insurance", "vpn", "online casino", "credit card"][rnd % 4]
+        log("search: " + adb(f"am start -W -a android.intent.action.VIEW -d {shlex.quote('https://www.youtube.com/results?search_query=' + q.replace(' ', '+'))} {YT}", 60)[-100:])
+        time.sleep(8)
+        RES["phases"].append(feed_phase(f"search{rnd}", uid, 10, 3, blk_at))
+        # Shorts: the bottom-bar tab, then swipe up through the feed
+        adb(f"monkey -p {YT} -c android.intent.category.LAUNCHER 1", 30); time.sleep(4)
+        if not tap_text("Shorts"):
+            adb(f"am start -W -a android.intent.action.VIEW -d https://www.youtube.com/shorts {YT}", 60)
+        time.sleep(8)
+        RES["phases"].append(feed_phase(f"shorts{rnd}", uid, A.shorts, 6, blk_at, "shorts"))
+        json.dump(RES, open(os.path.join(OUT, "summary.json"), "w"), indent=1)
+
+
+if A.arm.startswith("feed:"):
+    feed_run(uid)
+    LOGSTOP.set()
+    adbx(["logcat", "-d", "-v", "epoch", "-b", "all"], 120, os.path.join(OUT, "logcat.txt"))
+    finish("ok")
 
 vids = [x for x in A.videos.split(",") if x]
 for i, vid in enumerate(vids):

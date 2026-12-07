@@ -1,4 +1,4 @@
-name: ytt
+name: ytqs
 
 # YouTube app ads vs timing and connection tricks (scripts/ytt.py), research for Athena's VPN: one arm and one API level
 # per emulator job, logged out, no account. The official YouTube APK is downloaded in the job and its signing certificate
@@ -6,7 +6,7 @@ name: ytt
 
 on:
   push:
-    branches: [yt-midroll]
+    branches: [yt-quic-shorts]
     paths: [data/ytt/run.json]
 
 permissions:
@@ -69,8 +69,10 @@ jobs:
           ATHENA: ${{ matrix.athena }}
         run: |
           mkdir -p apk "$OUT"
-          url=$(python3 -c 'import json; print(json.load(open("data/ytt/run.json"))["apk_url"])')
-          curl -fsSL --retry 3 -o apk/yt.apk "$url"
+          # official APK from APKMirror: file hash and Google's signing certificate checked (scripts/ytapk.sh)
+          page=$(python3 -c 'import json; print(json.load(open("data/ytt/run.json"))["apk_page"])')
+          want=$(python3 -c 'import json; print(json.load(open("data/ytt/run.json"))["apk_sha256"])')
+          bash scripts/ytapk.sh apk/yt.apk "$page" "$want"
           sha256sum apk/yt.apk | tee "$OUT/yt.sha256"
           AS=$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -1)apksigner
           "$AS" verify --print-certs apk/yt.apk | tee "$OUT/yt-certs.txt"
