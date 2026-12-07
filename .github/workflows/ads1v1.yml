@@ -2,8 +2,13 @@ name: ads1v1
 
 # Ad-blocking comparison (scripts/ads1v1.py): one build, one list condition and one API level per emulator job; the
 # list files are fetched once per run so every job blocks with the same files. Corpora in data/ads1v1.
+# Runs on a push of data/ads1v1/run.json to this branch (its configs, probe_tag and max_parallel), as a workflow that is
+# not on the default branch cannot be dispatched.
 
 on:
+  push:
+    branches: [ads-1v1]
+    paths: [data/ads1v1/run.json]
   workflow_dispatch:
     inputs:
       configs:
@@ -24,15 +29,24 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       matrix: ${{ steps.m.outputs.matrix }}
+      probe_tag: ${{ steps.m.outputs.probe_tag }}
+      max_parallel: ${{ steps.m.outputs.max_parallel }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - id: m
         env:
           CFGS: ${{ inputs.configs }}
+          PROBE: ${{ inputs.probe_tag }}
+          MAXP: ${{ inputs.max_parallel }}
         run: |
           python3 - <<'EOF' >> "$GITHUB_OUTPUT"
           import json, os
+          run = json.load(open("data/ads1v1/run.json")) if not os.environ.get("CFGS") else {}
+          cfgs = json.loads(os.environ["CFGS"]) if os.environ.get("CFGS") else run["configs"]
+          print("probe_tag=" + (os.environ.get("PROBE") or run.get("probe_tag", "adprobe-1")))
+          print("max_parallel=" + str(min(4, int(os.environ.get("MAXP") or run.get("max_parallel", 4)))))
           inc = []
-          for c in json.loads(os.environ["CFGS"]):
+          for c in cfgs:
               tag, kind, cond, api = c.split("|")
               inc.append({"tag": tag, "kind": kind, "cond": cond, "api": api, "id": f"{kind}-{cond}-api{api}"})
           assert 0 < len(inc) <= 16 and len({x["id"] for x in inc}) == len(inc), inc
@@ -57,7 +71,7 @@ jobs:
     timeout-minutes: 60
     strategy:
       fail-fast: false
-      max-parallel: ${{ fromJSON(inputs.max_parallel) }}
+      max-parallel: ${{ fromJSON(needs.setup.outputs.max_parallel) }}
       matrix: ${{ fromJSON(needs.setup.outputs.matrix) }}
     env:
       OUT: out/${{ matrix.id }}
@@ -80,7 +94,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ matrix.tag }}
-          PROBE: ${{ inputs.probe_tag }}
+          PROBE: ${{ needs.setup.outputs.probe_tag }}
         run: |
           mkdir -p apk "$OUT" probe
           gh release download "$TAG" -R "$GITHUB_REPOSITORY" -p '*.apk' -D apk
