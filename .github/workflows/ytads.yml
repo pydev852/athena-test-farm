@@ -68,9 +68,11 @@ jobs:
       - name: YouTube APK (official, certificate checked)
         run: |
           mkdir -p apk
-          curl -fsSL -A "Mozilla/5.0 (X11; Linux x86_64)" -o apk/yt.apk "https://d.apkpure.com/b/APK/com.google.android.youtube?version=latest"
+          curl -fsSL -A "Mozilla/5.0 (X11; Linux x86_64)" -o apk/yt.apk "https://d.apkpure.com/b/APK/com.google.android.youtube?version=latest" \
+            || { U=$(curl -fsS "https://ws75.aptoide.com/api/7/app/getMeta?package_name=com.google.android.youtube" | python3 -c "import json,sys;print(json.load(sys.stdin)['data']['file']['path'])"); echo "aptoide $U"; curl -fsSL -o apk/yt.apk "$U"; }
+          unzip -l apk/yt.apk | awk '{print $4}' | grep '^lib/' | cut -d/ -f2 | sort | uniq -c
           BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
-          "$BT/apksigner" verify --print-certs apk/yt.apk 2>/dev/null | grep -i "SHA-256" | tee "$OUT/yt-certs.txt"
+          ls -la apk/yt.apk; "$BT/apksigner" verify --print-certs -v apk/yt.apk 2>/dev/null | grep -i "SHA-256" | tee "$OUT/yt-certs.txt"
           grep -q "3d7a1223019aa39d9ea0e3436ab7c0896bfb4fb679f4de5fe7c23f326c8f994a" "$OUT/yt-certs.txt"
           "$BT/aapt2" dump badging apk/yt.apk | head -1 | tee "$OUT/yt-version.txt"
           sha256sum apk/yt.apk | tee -a "$OUT/yt-version.txt"
