@@ -378,6 +378,53 @@ class _(Base):
         return None
 
 
+class NetCut(Base):
+    """Athena's Shizuku firewall (OEM_DENY_3 chain, one deny bit per uid) switched on for YouTube while an ad is on screen"""
+    hold = 30.0     # max seconds of cut per ad
+    t_cut = None
+    def setup(self):
+        sh_setup("cmd connectivity set-chain3-enabled true; cmd connectivity get-chain3-enabled")
+    def cut(self, on):
+        st = "false" if on else "true"
+        o = adb(f"cmd connectivity set-package-networking-enabled {st} {YT}; cmd connectivity get-package-networking-enabled {YT}", 20)
+        self.t_cut = time.time() if on else None
+        return ("CUT " if on else "RESTORE ") + o[-80:]
+    def before(self, vid):
+        if self.t_cut:
+            log(self.cut(False))
+    def on_ad(self, vid, hits, nodes, k):
+        if self.t_cut is None:
+            return self.cut(True)
+        if time.time() - self.t_cut > self.hold:
+            return self.cut(False)
+        return None
+    def on_clear(self):
+        if self.t_cut is not None:
+            return self.cut(False)
+        return None
+
+
+@exp("netcut")
+class _(NetCut):
+    desc = "while an ad is on screen, YouTube's uid denied on every network (cmd connectivity chain3, Athena's Shizuku firewall); restored when the ad is gone or after 30 s"
+
+
+@exp("netcut5")
+class _(NetCut):
+    desc = "when an ad appears, YouTube's uid denied for 5 s (cmd connectivity chain3), then restored"
+    hold = 5.0
+    done = False
+    def before(self, vid):
+        super().before(vid); self.done = False
+    def on_ad(self, vid, hits, nodes, k):
+        if self.t_cut is None and not self.done:
+            self.done = True
+            return self.cut(True)
+        if self.t_cut is not None and time.time() - self.t_cut > self.hold:
+            return self.cut(False)
+        return None
+
+
 @exp("info")
 class _(Base):
     desc = "facts only: package, signer, components, media session and accessibility of the ad UI"
@@ -468,6 +515,12 @@ def main():
             nodes, dt, idle_err = uidump(f"v{i}")
             if anr_wait(nodes):
                 RES.setdefault("anr", 0); RES["anr"] += 1
+            bot = any("not a bot" in n.get("text", "") for n in nodes)
+            if bot:
+                RES.setdefault("bot_samples", 0); RES["bot_samples"] += 1
+                for n in nodes:
+                    if n.get("text", "").strip().lower() == "cancel" and n.get("package") == YT:
+                        tap_node(n, "bot dialog Cancel"); break
             hits = ad_nodes(nodes)
             tids, topraw = top_ids()
             md = media()
@@ -480,7 +533,7 @@ def main():
             else:
                 act = E.on_clear()
             s = {"t": ts, "ad": ad, "ui": hits[:6], "top": tids, "dump_s": round(dt, 1), "idle_err": idle_err,
-                 "n_nodes": len(nodes), "media": md, "focus": focus()[-90:], "act": act, "shot": os.path.basename(p)}
+                 "n_nodes": len(nodes), "bot": bot, "media": md, "focus": focus()[-90:], "act": act, "shot": os.path.basename(p)}
             samples.append(s)
             log(f"  {vid} t={ts} ad={ad} ui={[h['t'] or h['d'] or h['id'] for h in hits][:4]} top={tids[:4]} "
                 f"dump={dt:.1f}s nodes={len(nodes)} media={md['state'][:1]} act={act}")
