@@ -98,7 +98,8 @@ def uidump(tag):
 
 AD_TXT = re.compile(r"^(skip|skip ad|skip ads|sponsored|ad|ad ·.*|.*\bsponsored\b.*|visit advertiser|"
                     r"my ad center|why this ad.*|ad \d+ of \d+.*|.*\bad \d+ of \d+.*|video will play after ad.*)$", re.I)
-AD_ID = re.compile(r"(?:^|[/_])(?:skip|ads?|sponsored|instream|adchoices)(?:_|$)", re.I)
+AD_ID = re.compile(r"(?:^|/)(ad_progress_text|skip_ad_button|modern_skip_ad_text|skip_ad_text|ad_countdown|"
+                   r"ad_badge|player_learn_more_button|ad_cta_button)$", re.I)
 
 
 def ad_nodes(nodes):
@@ -113,6 +114,9 @@ def ad_nodes(nodes):
 
 
 TOP_ID = re.compile(r"app:id/((?:\w+_)?(?:skip|ads?|sponsored|instream|adchoices)(?:_\w+)?)\b", re.I)
+# ids that are on screen only while an ad plays (seen with a "Sponsored" ad on 21.47.484); containers are not
+STRONG = re.compile(r"^(ad_progress_text|skip_ad_button|modern_skip_ad_text|skip_ad_text|ad_countdown|ad_badge|"
+                    r"player_learn_more_button|ad_cta_button|skip_ad.*|.*skip_ad.*)$")
 
 
 def top_ids():
@@ -127,7 +131,8 @@ def top_ids():
         f = re.search(r"\{[0-9a-f]+ ([VIG.])\S* \S+ (-?\d+),(-?\d+)-(-?\d+),(-?\d+)", l)
         if f and f.group(1) == "V" and int(f.group(4)) > int(f.group(2)) and int(f.group(5)) > int(f.group(3)):
             vis.add(m.group(1))
-    return sorted(vis), o
+    strong = sorted(v for v in vis if STRONG.match(v))
+    return sorted(vis), strong
 
 
 def media():
@@ -257,6 +262,9 @@ class _(Base):
             sh_setup(f"pm disable-user --user 0 {YT}/{c}")
             sh_setup(f"pm disable {YT}/{c}")
         sh_setup(f"pm dump {YT} | grep -A40 -i 'disabledComponents' | head -60")
+        # the same for a Google Play services component (ad id service)
+        sh_setup("pm disable com.google.android.gms/com.google.android.gms.ads.identifier.service.AdvertisingIdService")
+        sh_setup("pm disable-user --user 0 com.google.android.gms/com.google.android.gms.ads.identifier.service.AdvertisingIdService")
 
 
 @exp("appops")
@@ -517,45 +525,56 @@ def main():
         samples, k = [], 0
         while time.time() - t0 < A.watch:
             ts = round(time.time() - t0, 1)
-            nodes, dt, idle_err = uidump(f"v{i}")
-            if anr_wait(nodes):
-                RES.setdefault("anr", 0); RES["anr"] += 1
-            bot = any("not a bot" in n.get("text", "") for n in nodes)
-            if bot:
-                RES.setdefault("bot_samples", 0); RES["bot_samples"] += 1
-                for n in nodes:
-                    if n.get("text", "").strip().lower() == "cancel" and n.get("package") == YT:
-                        tap_node(n, "bot dialog Cancel"); break
-            hits = ad_nodes(nodes)
-            tids, topraw = top_ids()
+            t1 = time.time()
+            tids, strong = top_ids()
+            dtop = time.time() - t1
             md = media()
-            p = shot(f"v{i}-{int(ts):03d}")
-            ad = bool(hits) or bool(tids)
+            ad = bool(strong)
+            nodes, dt, idle_err, hits, bot = [], 0.0, False, [], False
+            # uiautomator only when needed (it waits for idle and takes 2-8 s while video plays)
+            if ad or len(samples) % 4 == 0 or not md["state"] or md["state"][0][0] != "PLAYING":
+                nodes, dt, idle_err = uidump(f"v{i}")
+                if anr_wait(nodes):
+                    RES.setdefault("anr", 0); RES["anr"] += 1
+                bot = any("not a bot" in n.get("text", "") for n in nodes)
+                if bot:
+                    RES.setdefault("bot_samples", 0); RES["bot_samples"] += 1
+                    for n in nodes:
+                        if n.get("text", "").strip().lower() == "cancel" and n.get("package") == YT:
+                            tap_node(n, "bot dialog Cancel"); break
+                hits = ad_nodes(nodes)
+                ad = ad or bool([h for h in hits if h["t"] or h["id"]])
+            p = shot(f"v{i}-{int(ts):03d}") if (ad or len(samples) % 3 == 0) else ""
             act = None
             if ad:
                 act = E.on_ad(vid, hits, nodes, k)
                 k += 1
             else:
                 act = E.on_clear()
-            s = {"t": ts, "ad": ad, "ui": hits[:6], "top": tids, "dump_s": round(dt, 1), "idle_err": idle_err,
-                 "n_nodes": len(nodes), "bot": bot, "media": md, "focus": focus()[-90:], "act": act, "shot": os.path.basename(p)}
+            s = {"t": ts, "ad": ad, "ui": hits[:6], "top": strong, "top_all": [x for x in tids if x not in strong][:6],
+                 "top_s": round(dtop, 1), "dump_s": round(dt, 1), "idle_err": idle_err,
+                 "n_nodes": len(nodes), "bot": bot, "media": md, "act": act, "shot": os.path.basename(p)}
             samples.append(s)
-            log(f"  {vid} t={ts} ad={ad} ui={[h['t'] or h['d'] or h['id'] for h in hits][:4]} top={tids[:4]} "
-                f"dump={dt:.1f}s nodes={len(nodes)} media={md['state'][:1]} act={act}")
+            log(f"  {vid} t={ts} ad={ad} ui={[h['t'] or h['d'] or h['id'] for h in hits][:4]} top={strong[:4]} "
+                f"top_s={dtop:.1f} dump={dt:.1f}s media={md['state'][:1]} act={act}")
             if A.exp == "info" and len(samples) in (2, 6, 12):
                 tag = f"{i}-{len(samples)}-{'ad' if ad else 'noad'}"
                 open(os.path.join(OUT, "top", f"top-{tag}.txt"), "w").write(adb("dumpsys activity top", 60) + "\n")
                 open(os.path.join(OUT, "top", f"media-{tag}.txt"), "w").write(adb("dumpsys media_session", 60) + "\n")
                 open(os.path.join(OUT, "top", f"audio-{tag}.txt"), "w").write(adb("dumpsys audio", 60) + "\n")
-            time.sleep(max(0.0, 2.0 - (time.time() - t0 - ts)))
+            time.sleep(max(0.0, 1.5 - (time.time() - t0 - ts)))
         # did the content play? the media session position at the end, and an error text on screen
         nodes, _, _ = uidump(f"v{i}-end")
         errs = [n.get("text") for n in nodes if re.search(r"(?i)(something went wrong|error|try again|"
                                                           r"no connection|offline|playback|sign in to confirm)",
                                                           n.get("text", ""))]
         ads = [s for s in samples if s["ad"]]
+        playing = [s for s in samples if s["media"]["state"] and s["media"]["state"][0][0] == "PLAYING"]
+        content = [s for s in playing if not s["ad"]]
         v = {"vid": vid, "ad_samples": len(ads), "samples": len(samples), "first_ad_t": ads[0]["t"] if ads else None,
-             "last_ad_t": ads[-1]["t"] if ads else None, "errors": errs[:4], "end_media": media(),
+             "last_ad_t": ads[-1]["t"] if ads else None,
+             "playing_samples": len(playing), "content_samples": len(content),
+             "first_content_t": content[0]["t"] if content else None, "errors": errs[:4], "end_media": media(),
              "actions": [s["act"] for s in samples if s["act"]], "detail": samples}
         RES["videos"].append(v)
         log(f"VIDEO {i} {vid} done: ad_samples={len(ads)}/{len(samples)} errors={errs[:2]}")

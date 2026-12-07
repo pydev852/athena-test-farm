@@ -1,9 +1,9 @@
 {
- "configs": ["35|probe", "36|probe"],
- "videos": "data/ytadb/probe.txt",
- "n": 22,
- "watch": 20,
+ "configs": ["35|base", "35|skip", "35|netcut", "35|mute", "35|mediakeys", "35|netcut5", "35|pmclear", "35|comp", "35|appops", "35|locale", "35|datasaver", "35|webview"],
+ "videos": "data/ytadb/yt1.txt",
+ "n": 10,
+ "watch": 45,
  "yt_tag": "/apk/google-inc/youtube/youtube-21-47-484-release/youtube-21-47-484-3-android-apk-download/",
  "max_parallel": 3,
- "note": "probe: which videos escape the datacenter-IP bot check (08 saw dQw4w9WgXcQ play)"
+ "note": "round 1: 10 plays of dQw4w9WgXcQ x 45 s per arm, API 35"
 }
