@@ -1,4 +1,31 @@
-{"configs": ["vs-athena-84dd7ef|athena|default|33", "vs-athena-84dd7ef|athena|extreme|33", "vs-netguard-2.337|netguard|default|33",
-             "vs-tc-2026110101|tc|default|33", "vs-rethink-v0.5.8|rethink|hagezi|33", "vs-pdf-1.50.61.5|pdf|default|33",
-             "vs-netguard-2.337|netguard|hagezi|33", "vs-tc-2026110101|tc|hagezi|33"],
- "probe_tag": "adprobe-vs2", "max_parallel": 6, "note": "smoke 2: fixes and speed tests"}
+{
+ "configs": [
+  "vs-athena-84dd7ef|athena|default|33",
+  "vs-athena-84dd7ef|athena|extreme|33",
+  "vs-rethink-v0.5.8|rethink|default|33",
+  "vs-rethink-v0.5.8|rethink|hagezi|33",
+  "vs-netguard-2.337|netguard|default|33",
+  "vs-netguard-2.337|netguard|hagezi|33",
+  "vs-dnsnet-1.3.17|dnsnet|default|33",
+  "vs-dnsnet-1.3.17|dnsnet|hagezi|33",
+  "vs-pdf-1.50.61.5|pdf|default|33",
+  "vs-pdf-1.50.61.5|pdf|hagezi|33",
+  "vs-tc-2026110101|tc|default|33",
+  "vs-tc-2026110101|tc|hagezi|33",
+  "vs-athena-84dd7ef|athena|default|36",
+  "vs-athena-84dd7ef|athena|extreme|36",
+  "vs-rethink-v0.5.8|rethink|default|36",
+  "vs-rethink-v0.5.8|rethink|hagezi|36",
+  "vs-netguard-2.337|netguard|default|36",
+  "vs-netguard-2.337|netguard|hagezi|36",
+  "vs-dnsnet-1.3.17|dnsnet|default|36",
+  "vs-dnsnet-1.3.17|dnsnet|hagezi|36",
+  "vs-pdf-1.50.61.5|pdf|default|36",
+  "vs-pdf-1.50.61.5|pdf|hagezi|36",
+  "vs-tc-2026110101|tc|default|36",
+  "vs-tc-2026110101|tc|hagezi|36"
+ ],
+ "probe_tag": "adprobe-vs2",
+ "max_parallel": 7,
+ "note": "loop 1 (full matrix, API 33 and 36)"
+}
