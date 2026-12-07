@@ -329,6 +329,12 @@ def watch(idx, vid, uid):
         log(f"  unblock {n} addresses; counters: {cnt}")
     v["final_ui"] = texts(uidump(f"v{idx:02d}-end"))[:40]
     log(f"  end ui: {v['final_ui'][:20]}")
+    if A.arm.startswith("athena:"):
+        st = tctl("STATUS")
+        m = re.search(r'"yt":(\{[^}]*\})', st)
+        v["yt"] = m.group(1) if m else st[-300:]
+        log(f"  athena yt: {v['yt']}")
+        v["athena_vpn"] = bool(athena_vpn(RES.get("athena_uid")))
     RES["videos"].append(v)
     json.dump(v, open(os.path.join(OUT, "raw", f"v{idx:02d}.json"), "w"))
     ids = {}
@@ -337,6 +343,189 @@ def watch(idx, vid, uid):
             ids[a] = ids.get(a, 0) + 1
     log(f"VIDEO {idx} done: samples={len(v['samples'])} adish={ids} last={v['samples'][-1] if v['samples'] else None}")
 
+
+
+# ---------------- Athena (yt-midroll prototype, debug build) ----------------
+ACT = "com.kin.athena.presentation.MainActivity"
+ATH = "com.kin.athena.debug"
+RCV = ATH + "/com.kin.athena.service.utils.receiver.TestControlReceiver"
+YT_MODES = {
+    "off": "--ez yt false",
+    "timer": "--ez yt true --el ytDelayMs 10000 --el ytWindowMs 0 --el ytIdleMs 15000",
+    "burst": "--ez yt true --el ytDelayMs 5000 --el ytBurstIdleMs 8000 --el ytWindowMs 3000 --el ytIdleMs 15000",
+}
+
+
+def netstate(to=30):
+    o = adb("dumpsys connectivity", to)
+    nets = {}
+    for l in o.splitlines():
+        if l.startswith("  NetworkAgentInfo{"):
+            i = re.search(r"network\{(\d+)\}", l)
+            if not i:
+                continue
+            tr = re.search(r"Transports: ([A-Z|]+)", l)
+            ow = re.search(r"(?:OwnerUid|EstablishingAppUid): (\d+)", l)
+            dns = re.search(r"DnsAddresses: \[([^\]]*)\]", l)
+            nets[i.group(1)] = {"tr": tr.group(1) if tr else "", "owner": ow.group(1) if ow else "",
+                                "dns": [x.strip().lstrip("/") for x in dns.group(1).split(",")] if dns else [],
+                                "validated": "VALIDATED" in l, "line": l[:600]}
+    return nets
+
+
+def athena_vpn(uid):
+    n = netstate()
+    return [k for k, v in n.items() if "VPN" in v["tr"] and v["owner"] in (uid, "")]
+
+
+def pkg_uid(pkg):
+    m = re.search(rf"package:{re.escape(pkg)} uid:(\d+)", adb(f"pm list packages -U {pkg} 2>/dev/null"))
+    return m.group(1) if m else None
+
+
+UI_I = [0]
+
+
+def a_uidump():
+    UI_I[0] += 1
+    adb("uiautomator dump /sdcard/ui.xml >/dev/null 2>&1", 30)
+    x = adb("cat /sdcard/ui.xml", 30)
+    open(os.path.join(OUT, "ui", f"athena-{UI_I[0]:03d}.xml"), "w").write(x + "\n")
+    nodes = []
+    for m in re.finditer(r"<node ([^>]*?)/?>", x):
+        a = dict(re.findall(r'([\w-]+)="([^"]*)"', m.group(1)))
+        b = re.match(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", a.get("bounds", ""))
+        if b:
+            a["b"] = tuple(int(v) for v in b.groups())
+            nodes.append(a)
+    return nodes
+
+
+def a_find(nodes, texts):
+    for t in texts:
+        for n in nodes:
+            for k in ("text", "content-desc"):
+                if n.get(k, "").strip().lower() == t.lower():
+                    return n, t
+    return None, None
+
+
+def a_tap(pat, n, why, fg=""):
+    f = focus()
+    if pat not in f and pat not in fg:
+        log(f"REFUSE tap {why}: focus={f}"); return False
+    x1, y1, x2, y2 = n["b"]
+    adb(f"input tap {(x1 + x2) // 2} {(y1 + y2) // 2}")
+    log(f"TAP {why} at {(x1 + x2) // 2},{(y1 + y2) // 2} ({f})")
+    return True
+
+
+def start_vpn(pkg, uid):
+    W, H = 1080, 2400
+    m = re.search(r"(\d+)x(\d+)", adb("wm size"))
+    if m:
+        W, H = int(m.group(1)), int(m.group(2))
+    adb(f"am start -W -n {pkg}/{ACT}", 60)
+    time.sleep(3)
+    shield_taps = relaunches = 0
+    for i in range(60):
+        f = focus()
+        up = athena_vpn(uid)
+        if up and not re.search(r"vpndialogs|GrantPermissions|permissioncontroller|RequestIgnoreBattery", f):
+            log(f"VPN up net={up} focus={f}")
+            return True
+        nodes = a_uidump()
+        pk = {}
+        for n in nodes:
+            pk[n.get("package", "")] = pk.get(n.get("package", ""), 0) + 1
+        fg = max(pk, key=pk.get) if pk else ""
+        log(f"UI {i} focus={f} fg={fg} vpn={up} texts={[n.get('text') or n.get('content-desc') for n in nodes if n.get('text') or n.get('content-desc')][:20]}")
+        anr, _ = a_find(nodes, ["Wait"])
+        if anr and any("isn't responding" in n.get("text", "") for n in nodes):
+            x1, y1, x2, y2 = anr["b"]; adb(f"input tap {(x1 + x2) // 2} {(y1 + y2) // 2}"); log("TAP Wait on an ANR dialog")
+        elif "com.android.vpndialogs" in f:
+            n, t = a_find(nodes, ["OK", "Allow"])
+            if n: a_tap("com.android.vpndialogs", n, "vpn-consent " + t, fg)
+        elif "GrantPermissions" in f or "permissioncontroller" in f:
+            n, t = a_find(nodes, ["Allow", "ALLOW", "While using the app"])
+            if n: tap("permissioncontroller", n, "permission " + t, fg)
+        elif "RequestIgnoreBatteryOptimizations" in f or "com.android.settings" in f:
+            n, t = a_find(nodes, ["Allow", "ALLOW", "OK"])
+            if n: a_tap("com.android.settings", n, "battery " + t, fg)
+        elif pkg in f and any("Disable Firewall" in (n.get("text") or "") for n in nodes):
+            n, t = a_find(nodes, ["Cancel"])
+            if n: a_tap(pkg, n, "keep firewall on: Cancel", fg)
+        elif pkg in f and not up and shield_taps >= 2 and relaunches < 3:
+            relaunches += 1; shield_taps = 0
+            log(f"shield taps had no effect: relaunch #{relaunches}")
+            adb(f"am start -W -n {pkg}/{ACT}", 60); time.sleep(5)
+        elif pkg in f:
+            n, t = a_find(nodes, ["Use VPN", "Allow", "Continue", "Next", "Get started", "Get Started", "Accept", "I agree", "Agree",
+                                "Got it", "OK", "Done", "Skip", "Start", "Enable"])
+            if n:
+                a_tap(pkg, n, "athena " + t, fg)
+            elif not up:
+                c = [n for n in nodes if n.get("clickable") == "true" and n.get("package") == pkg and n["b"][2] <= W * 0.35
+                     and n["b"][1] >= H * 0.02 and n["b"][3] <= H * 0.2 and (n["b"][2] - n["b"][0]) < W * 0.3]
+                c.sort(key=lambda n: (n["b"][1], n["b"][0]))
+                if c:
+                    shield_taps += 1; a_tap(pkg, c[0], f"shield #{shield_taps} {c[0].get('bounds')}", fg)
+                    time.sleep(3)
+                else:
+                    log("no shield candidate")
+        else:
+            log(f"unexpected focus {f}; relaunching")
+            adb(f"am start -W -n {pkg}/{ACT}", 60)
+        time.sleep(2.5)
+    return bool(athena_vpn(uid))
+
+
+
+
+def tctl(action, extra=""):
+    return adb(f"am broadcast -n {RCV} -a com.kin.athena.test.{action} {extra}", 60)
+
+
+LOGSTOP = threading.Event()
+
+
+def logcat_stream():
+    f = open(os.path.join(OUT, "logcat-yt.txt"), "w")
+    p = subprocess.Popen(["adb", "logcat", "-v", "epoch"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
+                         errors="replace", stdin=subprocess.DEVNULL)
+    for l in p.stdout:
+        if "YT midroll" in l or "FATAL" in l or "AndroidRuntime" in l or "[Test]" in l:
+            f.write(l); f.flush()
+        if LOGSTOP.is_set():
+            break
+    p.kill()
+
+
+def athena_setup(mode):
+    if mode not in YT_MODES:
+        finish(f"fail: unknown athena mode {mode}")
+    if not A.athena:
+        finish("fail: no Athena APK")
+    log("install Athena: " + adbx(["install", "-r", "-g", A.athena], 300)[-200:])
+    auid = pkg_uid(ATH)
+    if not auid:
+        finish("fail: Athena not installed")
+    RES["athena_uid"] = auid
+    adb(f"appops set {ATH} ACTIVATE_VPN allow")
+    adb(f"pm grant {ATH} android.permission.POST_NOTIFICATIONS")
+    threading.Thread(target=logcat_stream, daemon=True).start()
+    ok = start_vpn(ATH, auid)
+    RES["vpn_started"] = ok
+    log(f"Athena VPN up: {ok}")
+    if not ok:
+        finish("fail: Athena VPN did not start")
+    r = tctl("SET", YT_MODES[mode])
+    log(f"yt SET {mode}: {r[-400:]}")
+    RES["yt_set"] = r[-400:]
+    if '"ok":true' not in r.replace(" ", ""):
+        finish("fail: yt SET")
+    adb("input keyevent KEYCODE_HOME")
+    time.sleep(2)
 
 # ---------------- main ----------------
 log(f"arm {A.arm} api {RES['api']}")
@@ -375,7 +564,7 @@ adb("settings put global stay_on_while_plugged_in 7; svc power stayon true; inpu
 adb(f"cmd appops set {YT} POST_NOTIFICATION ignore")
 
 if A.arm.startswith("athena:"):
-    finish("fail: athena arm not implemented in this version")
+    athena_setup(A.arm.split(":", 1)[1])
 arm_setup(uid)
 
 # first start: the home screen, a look at what it shows
@@ -396,6 +585,7 @@ for i, vid in enumerate(vids):
     if YT not in focus():
         log("YouTube not in front: " + focus())
 
+LOGSTOP.set()
 RES["iptables"] = root("iptables -S OUTPUT; ip6tables -S OUTPUT")
 adbx(["logcat", "-d", "-v", "epoch", "-b", "all"], 120, os.path.join(OUT, "logcat.txt"))
 finish("ok")

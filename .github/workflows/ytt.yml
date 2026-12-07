@@ -6,7 +6,7 @@ name: ytt
 
 on:
   push:
-    branches: [yt-timing]
+    branches: [yt-midroll]
     paths: [data/ytt/run.json]
 
 permissions:
