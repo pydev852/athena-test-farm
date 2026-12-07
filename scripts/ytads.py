@@ -334,7 +334,8 @@ if A.mode == "mitm":
 
 o = adbx(["install", "-r", "-g", "apk/yt.apk"], 600)
 log(f"yt install: {o[-200:]}")
-INFO["yt_version"] = adb(f"dumpsys package {YT} 2>/dev/null | grep -m1 versionName")
+INFO["yt_version"] = adb(f"dumpsys package {YT} 2>/dev/null | grep versionName")
+log(f"yt install full: {o}  versions: {INFO['yt_version']}")
 INFO["yt_uid"] = pkg_uid(YT)
 adb(f"pm grant {YT} android.permission.POST_NOTIFICATIONS")
 

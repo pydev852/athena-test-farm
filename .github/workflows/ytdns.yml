@@ -82,18 +82,10 @@ jobs:
             echo "$h getent=$(getent ahostsv4 $h | head -1) stub=$(dig +short $h A @127.0.0.53 | tr '\n' ' ')"; done | tee "$OUT/dns-check.txt"
           curl -s -m 10 https://ipinfo.io/json | python3 -c "import sys,json; d=json.load(sys.stdin); print(d.get('country'), d.get('region'), d.get('org'))" | tee "$OUT/runner-ip.txt" || true
 
-      - name: YouTube APK (official, certificate checked)
+      - name: YouTube APK (official 21.47.484 universal from APKMirror, hash and certificate checked)
         run: |
           mkdir -p apk
-          for i in 1 2 3 4 5; do
-            curl -fsSL -A "Mozilla/5.0 (X11; Linux x86_64)" -o apk/yt.apk "https://d.apkpure.com/b/APK/com.google.android.youtube?version=latest" && break
-            U=$(curl -fsS "https://ws75.aptoide.com/api/7/app/getMeta?package_name=com.google.android.youtube" | python3 -c "import json,sys;print(json.load(sys.stdin)['data']['file']['path'])") && curl -fsSL -o apk/yt.apk "$U" && break
-            sleep 20; done
-          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
-          "$BT/apksigner" verify --print-certs -v apk/yt.apk 2>/dev/null | grep -i "SHA-256" | tee "$OUT/yt-certs.txt"
-          grep -q "3d7a1223019aa39d9ea0e3436ab7c0896bfb4fb679f4de5fe7c23f326c8f994a" "$OUT/yt-certs.txt"
-          "$BT/aapt2" dump badging apk/yt.apk | head -1 | tee "$OUT/yt-version.txt"
-          sha256sum apk/yt.apk | tee -a "$OUT/yt-version.txt"
+          bash scripts/ytapk.sh apk/yt.apk /apk/google-inc/youtube/youtube-21-47-484-release/youtube-21-47-484-3-android-apk-download/ b63cad88a4700f9c3629267ad8ceaff5d89818ddff0a504a3187444b664d14ee | tee "$OUT/yt-certs.txt"
 
       - name: Athena APK
         if: matrix.tag != ''
