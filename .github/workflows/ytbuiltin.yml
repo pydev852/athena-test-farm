@@ -3,7 +3,12 @@ name: ytbuiltin
 # Athena's built-in YouTube player (fdroid flavor, NewPipeExtractor + Media3): does it extract and play YouTube links
 # on an emulator, through Share / VIEW / app links, and in PiP? scripts/ytbuiltin.sh, one emulator per config.
 
+# A workflow that is not on the default branch cannot be dispatched, so it runs on a push of data/ytbuiltin/run.json
+# ({"configs": [...]}) to this branch.
 on:
+  push:
+    branches: [yt-builtin]
+    paths: [data/ytbuiltin/run.json]
   workflow_dispatch:
     inputs:
       configs:
@@ -19,14 +24,18 @@ jobs:
     outputs:
       matrix: ${{ steps.m.outputs.matrix }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - id: m
         env:
           CFGS: ${{ inputs.configs }}
         run: |
           python3 - <<'PY' >> "$GITHUB_OUTPUT"
           import json, os
+          cfgs = os.environ.get("CFGS") or json.load(open("data/ytbuiltin/run.json"))["configs"]
+          if isinstance(cfgs, str):
+              cfgs = json.loads(cfgs)
           inc = []
-          for c in json.loads(os.environ["CFGS"]):
+          for c in cfgs:
               tag, api, tgt = c.split("|")
               inc.append({"tag": tag, "api": api, "target": tgt, "id": f"{tag}-api{api}-{tgt}"})
           assert 0 < len(inc) <= 3, len(inc)
