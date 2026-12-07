@@ -73,13 +73,16 @@ jobs:
           HOSTS: ${{ matrix.hosts }}
         run: |
           echo "$HOSTS" | tr ';' '\n' | sed '/^\s*$/d' | sudo tee -a /etc/hosts
-          # the runner has no IPv6 route: IPv4 first for mitmdump's upstream connections (getaddrinfo order)
-          echo 'precedence ::ffff:0:0/96 100' | sudo tee -a /etc/gai.conf
-          sudo sysctl -q -w net.ipv6.conf.all.disable_ipv6=1 net.ipv6.conf.default.disable_ipv6=1 || true
-          python3 -c "import socket; print('gai order', [a[4][0] for a in socket.getaddrinfo('redirector.googlevideo.com', 443, type=socket.SOCK_STREAM)][:4])"
+          # the runner has no IPv6 route and mitmdump connects to the first address it resolves: a local dnsmasq that
+          # drops AAAA answers (and serves /etc/hosts) becomes the runner's resolver, for mitmdump and the emulator alike
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq dnsmasq-base >/dev/null 2>&1 || true
+          sudo dnsmasq --listen-address=127.0.0.2 --bind-interfaces --no-resolv --server=8.8.8.8 --server=1.1.1.1 \
+            --filter-AAAA --cache-size=2000 --pid-file=/tmp/dnsmasq.pid --log-facility=/tmp/dnsmasq.log
+          sudo rm -f /etc/resolv.conf; echo "nameserver 127.0.0.2" | sudo tee /etc/resolv.conf
+          echo "AAAA check: $(dig +short AAAA redirector.googlevideo.com) A: $(dig +short A redirector.googlevideo.com | head -1)"
           cat /etc/resolv.conf | grep -v '^#' | tee "$OUT/resolv.txt"
           for h in youtubei.googleapis.com www.youtube.com m.youtube.com youtube.googleapis.com; do
-            echo "$h getent=$(getent ahostsv4 $h | head -1) stub=$(dig +short $h A @127.0.0.53 | tr '\n' ' ')"; done | tee "$OUT/dns-check.txt"
+            echo "$h getent=$(getent ahostsv4 $h | head -1) stub=$(dig +short $h A @127.0.0.2 | tr '\n' ' ')"; done | tee "$OUT/dns-check.txt"
           curl -s -m 10 https://ipinfo.io/json | python3 -c "import sys,json; d=json.load(sys.stdin); print(d.get('country'), d.get('region'), d.get('org'))" | tee "$OUT/runner-ip.txt" || true
 
       - name: YouTube APK (official 21.47.484 universal from APKMirror, hash and certificate checked)
