@@ -1,0 +1,80 @@
+name: ytbuiltin
+
+# Athena's built-in YouTube player (fdroid flavor, NewPipeExtractor + Media3): does it extract and play YouTube links
+# on an emulator, through Share / VIEW / app links, and in PiP? scripts/ytbuiltin.sh, one emulator per config.
+
+on:
+  workflow_dispatch:
+    inputs:
+      configs:
+        description: 'JSON list of "tag|api|target"'
+        default: '["ytbuiltin-8b68348-rel|36|google_apis"]'
+
+permissions:
+  contents: read
+
+jobs:
+  setup:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.m.outputs.matrix }}
+    steps:
+      - id: m
+        env:
+          CFGS: ${{ inputs.configs }}
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json, os
+          inc = []
+          for c in json.loads(os.environ["CFGS"]):
+              tag, api, tgt = c.split("|")
+              inc.append({"tag": tag, "api": api, "target": tgt, "id": f"{tag}-api{api}-{tgt}"})
+          assert 0 < len(inc) <= 3, len(inc)
+          print("matrix=" + json.dumps({"include": inc}))
+          PY
+
+  play:
+    needs: setup
+    name: ${{ matrix.id }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix: ${{ fromJSON(needs.setup.outputs.matrix) }}
+    env:
+      OUT: out/${{ matrix.id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+      - name: APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p apk "$OUT"
+          gh release download "${{ matrix.tag }}" -R "$GITHUB_REPOSITORY" -p '*.apk' -D apk
+          mv apk/*.apk apk/app.apk
+          sha256sum apk/app.apk | tee "$OUT/apk.sha256"
+      - name: Boot emulator
+        id: boot
+        run: |
+          bash scripts/emu.sh "${{ matrix.api }}" x86_64 "${{ matrix.target }}" swiftshader_indirect latest 720 "$OUT" && echo "booted=1" >> "$GITHUB_OUTPUT" || echo "booted=0" >> "$GITHUB_OUTPUT"
+      - name: Play
+        if: steps.boot.outputs.booted == '1'
+        timeout-minutes: 25
+        run: bash scripts/ytbuiltin.sh apk/app.apk "$OUT"
+      - name: Stop emulator
+        if: always()
+        run: adb emu kill >/dev/null 2>&1 || true
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ytbuiltin-${{ matrix.id }}
+          path: out/
+          if-no-files-found: warn
