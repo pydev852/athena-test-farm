@@ -948,13 +948,39 @@ def canaries():
     return [n for n in CANARY if not resolved(r.get(n)) or (t.get(n) or {}).get("res") != "ok"]
 
 
+def list_evidence():
+    """(loaded?, count, how) from the app's own log or files; None when the app shows nothing"""
+    L = open(LOGF, errors="replace").read()
+    def last(rx):
+        m = re.findall(rx, L)
+        return int(m[-1]) if m else None
+    if APP == "athena":
+        n = last(r"Domain rules loaded: (\d+) total"); return (n is not None and n > 200000, n, "Domain rules loaded")
+    if APP in ("netguard", "tc"):
+        n = last(r"(\d+) hosts read")
+        if n is None and APP == "tc":
+            return (None, None, "no hosts log line")
+        return (n is not None and n > 50000, n, "hosts read")
+    if APP == "dnsnet":
+        n = last(r"Loaded (\d+) value\(s\) into the block list"); return (n is not None and n > 50000, n, "DNSNet block list values")
+    if APP == "pdf":
+        o = root(f"wc -l /data/media/0/Android/data/{PKG}/files/PersonalDNSFilter/FILTERHOSTS.TXT 2>/dev/null", 30).split()
+        n = int(o[0]) if o and o[0].isdigit() else None
+        return (n is not None and n > 50000, n, "FILTERHOSTS.TXT lines")
+    if APP == "rethink":
+        if CONF == "default":
+            return (True, None, "remote resolver (server side lists)")
+        return ("local blocklist dns object is set with stamp" in L, None, "on-device blocklist set")
+    return (None, None, "")
+
+
 ready = None
 blk = []
 while time.time() - t_vpn < A.ready_timeout:
     blk = canaries()
-    log(f"ready check: {len(blk)}/{len(CANARY)} canaries blocked {blk}")
-    rl = re.findall(r"Domain rules loaded: (\d+) total", open(LOGF, errors="replace").read()) if APP == "athena" else ["999999"]
-    if len(blk) >= 3 and rl and int(rl[-1]) > 200000 and time.time() - t_vpn > 0:
+    ev = list_evidence()
+    log(f"ready check: {len(blk)}/{len(CANARY)} canaries blocked {blk}; list evidence {ev}")
+    if ev[0] is not False and (len(blk) >= 3 or ev[0] is True):
         ready = round(time.time() - t_vpn, 1)
         break
     time.sleep(10)
@@ -962,13 +988,16 @@ RES["ready_s"], RES["ready_canaries_blocked"] = ready, blk
 time.sleep(20 if ready else 0)  # lists that load in parts
 L = open(LOGF, errors="replace").read()
 RES["list_log"] = [m.group(0)[:300] for m in re.finditer(LOGRX[APP], L)][-15:]
+ev = list_evidence()
+RES["lists_loaded"], RES["lists_loaded_count"], RES["lists_loaded_how"] = ev
 if APP == "athena":
-    rl = re.findall(r"Domain rules loaded: (\d+) total", L)
-    RES["rules_loaded"] = int(rl[-1]) if rl else None
-    if not rl or int(rl[-1]) < 200000:
-        finish(f"fail: Athena rules not loaded ({RES['rules_loaded']})")
+    RES["rules_loaded"] = ev[1]
+    if not ev[0]:
+        finish(f"fail: Athena rules not loaded ({ev[1]})")
+if ev[0] is False:
+    finish(f"fail: lists not loaded ({ev[2]}: {ev[1]})")
 if ready is None:
-    RES["not_ready"] = True  # reported, the tables mark it
+    RES["not_ready"] = True  # fewer than 3 canaries blocked (e.g. exact-match engines); reported, still counted
 
 # ---- speed with the VPN (right after the lists are in) ----
 RES["mem_ready"] = meminfo(); RES["disk_ready"] = disk_kb()
