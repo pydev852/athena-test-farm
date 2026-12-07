@@ -31,7 +31,7 @@ P.add_argument("--watch", type=int, default=45)
 P.add_argument("--athena", default="")
 P.add_argument("--out", required=True)
 P.add_argument("--runjson", default="data/ytt/run.json")
-P.add_argument("--fresh", action="store_true", help="clear YouTube's data before each video (a new visitor each time)")
+P.add_argument("--fresh", default="", help="clear: pm clear before each video; reinstall: uninstall + install before each video")
 A = P.parse_args()
 
 OUT = os.path.abspath(A.out)
@@ -276,7 +276,16 @@ def dismiss(nodes):
 
 
 def fresh():
-    adb(f"am force-stop {YT}; pm clear {YT}; pm grant {YT} android.permission.POST_NOTIFICATIONS")
+    if A.fresh == "reinstall":
+        log("reinstall: " + adbx(["uninstall", YT], 120)[-80:] + " / " + adbx(["install", "-g", A.yt], 600)[-80:])
+        u = yt_uid()
+        if u != RES.get("yt_uid"):
+            log(f"new YouTube uid {u}")
+            RES["yt_uid"] = u
+            arm_setup(u)
+    else:
+        adb(f"am force-stop {YT}; pm clear {YT}")
+    adb(f"pm grant {YT} android.permission.POST_NOTIFICATIONS")
     adb(f"monkey -p {YT} -c android.intent.category.LAUNCHER 1", 30)
     time.sleep(8)
     n = uidump("fresh")

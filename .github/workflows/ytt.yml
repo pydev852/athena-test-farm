@@ -36,8 +36,8 @@ jobs:
               athena = p[5] if len(p) > 5 else ""
               fresh = p[6] if len(p) > 6 else ""
               assert vset in run["sets"], vset
-              inc.append({"arm": arm, "api": api, "athena": athena, "vset": vset, "watch": watch, "fresh": "--fresh" if fresh else "",
-                          "id": f"{arm.replace(':', '-')}-{vset}{'-fresh' if fresh else ''}-api{api}-r{rep}"})
+              inc.append({"arm": arm, "api": api, "athena": athena, "vset": vset, "watch": watch, "fresh": f"--fresh {fresh}" if fresh else "",
+                          "id": f"{arm.replace(':', '-')}-{vset}{'-' + fresh if fresh else ''}-api{api}-r{rep}"})
           assert 0 < len(inc) <= 24 and len({x["id"] for x in inc}) == len(inc), inc
           print("matrix=" + json.dumps({"include": inc}))
           EOF
@@ -82,7 +82,8 @@ jobs:
 
       - name: Packet capture on the runner (server names and bytes of the emulator's connections)
         run: |
-          sudo nohup tcpdump -i eth0 -n -s 1600 -w /home/runner/emu.pcap 'tcp port 443 or udp port 443 or tcp port 80 or port 53' > /home/runner/tcpdump.log 2>&1 &
+          sudo mkdir -p /tmp/cap; sudo nohup tcpdump -Z root -i eth0 -n -s 1600 -w /tmp/cap/emu.pcap 'tcp port 443 or udp port 443 or tcp port 80 or port 53' > /tmp/cap/tcpdump.log 2>&1 &
+          sleep 3; sudo ls -la /tmp/cap; sudo cat /tmp/cap/tcpdump.log
           sleep 2; hostname -I | tr ' ' ',' | sed 's/,$//' > /home/runner/local.txt; cat /home/runner/local.txt
 
       - name: Emulator run
@@ -104,8 +105,8 @@ jobs:
         if: always()
         run: |
           sudo pkill -INT tcpdump || true; sleep 3
-          ls -la /home/runner/emu.pcap || true
-          sudo cp /home/runner/emu.pcap /tmp/emu.pcap && sudo chown "$(id -u)" /tmp/emu.pcap || true
+          sudo ls -la /tmp/cap; sudo cat /tmp/cap/tcpdump.log
+          sudo cp /tmp/cap/emu.pcap /tmp/emu.pcap && sudo chown "$(id -u)" /tmp/emu.pcap || true
           python3 -I scripts/ytpcap.py /tmp/emu.pcap "$OUT/flows.json" "$(cat /home/runner/local.txt)" | tee "$OUT/flows.txt" || true
           cd "$OUT/shots" 2>/dev/null && mogrify -resize 360x -quality 70 -format jpg *.png && rm -f *.png || true
 
