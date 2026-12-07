@@ -1,0 +1,96 @@
+name: ytretest
+
+# Independent re-test of Athena's built-in YouTube player (fdroid flavor): play, seek, PiP, background alone, SponsorBlock.
+# scripts/ytretest.sh, one emulator per config; the emulator's -tcpdump capture gives the TLS names contacted (scripts/sni.py).
+
+# A workflow that is not on the default branch cannot be dispatched, so it runs on a push of data/ytretest/run.json
+# ({"configs": [...]}) to this branch.
+on:
+  push:
+    branches: [yt-builtin-retest]
+    paths: [data/ytretest/run.json]
+  workflow_dispatch:
+    inputs:
+      configs:
+        description: 'JSON list of "tag|api|target"'
+        default: '["ytretest-4b92ab8-rel|36|google_apis"]'
+
+permissions:
+  contents: read
+
+jobs:
+  setup:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.m.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: m
+        env:
+          CFGS: ${{ inputs.configs }}
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json, os
+          cfgs = os.environ.get("CFGS") or json.load(open("data/ytretest/run.json"))["configs"]
+          if isinstance(cfgs, str):
+              cfgs = json.loads(cfgs)
+          inc = []
+          for c in cfgs:
+              tag, api, tgt = c.split("|")
+              inc.append({"tag": tag, "api": api, "target": tgt, "id": f"{tag}-api{api}-{tgt}"})
+          assert 0 < len(inc) <= 3, len(inc)
+          print("matrix=" + json.dumps({"include": inc}))
+          PY
+
+  play:
+    needs: setup
+    name: ${{ matrix.id }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 55
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix: ${{ fromJSON(needs.setup.outputs.matrix) }}
+    env:
+      OUT: out/${{ matrix.id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+      - name: APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p apk "$OUT"
+          gh release download "${{ matrix.tag }}" -R "$GITHUB_REPOSITORY" -p '*.apk' -D apk
+          mv apk/*.apk apk/app.apk
+          sha256sum apk/app.apk | tee "$OUT/apk.sha256"
+      - name: Boot emulator
+        id: boot
+        env:
+          FARM_EMU_EXTRA: -tcpdump /tmp/emu.pcap
+        run: |
+          bash scripts/emu.sh "${{ matrix.api }}" x86_64 "${{ matrix.target }}" swiftshader_indirect latest 720 "$OUT" && echo "booted=1" >> "$GITHUB_OUTPUT" || echo "booted=0" >> "$GITHUB_OUTPUT"
+      - name: Play
+        if: steps.boot.outputs.booted == '1'
+        timeout-minutes: 35
+        run: bash scripts/ytretest.sh apk/app.apk "$OUT"
+      - name: Stop emulator
+        if: always()
+        run: |
+          adb emu kill >/dev/null 2>&1 || true
+          sleep 5
+          ls -la /tmp/emu.pcap || true
+          python3 scripts/sni.py /tmp/emu.pcap > "$OUT/hosts.txt" 2>&1 || true
+          wc -l "$OUT/hosts.txt" || true
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ytretest-${{ matrix.id }}
+          path: out/
+          if-no-files-found: warn

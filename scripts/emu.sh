@@ -37,7 +37,7 @@ sed -i -E '/^(hw.ramSize|hw.cpu.ncore|disk.dataPartition.size|hw.keyboard)=/d' "
 printf 'hw.ramSize=%s\nhw.cpu.ncore=%s\ndisk.dataPartition.size=6G\nhw.keyboard=yes\n' "${FARM_EMU_RAM:-4096}" "${FARM_EMU_CORES:-3}" >> "$CFG"
 cp "$CFG" "$OUT/avd-config.ini"
 adb start-server >/dev/null 2>&1
-nohup "$SDK/emulator/emulator" -avd t -no-window -gpu "$GPU" -no-snapshot -noaudio -no-boot-anim -accel on \
+nohup "$SDK/emulator/emulator" -avd t -no-window -gpu "$GPU" -no-snapshot -noaudio -no-boot-anim -accel on ${FARM_EMU_EXTRA:-} \
 	> "$OUT/emulator.log" 2>&1 &
 EPID=$!
 t1=$(date +%s); booted=0; online=-1; last=""
