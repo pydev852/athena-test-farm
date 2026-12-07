@@ -1,0 +1,15 @@
+http://connectivitycheck.gstatic.com/generate_204
+https://www.google.com/generate_204
+https://play.google.com/store/apps/details?id=com.android.chrome
+https://android.clients.google.com/
+https://www.wikipedia.org/
+https://www.youtube.com/
+https://www.reddit.com/
+https://github.com/
+https://www.bbc.com/
+https://www.amazon.com/
+https://www.cloudflare.com/
+https://www.nytimes.com/
+https://duckduckgo.com/
+https://www.microsoft.com/
+https://www.apple.com/
