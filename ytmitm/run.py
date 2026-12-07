@@ -105,8 +105,8 @@ class Job:
         self.note("proxy", sh("settings put global http_proxy 10.0.2.2:8080; settings get global http_proxy"))
         # Only the proxy path is open: no QUIC, and no direct TCP 80/443 for clients that fall back to DIRECT after a
         # proxy TLS failure (OkHttp/Chromium both do), so every web connection is seen by mitmdump.
-        self.note("block direct web", su("for t in iptables ip6tables; do $t -I OUTPUT -p udp --dport 443 -j REJECT; "
-                                         "$t -I OUTPUT -p tcp --dport 443 -j REJECT; $t -I OUTPUT -p tcp --dport 80 -j REJECT; done; iptables -S OUTPUT | head"))
+        self.note("block direct web", su("; ".join(f"{t} -I OUTPUT -p {p} --dport {d} -j REJECT" for t in ("iptables", "ip6tables")
+                                                   for p, d in (("udp", 443), ("tcp", 443), ("tcp", 80))) + "; iptables -S OUTPUT | head"))
 
     def shell_checks(self):
         """What the shell uid (= Shizuku/ADB) can and cannot do about CA trust."""
