@@ -126,8 +126,9 @@ SN = [0]
 def sample():
     """YouTube's views (uiautomator) and the media session, in one adb call: in-player ad = ad view ids or ad texts"""
     o = adb("uiautomator dump /sdcard/u.xml >/dev/null 2>&1; cat /sdcard/u.xml; echo; echo ===MS; dumpsys media_session | "
-            "grep -E 'package=|state=PlaybackState|description=|active=' | head -30", 25)
+            "grep -E 'package=|state=PlaybackState|description=|active=' | head -30; echo ===UP; cat /proc/uptime", 25)
     x, _, ms = o.partition("===MS")
+    ms, _, up = ms.partition("===UP")
     ids, txt = set(), []
     for m in re.finditer(r"<node ([^>]*?)/?>", x):
         at = dict(re.findall(r'([\w-]+)="([^"]*)"', m.group(1)))
@@ -139,9 +140,20 @@ def sample():
             txt.append(t)
     ad_ids = sorted(i for i in ids if AD_IDS.search(i))
     ad_txt = [t for t in txt if AD_TXT_P.search(t)][:6]
-    st = re.search(r"state=PlaybackState \{state=(?:\w+\()?(\d+)\)?, position=(-?\d+)", ms)
+    st = re.search(r"state=PlaybackState \{state=(?:\w+\()?(\d+)\)?, position=(-?\d+)[^}]*?speed=([0-9.]+), updated=(\d+)", ms)
+    if st is None:
+        st = re.search(r"state=PlaybackState \{state=(?:\w+\()?(\d+)\)?, position=(-?\d+)", ms)
     desc = re.search(r"description=([^\n]*)", ms)
-    s = {"ids": sorted(ids)[:80], "adish": sorted(set(ad_ids + (["txt:" + t[:30] for t in ad_txt]))),
+    epos = None
+    try:
+        if st and st.lastindex >= 4:
+            now = float(up.split()[0]) * 1000
+            epos = int(int(st.group(2)) + (now - int(st.group(4))) * float(st.group(3)))
+        elif st:
+            epos = int(st.group(2))
+    except Exception:
+        pass
+    s = {"ids": sorted(ids)[:80], "epos": epos, "adish": sorted(set(ad_ids + (["txt:" + t[:30] for t in ad_txt]))),
          "ps": int(st.group(1)) if st else None, "pos": int(st.group(2)) if st else None,
          "desc": desc.group(1)[:120] if desc else None, "companion": any(t.startswith("Sponsored - ") for t in txt),
          "err": [t for t in txt if re.search(r"went wrong|tap to retry|no connection|offline|error|try again", t, re.I)][:3]}
@@ -316,10 +328,10 @@ def watch(idx, vid, uid):
         s = sample()
         s["t"] = round(dt, 2)
         v["samples"].append(s)
-        playing = (s["ps"] == 3 and not s["adish"] and lastpos is not None and s["pos"] is not None and s["pos"] > lastpos)
-        lastpos = s["pos"]
+        playing = (s["ps"] == 3 and not s["adish"] and lastpos is not None and s["epos"] is not None and s["epos"] > lastpos + 300)
+        lastpos = s["epos"]
         calm = calm + 1 if playing else 0
-        if content_at is None and (calm >= 2 or (dt >= 45 and not s["adish"])):
+        if content_at is None and (calm >= 1 or (dt >= 45 and not s["adish"])):
             content_at = dt
             v["content_at"] = round(dt, 1)
             log(f"  content playing at {dt:.1f}s pos={s['pos']}")
