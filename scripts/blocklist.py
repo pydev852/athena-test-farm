@@ -63,6 +63,11 @@ BLOCK_DOMAINS = ["googleadservices.com", "doubleclick.net"]
 ALLOW_DOMAINS = ["example.com", "www.wikipedia.org"]
 # easylist profile: does EasyList's cosmetic "site.com##..." / "site.com#@#..." turn into a blocked host "site.com"?
 EL_DOMAINS = ["youtube.com", "www.youtube.com", "google.com", "www.google.com", "reddit.com", "yahoo.com", "msn.com", "stackoverflow.com"]
+# httphost profile: plain HTTP to the baseline address of each name, with that name in Host (curl --resolve), through the
+# VPN: listed names must get no answer (http_host.c), others and captive portal checks (listed here) must
+HTTP_CHECK_BODY = CHECK_BODY + "||example.org^\n||connectivitycheck.gstatic.com^\n"
+HTTP_PROBES = [("doubleclick.net", "/", "blocked"), ("example.org", "/", "blocked"), ("example.com", "/", "allowed"),
+               ("connectivitycheck.gstatic.com", "/generate_204", "captive")]
 SETS = ["[ab]", "[cd]", "[ef]", "[gh]", "[jk]", "[mn]", "[pq]", "[rs]", "[tu]", "[vw]"]
 
 
@@ -137,6 +142,8 @@ def profile_lists(p):
         return [(t, u, None) for t, u in REAL if t == "EasyList"]
     if p == "builtin":
         return [(t, u, None) for t, u in REAL[:3]]
+    if p == "httphost":
+        return [(t, u, None) for t, u in REAL[:3]] + [(CHECK[0], CHECK[1], lambda f: open(f, "w").write(HTTP_CHECK_BODY))]
     chk = (CHECK[0], CHECK[1], lambda f: open(f, "w").write(CHECK_BODY))
     if p == "synth":
         def g(f):
@@ -491,6 +498,40 @@ for i in range(4):  # the emulator's network can still be coming up
         break
     time.sleep(10)
 
+
+# ---- plain HTTP by Host (httphost profile) ----
+HTTPHOST = os.path.join(HERE, "httphost")  # built in the job (scripts/httphost.c)
+HTTP_IPS = {}
+
+
+def http_check(label):
+    """Each probe whole and split, to the address the name had before the VPN (its DNS may be blocked now)"""
+    res = {"label": label, "vpn": athena_vpn(UID), "results": {}, "t": round(time.time() - T0, 1)}
+    for name, path, kind in HTTP_PROBES:
+        ip = HTTP_IPS.get(name)
+        for mode in ("whole", "split"):
+            o = adb(f"{D}/httphost {ip} {name} {path} {mode} 2>&1", 30) if ip else "no address"
+            res["results"][f"{name}:{mode}"] = o
+    got = res["results"]
+    answered = lambda k: " status=" in got[k]
+    res["blocked_ok"] = all(not answered(f"{n}:{m}") for n, _, k in HTTP_PROBES if k == "blocked" for m in ("whole", "split"))
+    res["allowed_ok"] = all(answered(f"{n}:{m}") for n, _, k in HTTP_PROBES if k == "allowed" for m in ("whole", "split"))
+    res["captive_ok"] = all(" status=204 " in got[f"{n}:{m}"] + " " for n, _, k in HTTP_PROBES if k == "captive" for m in ("whole", "split"))
+    log(f"HTTP {label}: {json.dumps(res)}")
+    return res
+
+
+if A.profile == "httphost" and os.path.exists(HTTPHOST):
+    adbx(["push", HTTPHOST, f"{D}/httphost"], 30)
+    adb(f"chmod 755 {D}/httphost")
+    for name, _, _ in HTTP_PROBES:
+        o = adb(f"ping -c 1 -W 2 {name} 2>&1 | head -2", 20)
+        m = re.search(r"PING \S+ \((\d+\.\d+\.\d+\.\d+)\)", o)
+        if m:
+            HTTP_IPS[name] = m.group(1)
+    RES["http_ips"] = HTTP_IPS
+    RES["http_baseline"] = http_check("baseline-no-vpn")
+
 # ---- logcat stream ----
 adb("logcat -b all -c")
 LOGF = os.path.join(OUT, "logcat.txt")
@@ -622,6 +663,8 @@ if not RES["vpn_at_end"]:
     start_vpn(PKG, UID); adb("input keyevent KEYCODE_HOME")
     RES["vpn_restarted_for_dns"] = bool(athena_vpn(UID))
 RES["dns_end"] = dns_check("end-through-vpn")
+if HTTP_IPS:
+    RES["http_end"] = http_check("end-through-vpn")
 time.sleep(3)
 STOP.set()
 time.sleep(2)
