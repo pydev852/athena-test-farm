@@ -7,7 +7,12 @@
 //	adprobe tls   [-p 443] FILE                          "name ip": TLS handshake to ip with SNI name
 //	adprobe http  [-p 80] FILE                           "name ip": GET / with Host name to ip
 //	adprobe quic  [-p 443] FILE                          "name ip": QUIC handshake (ALPN h3) to ip with SNI name
-//	adprobe fetch -s 198.18.0.1:53 FILE                  URLs: resolved through that DNS server, GET with verified TLS
+//	adprobe fetch -s 198.18.0.1:53 [-k] FILE             URLs: resolved through that DNS server, GET with verified TLS
+//	                                                     (-k: no connection reuse, every URL its own connection)
+//	adprobe timing -s 198.18.0.1:53 FILE                 URLs, one at a time, each on a new connection: DNS, TCP
+//	                                                     connect, TLS, time to first byte, total (ms)
+//	adprobe xfer -s 198.18.0.1:53 -n 3 FILE              lines "down URL" / "up URL BYTES": n timed transfers each
+//	                                                     (download read to the end, upload a POST of BYTES), Mbit/s
 package main
 
 import (
@@ -23,6 +28,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"os"
 	"strings"
 	"sync"
@@ -414,8 +420,10 @@ func cmdFetch(args []string) {
 	server := fs.String("s", "198.18.0.1:53", "DNS server for the names")
 	to := fs.Duration("t", 15*time.Second, "timeout")
 	n := fs.Int("c", 4, "parallel")
+	nokeep := fs.Bool("k", false, "no connection reuse")
 	_ = fs.Parse(args)
-	tr := &http.Transport{DialContext: resolvingDialer(*server, *to).DialContext, ForceAttemptHTTP2: true, TLSHandshakeTimeout: *to}
+	tr := &http.Transport{DialContext: resolvingDialer(*server, *to).DialContext, ForceAttemptHTTP2: !*nokeep, TLSHandshakeTimeout: *to,
+		DisableKeepAlives: *nokeep, MaxConnsPerHost: 0}
 	cl := &http.Client{Timeout: *to, Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	parallel(lines(fs.Arg(0)), *n, func(u string) {
 		r := result{"u": u}
@@ -438,12 +446,143 @@ func cmdFetch(args []string) {
 	})
 }
 
+func cmdTiming(args []string) {
+	fs := flag.NewFlagSet("timing", flag.ExitOnError)
+	server := fs.String("s", "198.18.0.1:53", "DNS server for the names")
+	to := fs.Duration("t", 15*time.Second, "timeout")
+	_ = fs.Parse(args)
+	for _, u := range lines(fs.Arg(0)) {
+		r := result{"u": u}
+		tr := &http.Transport{DialContext: resolvingDialer(*server, *to).DialContext, ForceAttemptHTTP2: true, TLSHandshakeTimeout: *to,
+			DisableKeepAlives: true}
+		cl := &http.Client{Timeout: *to, Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+		var t0, dns0, dns1, c0, c1, tl0, tl1, fb time.Time
+		tc := &httptrace.ClientTrace{
+			DNSStart:             func(httptrace.DNSStartInfo) { dns0 = time.Now() },
+			DNSDone:              func(httptrace.DNSDoneInfo) { dns1 = time.Now() },
+			ConnectStart:         func(string, string) { c0 = time.Now() },
+			ConnectDone:          func(string, string, error) { c1 = time.Now() },
+			TLSHandshakeStart:    func() { tl0 = time.Now() },
+			TLSHandshakeDone:     func(tls.ConnectionState, error) { tl1 = time.Now() },
+			GotFirstResponseByte: func() { fb = time.Now() },
+		}
+		req, _ := http.NewRequest("GET", u, nil)
+		req.Header.Set("User-Agent", "Mozilla/5.0 (Linux; Android 14) athena-test-farm")
+		req = req.WithContext(httptrace.WithClientTrace(context.Background(), tc))
+		t0 = time.Now()
+		resp, err := cl.Do(req)
+		if err == nil {
+			n, _ := io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
+			resp.Body.Close()
+			r["status"] = resp.StatusCode
+			r["bytes"] = n
+		}
+		ms := func(a, b time.Time) any {
+			if a.IsZero() || b.IsZero() {
+				return nil
+			}
+			return float64(b.Sub(a).Microseconds()) / 1000
+		}
+		r["dns_ms"], r["connect_ms"], r["tls_ms"], r["ttfb_ms"] = ms(dns0, dns1), ms(c0, c1), ms(tl0, tl1), ms(t0, fb)
+		r["res"] = classify(err)
+		if err != nil {
+			r["err"] = err.Error()
+		}
+		r["ms"] = float64(time.Since(t0).Microseconds()) / 1000
+		tr.CloseIdleConnections()
+		emit(r)
+	}
+}
+
+type zeros struct{ n int64 }
+
+func (z *zeros) Read(p []byte) (int, error) {
+	if z.n <= 0 {
+		return 0, io.EOF
+	}
+	k := int64(len(p))
+	if k > z.n {
+		k = z.n
+	}
+	for i := range p[:k] {
+		p[i] = byte(i)
+	}
+	z.n -= k
+	return int(k), nil
+}
+
+func cmdXfer(args []string) {
+	fs := flag.NewFlagSet("xfer", flag.ExitOnError)
+	server := fs.String("s", "198.18.0.1:53", "DNS server for the names")
+	to := fs.Duration("t", 60*time.Second, "timeout per transfer")
+	runs := fs.Int("n", 3, "runs per line")
+	_ = fs.Parse(args)
+	for _, l := range lines(fs.Arg(0)) {
+		f := strings.Fields(l)
+		for i := 0; i < *runs; i++ {
+			r := result{"u": f[1], "kind": f[0], "run": i}
+			tr := &http.Transport{DialContext: resolvingDialer(*server, *to).DialContext, ForceAttemptHTTP2: true, TLSHandshakeTimeout: *to,
+				DisableKeepAlives: true, DisableCompression: true}
+			cl := &http.Client{Timeout: *to, Transport: tr}
+			var req *http.Request
+			var size int64
+			if f[0] == "up" {
+				fmt.Sscan(f[2], &size)
+				req, _ = http.NewRequest("POST", f[1], &zeros{size})
+				req.ContentLength = size
+				req.Header.Set("Content-Type", "application/octet-stream")
+			} else {
+				req, _ = http.NewRequest("GET", f[1], nil)
+			}
+			req.Header.Set("User-Agent", "Mozilla/5.0 (Linux; Android 14) athena-test-farm")
+			t0 := time.Now()
+			var tb time.Time
+			req = req.WithContext(httptrace.WithClientTrace(context.Background(), &httptrace.ClientTrace{
+				WroteRequest: func(httptrace.WroteRequestInfo) { tb = time.Now() },
+				GotFirstResponseByte: func() {
+					if f[0] != "up" {
+						tb = time.Now()
+					}
+				}}))
+			resp, err := cl.Do(req)
+			var n int64
+			if err == nil {
+				n, err = io.Copy(io.Discard, resp.Body)
+				resp.Body.Close()
+				r["status"] = resp.StatusCode
+			}
+			t1 := time.Now()
+			if f[0] == "up" {
+				n = size
+				// upload: from the start to the end of writing the body (the server's answer comes after)
+				if !tb.IsZero() {
+					t1 = tb
+				}
+			} else if !tb.IsZero() {
+				r["ttfb_ms"] = tb.Sub(t0).Milliseconds()
+			}
+			r["bytes"] = n
+			sec := t1.Sub(t0).Seconds()
+			r["ms"] = t1.Sub(t0).Milliseconds()
+			if sec > 0 && err == nil {
+				r["mbps"] = float64(n) * 8 / sec / 1e6
+			}
+			r["res"] = classify(err)
+			if err != nil {
+				r["err"] = err.Error()
+			}
+			tr.CloseIdleConnections()
+			emit(r)
+		}
+	}
+}
+
 func main() {
 	if len(os.Args) < 3 {
-		fmt.Fprintln(os.Stderr, "usage: adprobe dns|doh|tls|http|quic|fetch [flags] FILE")
+		fmt.Fprintln(os.Stderr, "usage: adprobe dns|doh|tls|http|quic|fetch|timing|xfer [flags] FILE")
 		os.Exit(2)
 	}
-	cmds := map[string]func([]string){"dns": cmdDNS, "doh": cmdDoH, "tls": cmdTLS, "http": cmdHTTP, "quic": cmdQUIC, "fetch": cmdFetch}
+	cmds := map[string]func([]string){"dns": cmdDNS, "doh": cmdDoH, "tls": cmdTLS, "http": cmdHTTP, "quic": cmdQUIC, "fetch": cmdFetch, "timing": cmdTiming, "xfer": cmdXfer}
 	f, ok := cmds[os.Args[1]]
 	if !ok {
 		fmt.Fprintln(os.Stderr, "unknown command", os.Args[1])

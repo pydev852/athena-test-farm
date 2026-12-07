@@ -19,6 +19,7 @@ blocked, or if a TLS handshake (SNI = the name) to the address the VPN's DNS gav
 Apps and configurations (conf "default" = what the app ships with or recommends for ad blocking; "hagezi" = HaGeZi Pro,
 the list Athena's "Ad protection" uses, in the format the app reads; all list files are fetched once per run, see fetch()):
   athena   default: "Ad protection" = HaGeZi Pro (adblock format), the same as hagezi
+           extreme: "Ad protection" + "Ads extreme" = HaGeZi Pro + Pro++ (adblock format)
   netguard default: "Block domain names" + the hosts file its default URL gives (StevenBlack unified)
            hagezi:  HaGeZi Pro as hosts lines (converted from wildcard-onlydomains, no hosts format exists), files/hosts.txt
   dnsnet   default: no list is preselected in its presets screen; "hagezi - Normal" (HaGeZi Multi Normal, adblock)
@@ -28,7 +29,8 @@ the list Athena's "Ad protection" uses, in the format the app reads; all list fi
   tc       default: TrackerControl as shipped: blocking mode Minimal (DuckDuckGo safe-to-block trackers)
            hagezi:  blocking mode Standard with HaGeZi Pro (converted to hosts lines) as its hosts file
   rethink  default: RethinkDNS as shipped: DNS "RDNS Default" (sky.rethinkdns.com/rec, its recommended lists, server side)
-           hagezi:  RDNS Plus with only "Multi Pro (HaGeZi)" selected (stamp 1:AAIQAA==, Rethink's own build of the list)
+           hagezi:  on-device blocklists with only "Multi Pro (HaGeZi)" (stamp 1:AAIQAA==, Rethink's own build of the list),
+                    upstream Rethink's resolver without blocklists (the remote resolver's cache ignores the stamp, see SUMMARY)
 """
 import argparse, hashlib, json, os, re, shlex, sqlite3, statistics, subprocess, sys, threading, time, urllib.request, \
     zipfile
@@ -43,11 +45,14 @@ PRO_WILD = HZ + "wildcard/pro-onlydomains.txt"
 # made here from the wildcard-onlydomains file of the same build ("0.0.0.0 <domain>" per domain)
 PRO_HOSTS = "converted:hosts-from:" + PRO_WILD
 MULTI_ABP = HZ + "adblock/multi.txt"
+PROPLUS_ABP = HZ + "adblock/pro.plus.txt"
 SB = "https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts"
-ALL_LISTS = [PRO_ABP, PRO_WILD, MULTI_ABP, SB]
+ALL_LISTS = [PRO_ABP, PROPLUS_ABP, PRO_WILD, MULTI_ABP, SB]
 PKGS = {"athena": "com.kin.athena", "netguard": "eu.faircode.netguard", "dnsnet": "dev.clombardo.dnsnet",
         "pdf": "dnsfilter.android", "tc": "net.kollnig.missioncontrol", "rethink": "com.celzero.bravedns"}
-RETHINK_HAGEZI = "https://sky.rethinkdns.com/1:AAIQAA=="  # filetag value 107 "Multi Pro (HaGeZi)" only
+RETHINK_STAMP = "1:AAIQAA=="  # filetag value 107 "Multi Pro (HaGeZi)" only (checked with max.rethinkdns.com/b64tolist)
+RETHINK_BLOCKFREE = "https://sky.rethinkdns.com/dns-query"  # Rethink's resolver without any blocklist
+RETHINK_DL = "https://dl.rethinkdns.com/"
 CORPORA = ["exodus", "sdkstatic", "turtlecute", "cname", "control"]
 BAD_IPS = {"0.0.0.0", "127.0.0.1", "::", "::1"}
 CANARY = ["pagead2.googlesyndication.com", "googleads.g.doubleclick.net", "securepubads.g.doubleclick.net",
@@ -103,13 +108,42 @@ def fetch(d):
     meta[PRO_HOSTS] = {"file": os.path.basename(f), "bytes": len(b), "lines": b.count(b"\n"), "sha256": hashlib.sha256(b).hexdigest(),
                        "header": meta[PRO_WILD]["header"], "converted_from": PRO_WILD}
     print(PRO_HOSTS, meta[PRO_HOSTS], flush=True)
+    # RethinkDNS on-device blocklists (what its "Download blocklists" fetches; stored uncompressed)
+    rd = os.path.join(d, "rethink")
+    os.makedirs(rd, exist_ok=True)
+    rm = {}
+    for path, fn in (("blocklists", "filetag.json"), ("basicconfig", "basicconfig.json"), ("rank?compressed", "rd.txt"),
+                     ("trie?compressed", "td.txt")):
+        for i in range(4):
+            try:
+                req = urllib.request.Request(RETHINK_DL + path, headers={"User-Agent": UA})
+                with urllib.request.urlopen(req, timeout=300) as r, open(os.path.join(rd, fn), "wb") as o:
+                    while True:
+                        c = r.read(1 << 20)
+                        if not c:
+                            break
+                        o.write(c)
+                break
+            except Exception as e:
+                print(f"fetch {path} try {i}: {e!r}", flush=True)
+                time.sleep(10)
+        b = open(os.path.join(rd, fn), "rb").read()
+        rm[fn] = {"bytes": len(b), "md5": hashlib.md5(b).hexdigest()}
+    bc = json.load(open(os.path.join(rd, "basicconfig.json")))
+    rm["timestamp"] = int(str(bc["timestamp"]).split("/")[-1])
+    rm["md5_ok"] = {"td": bc.get("tdmd5") == rm["td.txt"]["md5"], "rd": bc.get("rdmd5") == rm["rd.txt"]["md5"],
+                    "ft": bc.get("ftmd5") == rm["filetag.json"]["md5"]}
+    ft = json.load(open(os.path.join(rd, "filetag.json")))
+    rm["list_107"] = {k: ft.get("107", {}).get(k) for k in ("vname", "url", "entries")}
+    meta["rethink_local"] = rm
+    print("rethink", rm, flush=True)
     json.dump(meta, open(os.path.join(d, "meta.json"), "w"), indent=1)
 
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--fetch")
 ap.add_argument("--app", choices=sorted(PKGS))
-ap.add_argument("--conf", choices=["default", "hagezi"])
+ap.add_argument("--conf", choices=["default", "hagezi", "extreme"])
 ap.add_argument("--apk")
 ap.add_argument("--build")
 ap.add_argument("--lists")
@@ -274,7 +308,7 @@ def kick():
 # texts tapped (in this order) when the app's UI is in front; app specific first
 APP_TAPS = {"rethink": ["start"], "netguard": [], "tc": [], "pdf": [], "dnsnet": ["Start", "Connect"], "athena": []}
 GENERIC_TAPS = ["Allow", "OK", "Ok", "Got it", "Continue", "Accept", "I agree", "Agree", "Done", "Skip", "Dismiss", "Close",
-                "Not now", "Later", "No thanks", "Next"]
+                "Not now", "Later", "No thanks", "Next", "Get Started", "Get started"]
 
 
 def start_vpn_athena(pkg, uid):
@@ -357,6 +391,7 @@ def start_vpn_generic(pkg, uid):
     time.sleep(4)
     shot("after-kick")
     kicks = 1
+    last_start = [0.0]
     for i in range(70):
         f = focus()
         up = app_vpn(uid)
@@ -376,8 +411,16 @@ def start_vpn_generic(pkg, uid):
             pass
         elif pkg in f or fg == pkg:
             n, t = find(nodes, APP_TAPS.get(APP, []) + GENERIC_TAPS)
-            if n and not (up and t.lower() in ("start", "connect")):
+            sw = [x for x in nodes if x.get("resource-id", "").endswith(":id/swEnabled") and x.get("checked") == "false"]
+            if not n and sw and not up:
+                n, t = sw[0], "start"  # NetGuard / TrackerControl: the on/off switch in the action bar
+            st = bool(n) and t.lower() in ("start", "connect")
+            if n and st and (up or time.time() - last_start[0] < 15):
+                log(f"{t} tapped {time.time() - last_start[0]:.0f} s ago; waiting")
+            elif n:
                 tap(pkg, n, f"{APP} {t}", fg)
+                if st:
+                    last_start[0] = time.time()
             elif not up and i and i % 12 == 0 and kicks < 5:
                 kicks += 1; kick()
         else:
@@ -465,6 +508,61 @@ def lat_stats(res):
             "mean_ms": round(statistics.mean(ms), 1)}
 
 
+def app_cpu_ticks():
+    """utime+stime (clock ticks) of all the app's processes"""
+    o = root(f"for p in $(pidof {PKG} {PKG}:remote {PKG}:service 2>/dev/null); do cat /proc/$p/stat; done; "
+             f"for p in $(ps -A -o PID,NAME | grep {PKG} | awk '{{print $1}}'); do cat /proc/$p/stat; done", 30)
+    seen, t = set(), 0
+    for l in o.splitlines():
+        f = l.rsplit(")", 1)
+        if len(f) != 2:
+            continue
+        pid = l.split()[0]
+        if pid in seen:
+            continue
+        seen.add(pid)
+        x = f[1].split()
+        t += int(x[11]) + int(x[12])
+    return t
+
+
+def pss_kb():
+    mi = adb(f"dumpsys meminfo {PKG}", 60)
+    return sum(int(x) for x in re.findall(r"TOTAL PSS:\s+(\d+)", mi)) or sum(int(x) for x in re.findall(r"^\s*TOTAL\s+(\d+)", mi, re.M)) or None
+
+
+def pct(v, q):
+    v = sorted(v)
+    return v[min(len(v) - 1, int(round(q * (len(v) - 1))))] if v else None
+
+
+def speed_suite(tag, dns):
+    """the same speed probes without and with the VPN: page timings, download/upload, 50 parallel fetches"""
+    out = {}
+    tm = probe(f"{tag}_timing", f"timing -s {dns}:53 -t 15s", SITES, 900)
+    okk = [j for j in tm.values() if j.get("res") == "ok"]
+    for k in ("dns_ms", "connect_ms", "tls_ms", "ttfb_ms", "ms"):
+        v = [j[k] for j in okk if isinstance(j.get(k), (int, float))]
+        out[k] = {"median": pct(v, 0.5), "p95": pct(v, 0.95), "n": len(v)}
+    out["sites_ok"], out["sites"] = len(okk), len(SITES)
+    x = probe(f"{tag}_xfer", f"xfer -s {dns}:53 -n 3 -t 90s", XFER, 1200)
+    xr = [json.loads(l) for l in open(os.path.join(OUT, "raw", f"{tag}_xfer.jsonl")) if l.startswith("{")]
+    for kind in ("down", "up"):
+        v = [j["mbps"] for j in xr if j.get("kind") == kind and j.get("mbps")]
+        out[kind + "_mbps"] = {"median": round(pct(v, 0.5), 2) if v else None, "runs": [round(a, 2) for a in v],
+                               "failed": sum(1 for j in xr if j.get("kind") == kind and j.get("res") != "ok")}
+    t1 = time.time()
+    pr = probe(f"{tag}_par50", f"fetch -s {dns}:53 -c 50 -k -t 30s", PAR, 600)
+    out["par50"] = {"wall_s": round(time.time() - t1, 2), "ok": sum(1 for j in pr.values() if j.get("res") == "ok"),
+                    "n": len(PAR), "failed": sorted({u for u, j in pr.items() if j.get("res") != "ok"})[:20],
+                    "max_ms": max([j.get("ms", 0) for j in pr.values()] or [0])}
+    # fetch returns one line per URL; duplicate URLs share a key, so count lines
+    pl = [json.loads(l) for l in open(os.path.join(OUT, "raw", f"{tag}_par50.jsonl")) if l.startswith("{")]
+    out["par50"]["ok"], out["par50"]["lines"] = sum(1 for j in pl if j.get("res") == "ok"), len(pl)
+    out["par50"]["slowest_ms"] = max([j.get("ms", 0) for j in pl] or [0])
+    return out
+
+
 # ---------------- app configuration (as root, before the first start) ----------------
 def xml_prefs(d):
     esc = lambda s: s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;")
@@ -472,6 +570,8 @@ def xml_prefs(d):
     for k, v in d.items():
         if isinstance(v, bool):
             o.append(f'    <boolean name="{k}" value="{str(v).lower()}" />')
+        elif isinstance(v, tuple):  # ("long", n)
+            o.append(f'    <{v[0]} name="{k}" value="{v[1]}" />')
         elif isinstance(v, int):
             o.append(f'    <int name="{k}" value="{v}" />')
         else:
@@ -484,6 +584,7 @@ def put_private(rel, local):
     """a file into /data/data/<pkg>/<rel>, owned by the app"""
     tmp = f"{D}/put-{os.path.basename(rel)}"
     adbx(["push", local, tmp], 300)
+    adb(f"am force-stop {PKG}")  # a running process would keep (and write back) its own copy of the prefs
     dd = f"/data/data/{PKG}"
     own = root(f"stat -c %u:%g {dd}")
     dirn = os.path.dirname(f"{dd}/{rel}")
@@ -523,13 +624,16 @@ def vcode():
 
 def configure():
     if APP == "athena":
+        urls = [PRO_ABP] + ([PROPLUS_ABP] if CONF == "extreme" else [])
         cfg = {"hosts": {"enabled": True, "automaticRefresh": False,
-                         "items": [{"title": PRO_ABP, "location": PRO_ABP, "state": "DENY"}], "exceptions": []}}
+                         "items": [{"title": u, "location": u, "state": "DENY"} for u in urls], "exceptions": []}}
         p = os.path.join(OUT, "hosts.json"); json.dump(cfg, open(p, "w"))
         put_private("files/hosts.json", p)
-        put_private("files/" + jenc(PRO_ABP), lfile(PRO_ABP))
-        use_list(PRO_ABP, "files/" + jenc(PRO_ABP))
-        setting("Athena 'Ad protection' switch on: HaGeZi Pro (adblock format), the list file the switch downloads, pushed before the first start")
+        for u in urls:
+            put_private("files/" + jenc(u), lfile(u))
+            use_list(u, "files/" + jenc(u))
+        setting("Athena 'Ad protection' switch on: HaGeZi Pro (adblock format)" + (" + 'Ads extreme' switch on: HaGeZi Pro++ (adblock format)" if CONF == "extreme" else "")
+                + "; the list files the switches download (the same entries in files/hosts.json), pushed as root before the first start, as the ads-1v1 harness did")
     elif APP == "netguard":
         u = SB if CONF == "default" else PRO_HOSTS
         put_prefs("eu.faircode.netguard_preferences.xml",
@@ -595,15 +699,15 @@ def configure():
             dbd = f"/data/data/{PKG}/databases"
             root(f"rm -f {D}/rdb*; cp {dbd}/bravedns.db {D}/rdb.db; [ -f {dbd}/bravedns.db-wal ] && cp {dbd}/bravedns.db-wal {D}/rdb.db-wal; chmod 666 {D}/rdb*")
             ldb = os.path.join(OUT, "rdb.db")
-            for s in ("", "-wal"):
-                if os.path.exists(ldb + s):
-                    os.remove(ldb + s)
-                adbx(["pull", f"{D}/rdb.db{s}", ldb + s], 60)
+            for sx in ("", "-wal"):
+                if os.path.exists(ldb + sx):
+                    os.remove(ldb + sx)
+                adbx(["pull", f"{D}/rdb.db{sx}", ldb + sx], 60)
             try:
                 c = sqlite3.connect(ldb)
                 before = c.execute("select name,url,isActive from RethinkDnsEndpoint").fetchall()
                 c.execute("update RethinkDnsEndpoint set isActive = 0")
-                c.execute("update RethinkDnsEndpoint set url = ?, isActive = 1, blocklistCount = 1 where name = 'RDNS Plus'", (RETHINK_HAGEZI,))
+                c.execute("update RethinkDnsEndpoint set url = ?, isActive = 1, blocklistCount = 0 where name = 'RDNS Plus'", (RETHINK_BLOCKFREE,))
                 c.commit()
                 c.execute("pragma wal_checkpoint(TRUNCATE)")
                 c.execute("pragma journal_mode=DELETE")
@@ -617,9 +721,20 @@ def configure():
             except Exception as e:
                 RES["rethink_db_error"] = repr(e)
                 log(f"rethink db edit failed: {e!r}")
-            put_prefs("com.celzero.bravedns_preferences.xml", {"is_first_time_launch": False, "connected_dns_name": "RDNS Plus"})
-            setting("RethinkDNS: DNS 'Rethink DNS' -> 'RDNS Plus' with only blocklist 'Multi Pro (HaGeZi)' selected ("
-                    + RETHINK_HAGEZI + ", Rethink's own build of HaGeZi Pro, resolved server side; Rethink cannot load a custom list URL/file)")
+            rm = LMETA["rethink_local"]
+            ts = rm["timestamp"]
+            for fn in ("filetag.json", "basicconfig.json", "rd.txt", "td.txt"):
+                put_private(f"files/local_blocklist/{ts}/{fn}", os.path.join(A.lists, "rethink", fn))
+            root(f"chown -R $(stat -c %u:%g /data/data/{PKG}) /data/data/{PKG}/files/local_blocklist && chmod -R u+rwX,g+rwX /data/data/{PKG}/files/local_blocklist")
+            RES["list_files"] = {"rethink on-device blocklists": rm}
+            put_prefs("com.celzero.bravedns_preferences.xml",
+                      {"is_first_time_launch": False, "enable_local_list": True, "local_block_list_stamp": RETHINK_STAMP,
+                       "local_block_list_count": 1, "local_block_list_downloaded_time": ("long", ts),
+                       "connected_dns_name": "RDNS Plus"})
+            setting(f"RethinkDNS: 'On-device blocklists' on, with only 'Multi Pro (HaGeZi)' selected (stamp {RETHINK_STAMP}; Rethink's "
+                    f"own compiled build of HaGeZi Pro, blocklist version {ts}, files from {RETHINK_DL}); upstream DNS 'RDNS Plus' set to "
+                    f"{RETHINK_BLOCKFREE} (Rethink's resolver without blocklists) so only the on-device list blocks. Rethink cannot load "
+                    "a custom list URL/file")
 
 
 # ================= main =================
@@ -668,6 +783,9 @@ BYP = [l.strip() for l in open(os.path.join(A.data, "bypass.txt")) if l.strip()]
 BYC = [l.strip() for l in open(os.path.join(A.data, "bypass_controls.txt")) if l.strip()]
 URLS_FETCH = [l.strip() for l in open(os.path.join(A.data, "fetch.txt")) if l.strip()]
 LAT = [l.strip() for l in open(os.path.join(A.data, "latency.txt")) if l.strip()]
+SITES = [l.strip() for l in open(os.path.join(A.data, "speed_sites.txt")) if l.strip()]
+XFER = [l.strip() for l in open(os.path.join(A.data, "xfer.txt")) if l.strip()]
+PAR = [l.strip() for l in open(os.path.join(A.data, "par50.txt")) if l.strip()]
 
 # ---- baseline, no VPN ----
 nets = netstate()
@@ -688,6 +806,7 @@ base_fetch = probe("base_fetch", f"fetch -s {NETDNS}:53 -c 4", URLS_FETCH)
 # every corpus name: TLS with its name as SNI to its baseline address (for the connection-level "effective" count)
 base_tls_all = probe("base_tls_all", "tls -c 24 -t 5s", [f"{n} {first_ip(base[n])}" for n in ALL if resolved(base.get(n))])
 base_lat = probe("base_latency", f"dns -s {NETDNS}:53 -c 1 -t 4s -r 0", LAT)
+RES["speed"] = {"base": speed_suite("base_speed", NETDNS)}
 
 # ---- logcat stream ----
 adb("logcat -b all -c")
@@ -710,10 +829,14 @@ def logcat_stream():
 threading.Thread(target=logcat_stream, daemon=True).start()
 
 configure()
+# every file put there as root: the app's owner and its full SELinux context (with its MLS categories)
+root(f"for d in files shared_prefs databases; do [ -d /data/data/{PKG}/$d ] && chown -R $(stat -c %u:%g /data/data/{PKG}) /data/data/{PKG}/$d "
+     f"&& chcon -R $(stat -c %C /data/data/{PKG}) /data/data/{PKG}/$d; done")
 log(f"files: {root(f'ls -laZR /data/data/{PKG}/files /data/data/{PKG}/shared_prefs 2>&1 | head -60')}")
 
 # ---- VPN on ----
 t_vpn = time.time()
+cpu0 = app_cpu_ticks()
 RES["vpn_started"] = (start_vpn_athena if APP == "athena" else start_vpn_generic)(PKG, UID)
 RES["vpn_start_s"] = round(time.time() - t_vpn, 1)
 adb("input keyevent KEYCODE_HOME")
@@ -741,7 +864,8 @@ blk = []
 while time.time() - t_vpn < A.ready_timeout:
     blk = canaries()
     log(f"ready check: {len(blk)}/{len(CANARY)} canaries blocked {blk}")
-    if len(blk) >= 3:
+    rl = re.findall(r"Domain rules loaded: (\d+) total", open(LOGF, errors="replace").read()) if APP == "athena" else ["999999"]
+    if len(blk) >= 3 and rl and int(rl[-1]) > 200000 and time.time() - t_vpn > 0:
         ready = round(time.time() - t_vpn, 1)
         break
     time.sleep(10)
@@ -749,6 +873,21 @@ RES["ready_s"], RES["ready_canaries_blocked"] = ready, blk
 time.sleep(20 if ready else 0)  # lists that load in parts
 L = open(LOGF, errors="replace").read()
 RES["list_log"] = re.findall(LOGRX[APP], L)[-15:]
+if APP == "athena":
+    rl = re.findall(r"Domain rules loaded: (\d+) total", L)
+    RES["rules_loaded"] = int(rl[-1]) if rl else None
+    if not rl or int(rl[-1]) < 200000:
+        finish(f"fail: Athena rules not loaded ({RES['rules_loaded']})")
+if ready is None:
+    RES["not_ready"] = True  # reported, the tables mark it
+
+# ---- speed with the VPN (right after the lists are in) ----
+cpu1 = app_cpu_ticks(); RES["pss_kb_ready"] = pss_kb(); t_sp = time.time()
+RES["speed"]["vpn"] = speed_suite("vpn_speed", VDNS)
+cpu2 = app_cpu_ticks(); RES["pss_kb_after_speed"] = pss_kb()
+RES["cpu"] = {"start_to_ready_s": round((cpu1 - cpu0) / 100, 2), "speed_tests_s": round((cpu2 - cpu1) / 100, 2),
+              "speed_tests_wall_s": round(time.time() - t_sp, 1)}
+log(f"speed: {json.dumps(RES['speed'])[:600]} cpu {RES['cpu']}")
 
 # ---- 1. corpora through the VPN's DNS ----
 vpn = probe("vpn_dns", f"dns -s {VDNS}:53 -c 16 -t 4s", ALL + [n for n in BYP + BYC if n not in ALL])
@@ -882,7 +1021,13 @@ adb(f"settings put global private_dns_mode {INFO['private_dns_before']['private_
 RES["bypass"] = B
 
 # ---- end state, memory, crashes ----
-RES["vpn_at_end"] = bool(app_vpn(UID))
+for i in range(4):
+    RES["vpn_at_end"] = bool(app_vpn(UID))
+    if RES["vpn_at_end"]:
+        break
+    time.sleep(5)
+RES["nets_at_end"] = {k: (v["tr"], v["owner"], v["dns"]) for k, v in netstate().items()}
+RES["cpu"]["total_s"] = round((app_cpu_ticks() - cpu0) / 100, 2)
 mi = adb(f"dumpsys meminfo {PKG}", 60)
 open(os.path.join(OUT, "meminfo.txt"), "w").write(mi + "\n")
 RES["pss_kb"] = sum(int(x) for x in re.findall(r"TOTAL PSS:\s+(\d+)", mi)) or sum(int(x) for x in re.findall(r"^\s*TOTAL\s+(\d+)", mi, re.M)) or None

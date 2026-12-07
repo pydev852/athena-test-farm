@@ -1,0 +1,2 @@
+down https://speed.cloudflare.com/__down?bytes=25000000
+up https://speed.cloudflare.com/__up 10000000

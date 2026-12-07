@@ -28,7 +28,7 @@ jobs:
           import json
           run = json.load(open("data/adsvs/run.json"))
           print("probe_tag=" + run.get("probe_tag", "adprobe-1"))
-          print("max_parallel=" + str(min(4, int(run.get("max_parallel", 4)))))
+          print("max_parallel=" + str(min(8, int(run.get("max_parallel", 4)))))
           inc = []
           for c in run["configs"]:
               tag, app, conf, api = c.split("|")
