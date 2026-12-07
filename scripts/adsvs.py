@@ -307,6 +307,7 @@ def kick():
 
 # texts tapped (in this order) when the app's UI is in front; app specific first
 APP_TAPS = {"rethink": ["start"], "netguard": [], "tc": [], "pdf": [], "dnsnet": ["Start", "Connect"], "athena": []}
+APP_NO_TAPS = {"pdf": ["Close"]}  # personalDNSfilter's CLOSE button quits the app
 GENERIC_TAPS = ["Allow", "OK", "Ok", "Got it", "Continue", "Accept", "I agree", "Agree", "Done", "Skip", "Dismiss", "Close",
                 "Not now", "Later", "No thanks", "Next", "Get Started", "Get started"]
 
@@ -410,7 +411,7 @@ def start_vpn_generic(pkg, uid):
         if system_dialog(nodes, f, fg):
             pass
         elif pkg in f or fg == pkg:
-            n, t = find(nodes, APP_TAPS.get(APP, []) + GENERIC_TAPS)
+            n, t = find(nodes, APP_TAPS.get(APP, []) + [g for g in GENERIC_TAPS if g not in APP_NO_TAPS.get(APP, [])])
             sw = [x for x in nodes if x.get("resource-id", "").endswith(":id/swEnabled") and x.get("checked") == "false"]
             if not n and sw and not up:
                 n, t = sw[0], "start"  # NetGuard / TrackerControl: the on/off switch in the action bar
@@ -606,6 +607,9 @@ def put_external(rel, local):
     adb(f"mkdir -p {os.path.dirname(dst)}")
     r = adbx(["push", local, dst], 300)
     low = f"/data/media/0/Android/data/{PKG}/files/{rel}"
+    top = f"/data/media/0/Android/data/{PKG}"
+    # pushed by adb they belong to shell; the app must own them (apps reach their Android/data dir on the lower fs)
+    root(f"chown -R {UID}:1078 {top} && find {top} -type d -exec chmod 2770 {{}} + && find {top} -type f -exec chmod 660 {{}} +")
     log(f"put external {rel}: {r[-120:]} | {root(f'ls -lnZ {low}; ls -lnd /data/media/0/Android/data/{PKG} /data/media/0/Android/data/{PKG}/files')}")
 
 
