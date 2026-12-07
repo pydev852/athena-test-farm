@@ -1,14 +1,14 @@
 {
  "configs": [
   {
-   "id": "base-raw",
-   "mode": "raw",
+   "id": "base-mitm",
+   "mode": "mitm",
    "api": 33,
    "videos": "safe.txt"
   },
   {
-   "id": "moderate-raw",
-   "mode": "raw",
+   "id": "moderate-mitm",
+   "mode": "mitm",
    "api": 33,
    "videos": "safe.txt",
    "hosts": [
@@ -21,8 +21,8 @@
    ]
   },
   {
-   "id": "strict-raw",
-   "mode": "raw",
+   "id": "strict-mitm",
+   "mode": "mitm",
    "api": 33,
    "videos": "safe.txt",
    "hosts": [
