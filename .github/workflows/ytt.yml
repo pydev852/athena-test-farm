@@ -34,9 +34,10 @@ jobs:
               vset = p[3] if len(p) > 3 and p[3] else "music"
               watch = p[4] if len(p) > 4 and p[4] else "45"
               athena = p[5] if len(p) > 5 else ""
+              fresh = p[6] if len(p) > 6 else ""
               assert vset in run["sets"], vset
-              inc.append({"arm": arm, "api": api, "athena": athena, "vset": vset, "watch": watch,
-                          "id": f"{arm.replace(':', '-')}-{vset}-api{api}-r{rep}"})
+              inc.append({"arm": arm, "api": api, "athena": athena, "vset": vset, "watch": watch, "fresh": "--fresh" if fresh else "",
+                          "id": f"{arm.replace(':', '-')}-{vset}{'-fresh' if fresh else ''}-api{api}-r{rep}"})
           assert 0 < len(inc) <= 24 and len({x["id"] for x in inc}) == len(inc), inc
           print("matrix=" + json.dumps({"include": inc}))
           EOF
@@ -97,15 +98,15 @@ jobs:
           emulator-boot-timeout: 900
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
           disable-animations: true
-          script: python3 -I scripts/ytt.py --arm '${{ matrix.arm }}' --yt apk/yt.apk --athena "$([ -f apk/athena.apk ] && echo apk/athena.apk)" --videos "$(python3 -c 'import json; print(json.load(open("data/ytt/run.json"))["sets"]["${{ matrix.vset }}"])')" --watch ${{ matrix.watch }} --out ${{ env.OUT }}
+          script: python3 -I scripts/ytt.py --arm '${{ matrix.arm }}' --yt apk/yt.apk --athena "$([ -f apk/athena.apk ] && echo apk/athena.apk)" --videos "$(python3 -c 'import json; print(json.load(open("data/ytt/run.json"))["sets"]["${{ matrix.vset }}"])')" --watch ${{ matrix.watch }} ${{ matrix.fresh }} --out ${{ env.OUT }}
 
       - name: Packet capture summary
         if: always()
         run: |
           sudo pkill -INT tcpdump || true; sleep 3
           ls -la /home/runner/emu.pcap || true
-          sudo chmod a+r /home/runner/emu.pcap || true
-          python3 -I scripts/ytpcap.py /home/runner/emu.pcap "$OUT/flows.json" "$(cat /home/runner/local.txt)" | tee "$OUT/flows.txt" || true
+          sudo cp /home/runner/emu.pcap /tmp/emu.pcap && sudo chown "$(id -u)" /tmp/emu.pcap || true
+          python3 -I scripts/ytpcap.py /tmp/emu.pcap "$OUT/flows.json" "$(cat /home/runner/local.txt)" | tee "$OUT/flows.txt" || true
           cd "$OUT/shots" 2>/dev/null && mogrify -resize 360x -quality 70 -format jpg *.png && rm -f *.png || true
 
       - name: Upload results
