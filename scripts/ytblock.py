@@ -24,7 +24,7 @@ ap.add_argument("--groups", required=True)
 ap.add_argument("--out", required=True)
 ap.add_argument("--dnsctl", required=True)
 ap.add_argument("--dnslog", required=True)
-ap.add_argument("--dnsport", default="5353")
+ap.add_argument("--dnsport", default="5454")
 ap.add_argument("--watch", type=int, default=60)
 ap.add_argument("--cap", default="scripts/ytcap")
 A = ap.parse_args()
@@ -144,7 +144,9 @@ def tap(n, why, want=YT):
 
 def top_ids():
     """visible view ids of the top activity (dumpsys activity top), no idle state needed"""
-    o = adb("dumpsys activity top 2>/dev/null | grep -E 'app:id/|android:id/' ", 20)
+    o = adb("dumpsys activity top 2>/dev/null", 25)
+    parts = re.split(r"(?m)^(?=\s*TASK |\s*ACTIVITY )", o)
+    o = "\n".join(l for pt in parts if re.match(r"\s*ACTIVITY " + re.escape(YT), pt) for l in pt.splitlines() if ":id/" in l)
     ids = []
     for l in o.splitlines():
         m = re.search(r"\{\S+ ([VIG])[^ ]* [^ ]* (-?\d+),(-?\d+)-(-?\d+),(-?\d+)(?: #\w+)? (?:app|android):id/(\w+)", l)
@@ -318,7 +320,13 @@ def watch(cdir, vi, vid, cond):
     p0 = pid(YT); c0 = cpu_ticks(p0)
     t0 = time.time()
     o = adb(f"am start -W -a android.intent.action.VIEW -d {shlex.quote(url)} -p {YT}", 40)
-    log(f"{cond} {tag} {vid}: start {o.splitlines()[-1] if o else ''}")
+    time.sleep(1.5)
+    f = focus()
+    if YT not in f:
+        v, _, t = vid.partition("&t=")
+        o += " | retry vnd.youtube: " + adb(f"am start -W -a android.intent.action.VIEW -d {shlex.quote('vnd.youtube:' + v + ('?t=' + t if t else ''))} -p {YT}", 40)
+        f = focus()
+    log(f"{cond} {tag} {vid}: start {o.splitlines()[-1] if o else ''} focus={f}")
     samples = []
     k = 0
     deadline = t0 + A.watch
@@ -340,6 +348,8 @@ def watch(cdir, vi, vid, cond):
         if k <= 2 or s["ad_ids"]:
             open(os.path.join(cdir, f"{tag}-{k:03d}-ids.txt"), "w").write(raw)
         s["media"] = media()
+        if k == 3 and vi < 2:
+            open(os.path.join(cdir, f"{tag}-media.txt"), "w").write(adb("dumpsys media_session", 20))
         if k % 3 == 1:
             nodes, ok = uidump(os.path.join(cdir, f"{tag}-{k:03d}-ui.xml"))
             txt = [(n.get("text") or n.get("content-desc") or "").strip() for n in nodes]
@@ -397,7 +407,10 @@ def run_cond(cond, uid):
     res["t_end"] = time.time()
     res["counters"] = counters()
     root("pkill -INT ytcap"); time.sleep(2)
+    root("chmod 644 /data/local/tmp/cap.pcap")
     adbx(["pull", "/data/local/tmp/cap.pcap", os.path.join(cdir, "cap.pcap")], 300)
+    try: os.chmod(os.path.join(cdir, "cap.pcap"), 0o644)
+    except Exception: pass
     res["ytcap"] = root("cat /data/local/tmp/ytcap.log")
     lc = adbbin(["logcat", "-d", "-b", "main,system,crash,events"], 120)
     with gzip.open(os.path.join(cdir, "logcat.txt.gz"), "wb") as f:
@@ -421,6 +434,7 @@ def main():
     adb("svc power stayon true; settings put system screen_off_timeout 1800000; svc data disable")
     adb("wm size 720x1600; wm density 280")
     adb("input keyevent KEYCODE_WAKEUP; wm dismiss-keyguard")
+    log("chrome off: " + adb("pm disable-user --user 0 com.android.chrome"))
     adbx(["push", A.cap, "/data/local/tmp/ytcap"]); root("chmod 755 /data/local/tmp/ytcap")
     log("links " + adb("ip -o link | cut -c1-80"))
     SUM["links"] = adb("ip -o link")
@@ -432,8 +446,11 @@ def main():
         athena_setup()
     base_net()
     # does the guest's DNS reach ytdns?
-    set_dns("pass", [], "probe")
-    log("dns probe: " + adb("ping -c1 -W3 ytblock-probe.example.com 2>&1 | head -2; ping -c1 -W3 www.youtube.com | head -2"))
+    set_dns("zero", ["ytblock-probe.example.com"], "probe")
+    pr = adb("ping -c1 -W3 ytblock-probe.example.com 2>&1 | head -2; ping -c1 -W3 www.youtube.com | head -2")
+    log("dns probe: " + pr)
+    SUM["dns_probe_ok"] = "(0.0.0.0)" in pr
+    set_dns("pass", [], "")
     for c in A.conds.split(","):
         try:
             run_cond(c.strip(), uid)

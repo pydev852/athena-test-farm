@@ -24,7 +24,7 @@ jobs:
           python3 - <<'EOF' >> "$GITHUB_OUTPUT"
           import json
           run = json.load(open("data/ytblock/run.json"))
-          inc = [{"id": j["id"], "api": j.get("api", 34), "conds": j["conds"], "watch": run.get("watch", 60),
+          inc = [{"id": j["id"], "api": j.get("api", 32), "conds": j["conds"], "watch": run.get("watch", 60),
                   "athena": j.get("athena", run.get("athena", "adsfinal-fea7f79"))} for j in run["jobs"]]
           assert 0 < len(inc) <= 12 and len({x["id"] for x in inc}) == len(inc), inc
           print("matrix=" + json.dumps({"include": inc}))
@@ -68,7 +68,7 @@ jobs:
           sha256sum apk/*.apk | tee "$OUT/apk.sha256"
           gcc -O2 -static -o scripts/ytcap scripts/ytcap.c
           echo '{"mode":"pass","names":[]}' > ytdns.json
-          nohup python3 scripts/ytdns.py 5353 "$PWD/ytdns.json" "$PWD/$OUT/dns.jsonl" > "$OUT/ytdns.out" 2>&1 &
+          nohup python3 scripts/ytdns.py 5454 "$PWD/ytdns.json" "$PWD/$OUT/dns.jsonl" > "$OUT/ytdns.out" 2>&1 &
           sleep 2; cat "$OUT/ytdns.out"
 
       - name: Emulator run
@@ -88,7 +88,7 @@ jobs:
 
       - name: Packet tables
         if: always()
-        run: bash scripts/ytpost.sh "$OUT"
+        run: sudo chmod -R a+rX out; bash scripts/ytpost.sh "$OUT"
 
       - name: Upload results
         if: always()

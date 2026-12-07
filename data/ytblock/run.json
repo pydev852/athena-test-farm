@@ -1,1 +1,1 @@
-{"jobs": [{"id": "cal", "api": 34, "conds": "base,athena:adall"}], "watch": 60}
+{"jobs": [{"id": "cal2", "conds": "base,athena:none"}, {"id": "cal3", "conds": "dns:nx:adall,athena:adall"}], "watch": 60}
