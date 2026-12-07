@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Flows of the emulator's packet capture (-tcpdump): per TCP/UDP flow the server name (TLS or QUIC ClientHello, else the
 last DNS answer for its address), start/end, bytes each way, resets and a 1 s timeline of bytes down.
-usage: ytpcap.py <pcap> <out.json>"""
+usage: ytpcap.py <pcap> <out.json> [local addresses, comma separated]"""
 import json, subprocess, sys
 
 pcap, out = sys.argv[1:3]
+LOCAL = set(sys.argv[3].split(",")) if len(sys.argv) > 3 else set()
 F = ["frame.time_epoch", "ip.src", "ip.dst", "ipv6.src", "ipv6.dst", "tcp.srcport", "tcp.dstport", "udp.srcport",
      "udp.dstport", "frame.len", "tls.handshake.extensions_server_name", "tcp.flags.reset", "tcp.flags.syn",
      "dns.qry.name", "dns.a", "dns.aaaa", "dns.flags.response", "tcp.flags.fin"]
@@ -36,7 +37,7 @@ for line in p.stdout:
         continue
     if dp in ("53",) or sp in ("53",):
         continue
-    up = src.startswith("10.0.2.") or src.startswith("fec0:")
+    up = src in LOCAL or src.startswith("10.0.2.") or src.startswith("fec0:")
     key = (proto, sp, dst, dp) if up else (proto, dp, src, sp)
     f = flows.get(key)
     if f is None:

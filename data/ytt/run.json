@@ -1,11 +1,13 @@
 {
  "apk_url": "https://data.winudf.com/APK/Y29tLmdvb2dsZS5hbmRyb2lkLnlvdXR1YmVfMTU2MTMxOTU3Nl8zNDM0NmE4ZA?_p=Y29tLmdvb2dsZS5hbmRyb2lkLnlvdXR1YmU%3D&filename=YouTube_21.49.124_APKPure.apk&full_size=217753961&is_hot=true&k=62bcf317d9ea8a80876f32b1de698c406b19da2c&package_name=com.google.android.youtube&source=web&token=1796683564-9c47883620-0-e5644e71a2b13f7c546443e045956134",
- "videos": "dQw4w9WgXcQ,kJQP7kiw5Fk,JGwWNGJdvx8,9bZkp7q19f0,OPf0YbXqDm0,RgKAFK5djSk,hT_nvWreIhg,CevxZvSJLk8,60ItHLz5WEA,YQHsXMglC9A",
- "watch": 45,
  "max_parallel": 3,
  "configs": [
-  "base|34|1",
-  "base|35|1",
-  "base|33|1"
- ]
+  "base|35|1|music|45",
+  "quiconly_mid|35|1|long|240",
+  "h1|35|1|long|240"
+ ],
+ "sets": {
+  "music": "dQw4w9WgXcQ,kJQP7kiw5Fk,JGwWNGJdvx8,9bZkp7q19f0,OPf0YbXqDm0,RgKAFK5djSk,hT_nvWreIhg,CevxZvSJLk8,60ItHLz5WEA,YQHsXMglC9A",
+  "long": "L_Guz73e6fw@1500,JN3KPFbWCy8@1500,cdiD-9MMpb0@1500,gbQFSMayJxk@1500,0e3GPea1Tyg@300,DxL2HoqLbyA@300,pTn6Ewhb27k@240,iSNsgj1OCLA@240,h4T_LlK1VE4@300,9bqk6ZUsKyA@120"
+ }
 }

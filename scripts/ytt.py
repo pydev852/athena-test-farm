@@ -15,6 +15,10 @@ Arms (what is done to the YouTube app; root is used only to emulate what Athena'
   reopen_fast   the same video is opened again 2 s after the first open, ad or not
   rst_ad        when an ad shows, every TCP connection of the YouTube uid is reset (iptables tcp-reset for 2 s) and UDP
                 443 dropped for 4 s: what an ad stream failing in the middle does
+  h1            QUIC of the YouTube uid refused from the start; 10 s after content plays, its TCP to the addresses of
+                youtubei.googleapis.com is refused with a reset until the video's watch ends (midroll ad_break fails)
+  h1drop        the same with a silent drop instead of a reset
+  quiconly_mid  QUIC refused from the start, nothing else (the control for h1)
   athena:<mode> Athena (prototype APK, --athena) runs its VPN, and its trick <mode> is written to its files dir
 """
 import argparse, json, os, re, shlex, subprocess, sys, threading, time
@@ -106,6 +110,10 @@ VIEW_RX = re.compile(r"\{[0-9a-f]+ ([VIG])[^ ]* [^ ]+ (-?\d+),(-?\d+)-(-?\d+),(-
 ADISH = re.compile(r"(^|_)ads?(_|$)|skip|sponsor|advert|instream|countdown|promo|survey|companion|learn_more|ad_badge|adtext")
 
 
+AD_TXT = re.compile(r"^(skip|skip ad|skip ads|sponsored|visit advertiser|my ad center|why this ad\??)$|"
+                    r"\bad \d+ of \d+\b|^ad ?[\u00b7\u2022]|\bsponsored\b|skip ad|ad will end|video will play after ad", re.I)
+
+
 def sample():
     """visible YouTube view ids and the media session, in one adb call"""
     o = adb("dumpsys activity top | grep 'youtube:id/'; echo ===MS; dumpsys media_session | "
@@ -139,7 +147,7 @@ def ipt(args):
 
 
 def arm_setup(uid):
-    if A.arm == "quicoff":
+    if A.arm in ("quicoff", "h1", "h1drop", "quiconly_mid"):
         log("quicoff: " + ipt(f"-I OUTPUT -m owner --uid-owner {uid} -p udp --dport 443 -j REJECT"))
     elif A.arm == "quicdrop":
         log("quicdrop: " + ipt(f"-I OUTPUT -m owner --uid-owner {uid} -p udp --dport 443 -j DROP"))
@@ -159,7 +167,78 @@ def rst_all(uid, why):
 
 
 def open_video(vid):
-    return adb(f"am start -W -a android.intent.action.VIEW -d {shlex.quote('https://www.youtube.com/watch?v=' + vid)} {YT}", 60)
+    v, _, t = vid.partition("@")
+    url = "https://www.youtube.com/watch?v=" + v + (f"&t={t}s" if t else "")
+    return adb(f"am start -W -a android.intent.action.VIEW -d {shlex.quote(url)} {YT}", 60)
+
+
+API_HOST = "youtubei.googleapis.com"
+
+
+def resolve(name):
+    """addresses of name as the device and the runner see them"""
+    ips = set()
+    for c in (f"ping -c1 -W1 {name}", f"ping6 -c1 -W1 {name}"):
+        m = re.search(r"PING [^ ]+ \(([0-9a-f.:]+)\)", adb(c, 10))
+        if m:
+            ips.add(m.group(1))
+    try:
+        import socket
+        for fam, _, _, _, sa in socket.getaddrinfo(name, 443, proto=socket.IPPROTO_TCP):
+            ips.add(sa[0])
+    except Exception:
+        pass
+    return ips
+
+
+def uid_conns(uid):
+    """remote addresses of the uid's TCP sockets (/proc/net/tcp, tcp6)"""
+    out = {}
+    for f, six in (("/proc/net/tcp", 0), ("/proc/net/tcp6", 1)):
+        for l in adb(f"cat {f}", 10).splitlines()[1:]:
+            c = l.split()
+            if len(c) < 8 or c[7] != str(uid):
+                continue
+            h, port = c[2].split(":")
+            if six:
+                b = bytes.fromhex(h)
+                w = b"".join(b[i:i + 4][::-1] for i in range(0, 16, 4))
+                import ipaddress
+                a = ipaddress.IPv6Address(w)
+                a = str(a.ipv4_mapped) if a.ipv4_mapped else str(a)
+            else:
+                a = ".".join(str(x) for x in bytes.fromhex(h)[::-1])
+            k = f"{a}:{int(port, 16)}"
+            out[k] = out.get(k, 0) + 1
+    return out
+
+
+class Block:
+    """the uid's TCP to a set of addresses refused (tcp-reset) or dropped"""
+    def __init__(self, uid, how):
+        self.uid, self.how, self.ips = uid, how, set()
+
+    def rule(self, ip):
+        t = "ip6tables" if ":" in ip else "iptables"
+        j = "REJECT --reject-with tcp-reset" if self.how == "reset" else "DROP"
+        return t, f"OUTPUT -m owner --uid-owner {self.uid} -p tcp -d {ip} -j {j}"
+
+    def add(self, ips):
+        new = [i for i in ips if i not in self.ips]
+        for ip in new:
+            t, r = self.rule(ip)
+            root(f"{t} -w -I {r}")
+            self.ips.add(ip)
+        return new
+
+    def clear(self):
+        cnt = root("iptables -w -L OUTPUT -v -n -x | grep -E 'REJECT|DROP' | head; ip6tables -w -L OUTPUT -v -n -x | grep -E 'REJECT|DROP' | head")
+        for ip in self.ips:
+            t, r = self.rule(ip)
+            root(f"{t} -w -D {r}")
+        n = len(self.ips)
+        self.ips = set()
+        return n, cnt
 
 
 def dismiss(nodes):
@@ -183,25 +262,51 @@ def watch(idx, vid, uid):
     log(f"VIDEO {idx} {vid} open: {open_video(vid)[-200:]}")
     reopened = rst = False
     next_shot = 0.0
-    dumps = {6: False, 16: False}
+    dumps = {4: False, 9: False, 16: False, 24: False}
+    next_dump = 36
     first_ad = None
+    content_at = None
+    calm = 0
+    lastpos = None
+    blk = Block(uid, "drop" if A.arm == "h1drop" else "reset") if A.arm in ("h1", "h1drop") else None
+    next_res = 0.0
     while time.time() - t0 < A.watch:
         dt = time.time() - t0
         s = sample()
         s["t"] = round(dt, 2)
         v["samples"].append(s)
+        playing = (s["ps"] == 3 and not s["adish"] and lastpos is not None and s["pos"] is not None and s["pos"] > lastpos)
+        lastpos = s["pos"]
+        calm = calm + 1 if playing else 0
+        if content_at is None and (calm >= 2 or (dt >= 45 and not s["adish"])):
+            content_at = dt
+            v["content_at"] = round(dt, 1)
+            log(f"  content playing at {dt:.1f}s pos={s['pos']}")
+        if blk is not None and content_at is not None and dt >= content_at + 10 and dt >= next_res:
+            next_res = dt + 10
+            ips = resolve(API_HOST)
+            new = blk.add(ips)
+            if new:
+                v["events"].append({"t": round(dt, 1), "block": new})
+                log(f"  {blk.how} {API_HOST} {new}; uid conns {uid_conns(uid)}")
         if s["adish"] and first_ad is None:
             first_ad = dt
             log(f"  ad-ish views at {dt:.1f}s: {s['adish']}")
-        if dt >= next_shot and dt < 36:
-            shot(f"v{idx:02d}-{int(dt):02d}s")
-            next_shot = dt + 4
+        if dt >= next_shot:
+            shot(f"v{idx:02d}-{int(dt):03d}s")
+            next_shot = dt + (4 if dt < 36 else 20)
+        if dt >= 36 and dt >= next_dump:
+            next_dump = dt + 15
+            dumps[int(dt)] = False
         for k in dumps:
             if not dumps[k] and dt >= k:
                 dumps[k] = True
                 nodes = uidump(f"v{idx:02d}-{k}s")
                 tx = texts(nodes)
-                v["events"].append({"t": round(dt, 1), "ui": tx[:40]})
+                adt = [x for x in tx if AD_TXT.search(x or "")]
+                v["events"].append({"t": round(dt, 1), "ui": tx[:40], "ad_txt": adt[:8]})
+                if adt:
+                    log(f"  ad text at {dt:.1f}s: {adt[:6]}")
                 log(f"  ui {k}s: {tx[:25]}")
                 if dismiss(nodes):
                     v["events"].append({"t": round(dt, 1), "dismissed": True})
@@ -218,6 +323,12 @@ def watch(idx, vid, uid):
             v["events"].append({"t": round(dt, 1), "rst": True})
             rst_all(uid, f"ad seen at {first_ad:.1f}s")
         time.sleep(0.6)
+    if blk is not None:
+        n, cnt = blk.clear()
+        v["events"].append({"t": round(time.time() - t0, 1), "unblock": n, "counters": cnt})
+        log(f"  unblock {n} addresses; counters: {cnt}")
+    v["final_ui"] = texts(uidump(f"v{idx:02d}-end"))[:40]
+    log(f"  end ui: {v['final_ui'][:20]}")
     RES["videos"].append(v)
     json.dump(v, open(os.path.join(OUT, "raw", f"v{idx:02d}.json"), "w"))
     ids = {}
@@ -230,7 +341,29 @@ def watch(idx, vid, uid):
 # ---------------- main ----------------
 log(f"arm {A.arm} api {RES['api']}")
 log("getprop: " + adb("getprop ro.build.fingerprint"))
+def drop_system_yt():
+    """the image's own YouTube (an old system app with another signature) is hidden under a tmpfs, and the framework
+    restarted, so the official APK installs as a normal app"""
+    path = adb(f"pm path {YT}").replace("package:", "").strip()
+    log(f"system YouTube at {path!r}")
+    if not path.startswith(("/system", "/product", "/vendor", "/system_ext")):
+        return
+    d = os.path.dirname(path.splitlines()[0])
+    log("hide: " + root(f"mount -t tmpfs tmpfs {d} && ls -la {d}; stop; sleep 2; start", 60))
+    t = time.time()
+    time.sleep(10)
+    while time.time() - t < 240:
+        if adb("pm path android", 10).startswith("package:") and "mCurrentFocus" in focus():
+            break
+        time.sleep(3)
+    time.sleep(10)
+    log(f"framework back after {time.time() - t:.0f}s, YouTube now: {adb(f'pm path {YT}')!r}")
+    adb("input keyevent KEYCODE_WAKEUP; wm dismiss-keyguard")
+
+
+drop_system_yt()
 log("install YouTube: " + adbx(["install", "-r", "-g", A.yt], 600)[-300:])
+adb(f"pm grant {YT} android.permission.POST_NOTIFICATIONS")
 uid = yt_uid()
 RES["yt_uid"] = uid
 RES["yt_version"] = re.findall(r"versionName=(\S+)", adb(f"dumpsys package {YT} | grep versionName"))
