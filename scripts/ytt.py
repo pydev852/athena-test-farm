@@ -527,7 +527,7 @@ for i in range(3):
 
 vids = [x for x in A.videos.split(",") if x]
 for i, vid in enumerate(vids):
-    watch(i, vid, uid)
+    watch(i, vid, RES.get('yt_uid') or uid)
     if YT not in focus():
         log("YouTube not in front: " + focus())
 
