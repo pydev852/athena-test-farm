@@ -1,0 +1,146 @@
+name: ytdns
+
+# Research (yt-dnsip): does answering YouTube's API/web hostnames with other Google front-end IPs (Restricted Mode VIPs,
+# far-away GFEs) change the ads the official app gets? The DNS answers are rewritten on the runner (/etc/hosts, read by
+# systemd-resolved, which the emulator's DNS and mitmdump both use), so the guest app connects where a rewriting on-device
+# resolver would send it. Player harness: scripts/ytads.py (from yt-adstreams).
+# mode mitm: rooted google_apis image, mitmproxy CA in the system store, all guest TCP through the emulator's HTTP proxy
+#            into mitmdump on the runner (scripts/ytmitm.py labels requests), UDP 443 refused so the app uses TCP.
+# mode raw:  same image and videos, no proxy and QUIC allowed: only the guest packet capture and the ad UI events.
+# mode athena: an Athena build (release tag) with its VPN on, no root use, the same videos; playback outcome recorded.
+# Every job also captures guest packets with the emulator's -tcpdump. The YouTube APK is fetched in the job and its
+# signing certificate checked against Google's. Runs on a push of data/ytdns/run.json.
+
+on:
+  push:
+    branches: [yt-dnsip]
+    paths: [data/ytdns/run.json]
+
+permissions:
+  contents: read
+
+jobs:
+  setup:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.m.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: m
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json
+          run = json.load(open("data/ytdns/run.json"))
+          inc = []
+          for c in run["configs"]:
+              mode, api, vids = c["mode"], str(c["api"]), c["videos"]
+              tgt = c.get("target", "google_apis")
+              inc.append({"mode": mode, "api": api, "target": tgt, "videos": vids, "tag": c.get("tag", ""),
+                          "extra": c.get("extra", ""), "id": c["id"], "hosts": ";".join(c.get("hosts", []))})
+          assert 0 < len(inc) <= 3, inc
+          print("matrix=" + json.dumps({"include": inc}))
+          PY
+          cat "$GITHUB_OUTPUT"
+
+  yt:
+    needs: setup
+    name: ${{ matrix.id }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix: ${{ fromJSON(needs.setup.outputs.matrix) }}
+    env:
+      OUT: ${{ github.workspace }}/out/${{ matrix.id }}
+      FARM_API: ${{ matrix.api }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Enable KVM, tools
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+          mkdir -p "$OUT"
+          python3 -m pip install -q --user mitmproxy pillow 2>&1 | tail -2
+          ~/.local/bin/mitmdump --version | head -2
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq tshark >/dev/null 2>&1; tshark --version | head -1
+
+      - name: DNS answers rewritten on the runner
+        env:
+          HOSTS: ${{ matrix.hosts }}
+        run: |
+          echo "$HOSTS" | tr ';' '\n' | sed '/^\s*$/d' | sudo tee -a /etc/hosts
+          cat /etc/resolv.conf | grep -v '^#' | tee "$OUT/resolv.txt"
+          for h in youtubei.googleapis.com www.youtube.com m.youtube.com youtube.googleapis.com; do
+            echo "$h getent=$(getent ahostsv4 $h | head -1) stub=$(dig +short $h A @127.0.0.53 | tr '\n' ' ')"; done | tee "$OUT/dns-check.txt"
+          curl -s -m 10 https://ipinfo.io/json | python3 -c "import sys,json; d=json.load(sys.stdin); print(d.get('country'), d.get('region'), d.get('org'))" | tee "$OUT/runner-ip.txt" || true
+
+      - name: YouTube APK (official, certificate checked)
+        run: |
+          mkdir -p apk
+          for i in 1 2 3 4 5; do
+            curl -fsSL -A "Mozilla/5.0 (X11; Linux x86_64)" -o apk/yt.apk "https://d.apkpure.com/b/APK/com.google.android.youtube?version=latest" && break
+            sleep 20; done
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          "$BT/apksigner" verify --print-certs apk/yt.apk 2>/dev/null | grep -i "SHA-256" | tee "$OUT/yt-certs.txt"
+          grep -q "3d7a1223019aa39d9ea0e3436ab7c0896bfb4fb679f4de5fe7c23f326c8f994a" "$OUT/yt-certs.txt"
+          "$BT/aapt2" dump badging apk/yt.apk | head -1 | tee "$OUT/yt-version.txt"
+          sha256sum apk/yt.apk | tee -a "$OUT/yt-version.txt"
+
+      - name: Athena APK
+        if: matrix.tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download "${{ matrix.tag }}" -R "$GITHUB_REPOSITORY" -p '*.apk' -D apk/athena
+          mv apk/athena/*.apk apk/athena.apk; sha256sum apk/athena.apk | tee "$OUT/athena.sha256"
+
+      - name: mitmdump
+        if: matrix.mode == 'mitm'
+        run: |
+          ~/.local/bin/mitmdump --version >/dev/null
+          nohup ~/.local/bin/mitmdump --listen-host 127.0.0.1 -p 8080 --set ssl_insecure=true \
+            --set connection_strategy=lazy -s scripts/ytmitm.py --set ytout="$OUT/mitm" > "$OUT/mitmdump.log" 2>&1 &
+          for i in $(seq 30); do [ -f ~/.mitmproxy/mitmproxy-ca-cert.pem ] && break; sleep 1; done
+          H=$(openssl x509 -inform PEM -subject_hash_old -in ~/.mitmproxy/mitmproxy-ca-cert.pem -noout)
+          cp ~/.mitmproxy/mitmproxy-ca-cert.pem "apk/$H.0"; echo "CA $H"; echo "apk/$H.0" > apk/ca.txt
+
+      - name: Emulator run
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        with:
+          api-level: ${{ matrix.api }}
+          target: ${{ matrix.target }}
+          arch: x86_64
+          profile: pixel_6
+          cores: 3
+          ram-size: 4096M
+          disk-size: 8G
+          emulator-boot-timeout: 900
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -tcpdump ${{ env.OUT }}/guest.pcap ${{ matrix.mode == 'mitm' && '-http-proxy http://127.0.0.1:8080' || '' }}
+          disable-animations: true
+          script: python3 -I scripts/ytads.py --mode ${{ matrix.mode }} --videos data/ytdns/${{ matrix.videos }} --out ${{ env.OUT }} --extra "${{ matrix.extra }}"
+
+      - name: Packet table
+        if: always()
+        run: |
+          pkill -INT mitmdump || true; sleep 3
+          ls -la "$OUT"
+          if [ -f "$OUT/guest.pcap" ]; then
+            tshark -r "$OUT/guest.pcap" -T fields -E separator=/t -E header=y \
+              -e frame.time_epoch -e ip.src -e ip.dst -e ipv6.src -e ipv6.dst -e ip.proto -e tcp.srcport -e tcp.dstport \
+              -e udp.srcport -e udp.dstport -e tcp.stream -e udp.stream -e frame.len -e tcp.len -e udp.length \
+              -e tcp.flags -e tls.handshake.type -e tls.handshake.extensions_server_name -e tls.record.content_type \
+              -e quic.long.packet_type -e quic.header_form -e dns.qry.name -e dns.a -e http.host 2>/dev/null | gzip > "$OUT/packets.tsv.gz" || true
+            if [ $(stat -c %s "$OUT/guest.pcap") -lt 400000000 ]; then gzip -f "$OUT/guest.pcap"; else rm -f "$OUT/guest.pcap"; fi
+          fi
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ytdns-${{ matrix.id }}
+          path: out/
+          if-no-files-found: warn
