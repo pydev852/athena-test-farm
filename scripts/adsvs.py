@@ -953,7 +953,7 @@ while time.time() - t_vpn < A.ready_timeout:
 RES["ready_s"], RES["ready_canaries_blocked"] = ready, blk
 time.sleep(20 if ready else 0)  # lists that load in parts
 L = open(LOGF, errors="replace").read()
-RES["list_log"] = re.findall(LOGRX[APP], L)[-15:]
+RES["list_log"] = [m.group(0)[:300] for m in re.finditer(LOGRX[APP], L)][-15:]
 if APP == "athena":
     rl = re.findall(r"Domain rules loaded: (\d+) total", L)
     RES["rules_loaded"] = int(rl[-1]) if rl else None
