@@ -337,10 +337,34 @@ if A.mode == "mitm":
     # restart zygote-forked processes that may have read the old store
     adb(f"am force-stop {YT}")
 
+def drop_system_yt():
+    """google_apis images ship an old system YouTube with another signature; hide its directory under a tmpfs and restart
+    the framework so the official APK installs as a normal app (workaround from branch yt-timing, needs adb root)"""
+    path = adb(f"pm path {YT}").replace("package:", "").strip()
+    log(f"system YouTube at {path!r}")
+    if not path.startswith(("/system", "/product", "/vendor", "/system_ext")):
+        return
+    d = os.path.dirname(path.splitlines()[0])
+    log("hide: " + adb(f"mount -t tmpfs tmpfs {d} && ls -la {d}; stop; sleep 2; start", 60))
+    t = time.time()
+    time.sleep(10)
+    while time.time() - t < 240:
+        if adb("pm path android", 10).startswith("package:") and "mCurrentFocus" in focus():
+            break
+        time.sleep(3)
+    time.sleep(10)
+    log(f"framework back after {time.time() - t:.0f}s, YouTube now: {adb(f'pm path {YT}')!r}")
+    adb("input keyevent KEYCODE_WAKEUP; wm dismiss-keyguard; svc power stayon true")
+
+
+drop_system_yt()
 o = adbx(["install", "-r", "-g", "apk/yt.apk"], 600)
 log(f"yt install: {o[-200:]}")
 INFO["yt_version"] = adb(f"dumpsys package {YT} 2>/dev/null | grep -m1 versionName")
 INFO["yt_uid"] = pkg_uid(YT)
+log(f"YouTube now {INFO['yt_version']!r} uid {INFO['yt_uid']}")
+if "versionName=19." in INFO["yt_version"] or not INFO["yt_uid"]:
+    finish("fail: official YouTube not installed")
 adb(f"pm grant {YT} android.permission.POST_NOTIFICATIONS")
 
 if A.mode == "athena":

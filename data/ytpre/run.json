@@ -1,4 +1,4 @@
-{"rev": 1, "configs": [
+{"rev": 2, "configs": [
  {"id": "base-p1", "mode": "mitm", "api": 33, "videos": "p1.txt", "act": "none"},
  {"id": "base-p2", "mode": "mitm", "api": 33, "videos": "p2.txt", "act": "none"},
  {"id": "amrst-p1", "mode": "mitm", "api": 33, "videos": "p1.txt", "act": "am_rst"}
