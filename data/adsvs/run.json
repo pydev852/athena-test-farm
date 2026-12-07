@@ -1,0 +1,4 @@
+{"configs": ["vs-athena-84dd7ef|athena|default|33", "vs-rethink-v0.5.8|rethink|default|33", "vs-netguard-2.337|netguard|default|33",
+             "vs-dnsnet-1.3.17|dnsnet|default|33", "vs-pdf-1.50.61.5|pdf|default|33", "vs-tc-2026110101|tc|default|33",
+             "vs-rethink-v0.5.8|rethink|hagezi|33", "vs-pdf-1.50.61.5|pdf|hagezi|33"],
+ "probe_tag": "adprobe-1", "max_parallel": 4, "note": "smoke: every app once on API 33"}
