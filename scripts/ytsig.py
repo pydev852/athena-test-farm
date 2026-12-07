@@ -1,4 +1,6 @@
-"""ytads research job: play YouTube videos (logged out) and record what happens around ads.
+"""ytsig research job (fork of ytads.py): open videos through deep links with extra URL parameters (pp=...) and
+record whether the official app forwards them and whether ads follow. Original ytads doc:
+ytads research job: play YouTube videos (logged out) and record what happens around ads.
 
 --mode mitm   : rooted image; mitmproxy CA into the system store (tmpfs over /system/etc/security/cacerts), UDP 443
                 refused so the app falls back to TCP (which the emulator's -http-proxy sends into mitmdump).
@@ -235,10 +237,11 @@ def load_videos():
 
 
 def play(i, vid, start, secs, how):
-    url = f"https://www.youtube.com/watch?v={vid}" + (f"&t={start}s" if start else "")
+    url = vid if ":" in vid else f"https://www.youtube.com/watch?v={vid}" + (f"&t={start}s" if start else "")
     log(f"VIDEO_START {i} {vid} start={start} secs={secs} how={how}")
     rec = {"i": i, "vid": vid, "start": start, "secs": secs, "how": how, "t0": time.time(), "media": [], "dialogs": []}
     o = adb(f"am start -W -a android.intent.action.VIEW -d '{url}' {YT}", 60)
+    rec["url"] = url
     rec["am"] = o[-300:]
     time.sleep(4)
     rec["dialogs"] += clear_dialogs(f"-v{i}a")

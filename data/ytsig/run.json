@@ -1,0 +1,5 @@
+{"rev": 1, "configs": [
+ {"id": "mitm-a-api33", "mode": "mitm", "api": 33, "videos": "list-a.txt"},
+ {"id": "mitm-b-api33", "mode": "mitm", "api": 33, "videos": "list-b.txt"},
+ {"id": "raw-a-api33", "mode": "raw", "api": 33, "videos": "list-a.txt"}
+]}
