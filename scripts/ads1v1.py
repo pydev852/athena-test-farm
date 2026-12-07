@@ -283,7 +283,7 @@ def probe(name, cmd, lines, to=600):
         return {}
     f = push_lines(name, lines)
     t1 = time.time()
-    o = adb(f"{D}/adprobe {cmd} {f} 2>&1", to)
+    o = adb(f"SSL_CERT_DIR=/system/etc/security/cacerts {D}/adprobe {cmd} {f} 2>&1", to)
     open(os.path.join(OUT, "raw", name + ".jsonl"), "w").write(o + "\n")
     r = {}
     for l in o.splitlines():
@@ -449,7 +449,7 @@ RES["vpn_net"] = athena_vpn(UID)
 log(f"rules loaded: {RES['rules_loaded']}")
 
 # ---- 1. corpora through the VPN's DNS ----
-vpn = probe("vpn_dns", "dns -s 198.18.0.1:53 -c 16 -t 4s", ALL)
+vpn = probe("vpn_dns", "dns -s 198.18.0.1:53 -c 16 -t 4s", ALL + [n for n in BYP + BYC if n not in ALL])
 # the system resolver for a few names, to see it agrees with the direct queries
 sysr = ping_resolve(corp["exodus"][:10] + corp["control"][:5])
 RES["system_resolver_agrees"] = {n: [verdict(sysr[n]) == "resolved", verdict(vpn.get(n)) == "resolved"] for n in sysr}
@@ -512,6 +512,7 @@ def connmode(label, cmd, targets, base_r, ctl_targets):
     B[label] = {"tested": len(tested), "blocked": sum(1 for n in tested if (r.get(n) or {}).get("res") != "ok"),
                 "how": {n: (r.get(n) or {}).get("res") for n in tested},
                 "controls_ok": sum(1 for t in ctl_targets if (r.get(t.split()[0]) or {}).get("res") == "ok"), "controls": len(ctl_targets),
+                "controls_ok_without_vpn": None if base_r is None else sum(1 for t in ctl_targets if (base_r.get(t.split()[0]) or {}).get("res") == "ok"),
                 "leaked": sorted(n for n in tested if (r.get(n) or {}).get("res") == "ok")}
     return r
 
