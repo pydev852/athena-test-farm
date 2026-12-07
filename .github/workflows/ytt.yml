@@ -1,0 +1,107 @@
+name: ytt
+
+# YouTube app ads vs timing and connection tricks (scripts/ytt.py), research for Athena's VPN: one arm and one API level
+# per emulator job, logged out, no account. The official YouTube APK is downloaded in the job and its signing certificate
+# checked; it is never stored in this repository. Runs on a push of data/ytt/run.json to this branch.
+
+on:
+  push:
+    branches: [yt-timing]
+    paths: [data/ytt/run.json]
+
+permissions:
+  contents: read
+
+jobs:
+  setup:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.m.outputs.matrix }}
+      max_parallel: ${{ steps.m.outputs.max_parallel }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: m
+        run: |
+          python3 - <<'EOF' >> "$GITHUB_OUTPUT"
+          import json
+          run = json.load(open("data/ytt/run.json"))
+          print("max_parallel=" + str(min(3, int(run.get("max_parallel", 3)))))
+          inc = []
+          for c in run["configs"]:
+              p = c.split("|")
+              arm, api = p[0], p[1]
+              rep = p[2] if len(p) > 2 else "1"
+              athena = p[3] if len(p) > 3 else ""
+              inc.append({"arm": arm, "api": api, "athena": athena, "id": f"{arm.replace(':', '-')}-api{api}-r{rep}"})
+          assert 0 < len(inc) <= 24 and len({x["id"] for x in inc}) == len(inc), inc
+          print("matrix=" + json.dumps({"include": inc}))
+          EOF
+          cat "$GITHUB_OUTPUT"
+
+  ytt:
+    needs: setup
+    name: ${{ matrix.id }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      max-parallel: ${{ fromJSON(needs.setup.outputs.max_parallel) }}
+      matrix: ${{ fromJSON(needs.setup.outputs.matrix) }}
+    env:
+      OUT: out/${{ matrix.id }}
+      FARM_API: ${{ matrix.api }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: YouTube APK (official signature) and tools
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ATHENA: ${{ matrix.athena }}
+        run: |
+          mkdir -p apk "$OUT"
+          url=$(python3 -c 'import json; print(json.load(open("data/ytt/run.json"))["apk_url"])')
+          curl -fsSL --retry 3 -o apk/yt.apk "$url"
+          sha256sum apk/yt.apk | tee "$OUT/yt.sha256"
+          AS=$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -1)apksigner
+          "$AS" verify --print-certs apk/yt.apk | tee "$OUT/yt-certs.txt"
+          grep -q "SHA-256 digest: 3d7a1223019aa39d9ea0e3436ab7c0896bfb4fb679f4de5fe7c23f326c8f994a" "$OUT/yt-certs.txt"
+          if [ -n "$ATHENA" ]; then gh release download "$ATHENA" -R "$GITHUB_REPOSITORY" -p '*.apk' -D apk/athena && mv apk/athena/*.apk apk/athena.apk && sha256sum apk/athena.apk | tee "$OUT/athena.sha256"; fi
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq tshark imagemagick > /dev/null 2>&1 || true
+          which tshark convert
+
+      - name: Emulator run
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        with:
+          api-level: ${{ matrix.api }}
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          cores: 3
+          ram-size: 4096M
+          disk-size: 8G
+          emulator-boot-timeout: 900
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -tcpdump /home/runner/emu.pcap
+          disable-animations: true
+          script: python3 -I scripts/ytt.py --arm '${{ matrix.arm }}' --yt apk/yt.apk --athena "$([ -f apk/athena.apk ] && echo apk/athena.apk)" --videos "$(python3 -c 'import json; print(json.load(open("data/ytt/run.json"))["videos"])')" --watch "$(python3 -c 'import json; print(json.load(open("data/ytt/run.json")).get("watch", 45))')" --out ${{ env.OUT }}
+
+      - name: Packet capture summary
+        if: always()
+        run: |
+          ls -la /home/runner/emu.pcap || true
+          sudo chmod a+r /home/runner/emu.pcap || true
+          python3 -I scripts/ytpcap.py /home/runner/emu.pcap "$OUT/flows.json" | tee "$OUT/flows.txt" || true
+          cd "$OUT/shots" 2>/dev/null && mogrify -resize 360x -quality 70 -format jpg *.png && rm -f *.png || true
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ytt-${{ matrix.id }}
+          path: out/
+          if-no-files-found: warn
