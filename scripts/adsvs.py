@@ -532,6 +532,82 @@ def pss_kb():
     return sum(int(x) for x in re.findall(r"TOTAL PSS:\s+(\d+)", mi)) or sum(int(x) for x in re.findall(r"^\s*TOTAL\s+(\d+)", mi, re.M)) or None
 
 
+def meminfo():
+    mi = adb(f"dumpsys meminfo {PKG}", 60)
+    g = lambda rx: sum(int(x) for x in re.findall(rx, mi)) or None
+    return {"pss_kb": g(r"TOTAL PSS:\s+(\d+)"), "rss_kb": g(r"TOTAL RSS:\s+(\d+)"), "java_heap_kb": g(r"Java Heap:\s+(\d+)"),
+            "native_heap_kb": g(r"Native Heap:\s+(\d+)"), "t": round(time.time(), 1)}
+
+
+MEMS = []
+MEMSTOP = threading.Event()
+
+
+def mem_sampler():
+    while not MEMSTOP.is_set():
+        try:
+            MEMS.append(meminfo())
+        except Exception as e:
+            log(f"mem sample failed {e!r}")
+        MEMSTOP.wait(30)
+
+
+def bstats_start(tag):
+    """battery stats are only recorded while the (emulated) device is on battery"""
+    adb("dumpsys battery unplug")
+    adb("dumpsys batterystats --reset")
+    return {"tag": tag, "t": time.time(), "cpu": app_cpu_ticks()}
+
+
+def bstats_end(st):
+    wall = time.time() - st["t"]
+    cpu = (app_cpu_ticks() - st["cpu"]) / 100
+    ck = adb("dumpsys batterystats --checkin", 120)
+    hr = adb("dumpsys batterystats", 180)
+    al = adb("dumpsys alarm", 60)
+    adb("dumpsys battery reset")
+    open(os.path.join(OUT, f"batterystats-{st['tag']}.txt"), "w").write(hr + "\n")
+    open(os.path.join(OUT, f"batterystats-checkin-{st['tag']}.txt"), "w").write(ck + "\n")
+    open(os.path.join(OUT, f"alarm-{st['tag']}.txt"), "w").write(al + "\n")
+    rows = [l.split(",") for l in ck.splitlines() if l.startswith("9," + str(UID) + ",")]
+    r = {"wall_s": round(wall, 1), "cpu_s": round(cpu, 2), "cpu_pct": round(100 * cpu / wall, 2) if wall else None}
+    nt = [x for x in rows if len(x) > 8 and x[3] == "nt"]
+    if nt:  # mobile rx, mobile tx, wifi rx, wifi tx bytes, ...
+        v = [int(a) for a in nt[0][4:8]]
+        r["net_rx_bytes"], r["net_tx_bytes"] = v[0] + v[2], v[1] + v[3]
+    wl = [x for x in rows if len(x) > 6 and x[3] == "wl"]
+    r["wakelocks"] = len(wl)
+    tot = cnt = 0
+    for x in wl:  # name, full ms, f, count, partial ms, p, count, ...
+        for i in range(5, len(x) - 2, 3):
+            if x[i + 1] in ("f", "p", "w", "bp") and x[i].isdigit() and x[i + 2].isdigit():
+                tot += int(x[i]); cnt += int(x[i + 2])
+    r["wakelock_ms"], r["wakelock_count"] = tot, cnt
+    jb = [x for x in rows if len(x) > 6 and x[3] == "jb"]
+    r["jobs"] = sum(int(x[6]) for x in jb if len(x) > 6 and x[6].isdigit())
+    cp = [x for x in rows if len(x) > 5 and x[3] == "cpu"]
+    if cp:
+        r["bs_cpu_user_ms"], r["bs_cpu_sys_ms"] = int(cp[0][4]), int(cp[0][5])
+    appid = int(UID) % 100000
+    m = re.search(r"Estimated power use \(mAh\):(.*?)\n\s*\n", hr, re.S)
+    if m:
+        u = re.search(rf"UID u0a{appid - 10000}:\s*([\d.]+)", m.group(1))
+        tot_ = re.search(r"Computed drain:\s*([\d.]+)", m.group(1))
+        r["power_mah_estimate"] = float(u.group(1)) if u else 0.0
+        r["power_total_mah_estimate"] = float(tot_.group(1)) if tot_ else None
+    a = re.search(rf"u0a{appid - 10000}:{re.escape(PKG)}[^\n]*\n((?:\s+.*\n){{0,6}})", al)
+    w = re.findall(r"(\d+) wakeups?", a.group(0)) if a else []
+    r["alarm_wakeups"] = sum(int(x) for x in w) if w else 0
+    r["alarm_block"] = a.group(0)[:300] if a else None
+    return r
+
+
+def disk_kb():
+    o = root(f"du -sk /data/data/{PKG} /data/media/0/Android/data/{PKG} $(dirname $(pm path {PKG} | head -1 | cut -d: -f2)) 2>/dev/null", 60)
+    v = [int(l.split()[0]) for l in o.splitlines() if l.split() and l.split()[0].isdigit()]
+    return {"data_kb": v[0] if v else None, "external_kb": v[1] if len(v) > 2 else 0, "code_kb": v[-1] if v else None, "raw": o[-300:]}
+
+
 def pct(v, q):
     v = sorted(v)
     return v[min(len(v) - 1, int(round(q * (len(v) - 1))))] if v else None
@@ -841,6 +917,7 @@ log(f"files: {root(f'ls -laZR /data/data/{PKG}/files /data/data/{PKG}/shared_pre
 # ---- VPN on ----
 t_vpn = time.time()
 cpu0 = app_cpu_ticks()
+threading.Thread(target=mem_sampler, daemon=True).start()
 RES["vpn_started"] = (start_vpn_athena if APP == "athena" else start_vpn_generic)(PKG, UID)
 RES["vpn_start_s"] = round(time.time() - t_vpn, 1)
 adb("input keyevent KEYCODE_HOME")
@@ -886,7 +963,9 @@ if ready is None:
     RES["not_ready"] = True  # reported, the tables mark it
 
 # ---- speed with the VPN (right after the lists are in) ----
-cpu1 = app_cpu_ticks(); RES["pss_kb_ready"] = pss_kb(); t_sp = time.time()
+RES["mem_ready"] = meminfo(); RES["disk_ready"] = disk_kb()
+BS_ACTIVE = bstats_start("active")
+cpu1 = app_cpu_ticks(); RES["pss_kb_ready"] = RES["mem_ready"]["pss_kb"]; t_sp = time.time()
 RES["speed"]["vpn"] = speed_suite("vpn_speed", VDNS)
 cpu2 = app_cpu_ticks(); RES["pss_kb_after_speed"] = pss_kb()
 RES["cpu"] = {"start_to_ready_s": round((cpu1 - cpu0) / 100, 2), "speed_tests_s": round((cpu2 - cpu1) / 100, 2),
@@ -1005,6 +1084,9 @@ RES["nets_with_vpn"] = nets
 RES["vpn_validated"] = any(v["validated"] for v in nets.values() if "VPN" in v["tr"])
 RES["captive_check"] = (vfetch.get(URLS_FETCH[0]) or {}).get("status")
 
+RES["battery_active"] = bstats_end(BS_ACTIVE)
+log(f"active phase: {RES['battery_active']}")
+
 # ---- Private DNS strict ----
 adb("settings put global private_dns_specifier dns.google")
 adb("settings put global private_dns_mode hostname")
@@ -1024,6 +1106,17 @@ RES["private_dns_fetch_ok"] = sum(1 for u in URLS_FETCH[:5] if (pdf_.get(u) or {
 adb(f"settings put global private_dns_mode {INFO['private_dns_before']['private_dns_mode'] if INFO['private_dns_before']['private_dns_mode'] not in ('null', '') else 'opportunistic'}")
 RES["bypass"] = B
 
+# ---- idle phase: screen off, VPN on, one DNS query every 30 s for 10 min ----
+adb("svc power stayon false"); adb("input keyevent KEYCODE_SLEEP"); time.sleep(5)
+BS_IDLE = bstats_start("idle")
+idle_names = " ".join(LAT[:20])
+o = asu(f"i=0; for n in {idle_names}; do echo $n > {D}/idle1.in; {D}/adprobe dns -s {VDNS}:53 -c 1 -t 4s -r 0 {D}/idle1.in; sleep 30; done 2>&1", 720)
+open(os.path.join(OUT, "raw", "idle_dns.jsonl"), "w").write(o + "\n")
+RES["battery_idle"] = bstats_end(BS_IDLE)
+RES["battery_idle"]["dns_ok"] = sum(1 for l in o.splitlines() if l.startswith("{") and resolved(json.loads(l)))
+log(f"idle phase: {RES['battery_idle']}")
+adb("input keyevent KEYCODE_WAKEUP"); adb("svc power stayon true"); adb("wm dismiss-keyguard")
+
 # ---- end state, memory, crashes ----
 for i in range(4):
     RES["vpn_at_end"] = bool(app_vpn(UID))
@@ -1032,6 +1125,11 @@ for i in range(4):
     time.sleep(5)
 RES["nets_at_end"] = {k: (v["tr"], v["owner"], v["dns"]) for k, v in netstate().items()}
 RES["cpu"]["total_s"] = round((app_cpu_ticks() - cpu0) / 100, 2)
+MEMSTOP.set()
+RES["mem_samples"] = MEMS
+RES["mem_peak"] = {k: max([m[k] for m in MEMS if m.get(k)] or [0]) for k in ("pss_kb", "rss_kb", "java_heap_kb", "native_heap_kb")}
+RES["apk_bytes"] = os.path.getsize(A.apk)
+RES["disk_end"] = disk_kb()
 mi = adb(f"dumpsys meminfo {PKG}", 60)
 open(os.path.join(OUT, "meminfo.txt"), "w").write(mi + "\n")
 RES["pss_kb"] = sum(int(x) for x in re.findall(r"TOTAL PSS:\s+(\d+)", mi)) or sum(int(x) for x in re.findall(r"^\s*TOTAL\s+(\d+)", mi, re.M)) or None
@@ -1068,4 +1166,10 @@ RES["tombstones"] = tombs
 RES["crash"] = bool(tombs or fatal)
 RES["app_pids"] = sorted({m.group(1) for l in L for m in [re.search(rf"Start proc (\d+):{re.escape(PKG)}[/:]", l)] if m})
 RES["vpn_lost_lines"] = [l[-200:] for l in L if re.search(r"onRevoke|VPN.*revoked", l) and PKG in l][:10]
+# cold start of the app's UI (after everything else; force-stop first)
+adb(f"am force-stop {PKG}"); time.sleep(3)
+c = launcher(PKG)
+o = adb(f"am start -W -n {c}", 60) if c else ""
+m = re.search(r"TotalTime: (\d+)", o)
+RES["cold_start_ms"] = int(m.group(1)) if m else None
 finish("ok")
