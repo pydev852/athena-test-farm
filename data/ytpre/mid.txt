@@ -1,0 +1,11 @@
+# pre-rolls plus long videos opened at an offset (mid-roll cue points / ad_break)
+dQw4w9WgXcQ 0 60
+kJQP7kiw5Fk 0 60
+search:podcast full episode|1500 120
+JGwWNGJdvx8 0 60
+search:documentary full movie|1200 120
+fJ9rUzIMcZQ 0 60
+search:lex fridman podcast|2400 120
+RgKAFK5djSk 0 60
+search:full match replay|1800 120
+9bZkp7q19f0 0 60

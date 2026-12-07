@@ -1,17 +1,18 @@
-name: ytads
+name: ytpre
 
-# Research: which YouTube media requests are ads, and what a VPN-side observer sees of them (scripts/ytads.py).
+# Research (yt-preroll): pre-roll inline vs player/ad_break, and ad request killed vs held (scripts/ytpremitm.py arms).
+# Based on ytads: which YouTube media requests are ads, and what a VPN-side observer sees of them (scripts/ytads.py).
 # mode mitm: rooted google_apis image, mitmproxy CA in the system store, all guest TCP through the emulator's HTTP proxy
 #            into mitmdump on the runner (scripts/ytmitm.py labels requests), UDP 443 refused so the app uses TCP.
 # mode raw:  same image and videos, no proxy and QUIC allowed: only the guest packet capture and the ad UI events.
 # mode athena: an Athena build (release tag) with its VPN on, no root use, the same videos; playback outcome recorded.
 # Every job also captures guest packets with the emulator's -tcpdump. The YouTube APK is fetched in the job and its
-# signing certificate checked against Google's. Runs on a push of data/ytads/run.json.
+# signing certificate checked against Google's. Runs on a push of data/ytpre/run.json.
 
 on:
   push:
-    branches: [yt-adstreams]
-    paths: [data/ytads/run.json]
+    branches: [yt-preroll]
+    paths: [data/ytpre/run.json]
 
 permissions:
   contents: read
@@ -27,13 +28,13 @@ jobs:
         run: |
           python3 - <<'PY' >> "$GITHUB_OUTPUT"
           import json
-          run = json.load(open("data/ytads/run.json"))
+          run = json.load(open("data/ytpre/run.json"))
           inc = []
           for c in run["configs"]:
               mode, api, vids = c["mode"], str(c["api"]), c["videos"]
               tgt = c.get("target", "google_apis")
               inc.append({"mode": mode, "api": api, "target": tgt, "videos": vids, "tag": c.get("tag", ""),
-                          "extra": c.get("extra", ""), "id": c["id"]})
+                          "extra": c.get("extra", ""), "id": c["id"], "act": c.get("act", "none")})
           assert 0 < len(inc) <= 3, inc
           print("matrix=" + json.dumps({"include": inc}))
           PY
@@ -90,7 +91,7 @@ jobs:
         run: |
           ~/.local/bin/mitmdump --version >/dev/null
           nohup ~/.local/bin/mitmdump --listen-host 127.0.0.1 -p 8080 --set ssl_insecure=true \
-            --set connection_strategy=lazy -s scripts/ytmitm.py --set ytout="$OUT/mitm" > "$OUT/mitmdump.log" 2>&1 &
+            --set connection_strategy=lazy -s scripts/ytpremitm.py --set ytout="$OUT/mitm" --set ytact="${{ matrix.act }}" --set ytcur="$OUT/cur.txt" > "$OUT/mitmdump.log" 2>&1 &
           for i in $(seq 30); do [ -f ~/.mitmproxy/mitmproxy-ca-cert.pem ] && break; sleep 1; done
           H=$(openssl x509 -inform PEM -subject_hash_old -in ~/.mitmproxy/mitmproxy-ca-cert.pem -noout)
           cp ~/.mitmproxy/mitmproxy-ca-cert.pem "apk/$H.0"; echo "CA $H"; echo "apk/$H.0" > apk/ca.txt
@@ -108,7 +109,7 @@ jobs:
           emulator-boot-timeout: 900
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -tcpdump ${{ env.OUT }}/guest.pcap ${{ matrix.mode == 'mitm' && '-http-proxy http://127.0.0.1:8080' || '' }}
           disable-animations: true
-          script: python3 -I scripts/ytads.py --mode ${{ matrix.mode }} --videos data/ytads/${{ matrix.videos }} --out ${{ env.OUT }} --extra "${{ matrix.extra }}"
+          script: YTCUR=${{ env.OUT }}/cur.txt python3 -I scripts/ytpre.py --mode ${{ matrix.mode }} --videos data/ytpre/${{ matrix.videos }} --out ${{ env.OUT }} --extra "${{ matrix.extra }}"
 
       - name: Packet table
         if: always()
@@ -128,6 +129,6 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: yt-${{ matrix.id }}
+          name: ytpre-${{ matrix.id }}
           path: out/
           if-no-files-found: warn
