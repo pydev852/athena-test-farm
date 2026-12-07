@@ -457,7 +457,7 @@ def probe(name, cmd, lines, to=900):
     if "exit=124" in o:
         log(f"PROBE {name}: hit the {to - 20} s limit")
         RES.setdefault("probe_timeouts", []).append(name)
-    o = adb(f"cat {D}/{name}.out", 120)
+    o = root(f"cat {D}/{name}.out", 120)
     open(os.path.join(OUT, "raw", name + ".jsonl"), "w").write(o + "\n")
     r = {}
     for l in o.splitlines():
