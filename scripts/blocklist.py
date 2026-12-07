@@ -472,6 +472,18 @@ def dns_check(label):
     blocked_ok = all(not ip(r[d]) or ip(r[d]).group(1) in ("0.0.0.0", "127.0.0.1") for d in BLOCK_DOMAINS)
     allow_ok = all(ip(r[d]) and ip(r[d]).group(1) not in ("0.0.0.0", "127.0.0.1") for d in ALLOW_DOMAINS)
     res = {"label": label, "vpn": vp, "results": r, "ad_blocked": blocked_ok, "normal_resolves": allow_ok, "t": round(time.time() - T0, 1)}
+    if os.path.exists(DNSTCP) and label != "baseline-no-vpn":
+        # DNS over TCP to the VPN's DNS address, as resolvers do for long answers: pipelined, then a byte at a time
+        names = BLOCK_DOMAINS + ALLOW_DOMAINS
+        tcp = {}
+        for mode in ("pipe", "bytes"):
+            o = adb(f"{D}/dnstcp 198.18.0.1 {mode} {' '.join(names)} 2>&1", 30)
+            tcp[mode] = o.splitlines()
+            got = {l.split()[0]: l for l in tcp[mode] if l.split()}
+            a = lambda d: (re.search(r" a=(\d+\.\d+\.\d+\.\d+)", got.get(d, "")) or [None, None])[1]
+            tcp[f"{mode}_ad_blocked"] = all(d in got and "no-answer" not in got[d] and a(d) in (None, "0.0.0.0", "127.0.0.1") for d in BLOCK_DOMAINS)
+            tcp[f"{mode}_normal_resolves"] = all(a(d) not in (None, "0.0.0.0", "127.0.0.1") for d in ALLOW_DOMAINS)
+        res["tcp"] = tcp
     if A.profile == "easylist":
         el = {}
         for who, pre in (("shell", ""),):
@@ -485,6 +497,10 @@ def dns_check(label):
     return res
 
 
+DNSTCP = os.path.join(HERE, "dnstcp")  # built in the job (scripts/dnstcp.c)
+if os.path.exists(DNSTCP):
+    adbx(["push", DNSTCP, f"{D}/dnstcp"], 30)
+    adb(f"chmod 755 {D}/dnstcp")
 for i in range(4):  # the emulator's network can still be coming up
     RES["dns_baseline"] = dns_check("baseline-no-vpn")
     if RES["dns_baseline"]["normal_resolves"]:

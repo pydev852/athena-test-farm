@@ -95,6 +95,7 @@ jobs:
           mv apk/*.apk apk/app.apk
           sha256sum apk/app.apk | tee "$OUT/apk.sha256"
           python3 -I scripts/blocklist.py --fetch lists --profile ${{ matrix.profile }}
+          gcc -O2 -static -o scripts/dnstcp scripts/dnstcp.c
 
       - name: Emulator run
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
