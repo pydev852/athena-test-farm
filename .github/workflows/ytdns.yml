@@ -73,6 +73,10 @@ jobs:
           HOSTS: ${{ matrix.hosts }}
         run: |
           echo "$HOSTS" | tr ';' '\n' | sed '/^\s*$/d' | sudo tee -a /etc/hosts
+          # the runner has no IPv6 route: IPv4 first for mitmdump's upstream connections (getaddrinfo order)
+          echo 'precedence ::ffff:0:0/96 100' | sudo tee -a /etc/gai.conf
+          sudo sysctl -q -w net.ipv6.conf.all.disable_ipv6=1 net.ipv6.conf.default.disable_ipv6=1 || true
+          python3 -c "import socket; print('gai order', [a[4][0] for a in socket.getaddrinfo('redirector.googlevideo.com', 443, type=socket.SOCK_STREAM)][:4])"
           cat /etc/resolv.conf | grep -v '^#' | tee "$OUT/resolv.txt"
           for h in youtubei.googleapis.com www.youtube.com m.youtube.com youtube.googleapis.com; do
             echo "$h getent=$(getent ahostsv4 $h | head -1) stub=$(dig +short $h A @127.0.0.53 | tr '\n' ' ')"; done | tee "$OUT/dns-check.txt"
