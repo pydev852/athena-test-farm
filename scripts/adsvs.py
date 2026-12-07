@@ -452,7 +452,12 @@ def probe(name, cmd, lines, to=900):
         return {}
     f = push_lines(name, lines)
     t1 = time.time()
-    o = asu(f"SSL_CERT_DIR=/system/etc/security/cacerts {D}/adprobe {cmd} {f} 2>&1", to)
+    # output to a file under an on-device time limit, so a hang keeps the results so far
+    o = asu(f"SSL_CERT_DIR=/system/etc/security/cacerts timeout {to - 20} {D}/adprobe {cmd} {f} > {D}/{name}.out 2>&1; echo exit=$?", to + 30)
+    if "exit=124" in o:
+        log(f"PROBE {name}: hit the {to - 20} s limit")
+        RES.setdefault("probe_timeouts", []).append(name)
+    o = adb(f"cat {D}/{name}.out", 120)
     open(os.path.join(OUT, "raw", name + ".jsonl"), "w").write(o + "\n")
     r = {}
     for l in o.splitlines():
