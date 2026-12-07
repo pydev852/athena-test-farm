@@ -1,4 +1,4 @@
-{"configs": [
+{"rev": 2, "configs": [
  {"id": "mitm-a-api33", "mode": "mitm", "api": 33, "videos": "set-a.txt"},
  {"id": "raw-a-api33", "mode": "raw", "api": 33, "videos": "set-a.txt"},
  {"id": "mitm-b-api33", "mode": "mitm", "api": 33, "videos": "set-b.txt"}
