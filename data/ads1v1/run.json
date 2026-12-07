@@ -2,4 +2,4 @@
              "old-180|old|pro|33", "adsall-0ab2f89|new|oisd|33",
              "old-180|old|ad|36", "adsall-0ab2f89|new|ad|36", "old-180|old|adx|36", "adsall-0ab2f89|new|adx|36",
              "old-180|old|pro|36", "adsall-0ab2f89|new|oisd|36"],
- "probe_tag": "adprobe-1", "max_parallel": 4, "note": "full 1v1, API 33 and 36"}
+ "probe_tag": "adprobe-1", "max_parallel": 4, "note": "full 1v1, API 33 and 36, with CNAME over TCP"}

@@ -471,6 +471,13 @@ def corpus_table(res):
 
 
 RES["corpora"] = corpus_table(vpn)
+# the CNAME-cloaked sample again over TCP to the VPN's DNS address: TCP answers are uncloaked too
+vtc = probe("vpn_dns_tcp_cname", "dns -tcp -s 198.18.0.1:53 -c 8 -t 5s", corp["cname"])
+ok = [n for n in corp["cname"] if resolved(base.get(n))]
+RES["cname_over_tcp"] = {"resolve_without_vpn": len(ok), "blocked": sum(1 for n in ok if not resolved(vtc.get(n))),
+                         "timeouts": sum(1 for n in ok if verdict(vtc.get(n)) in ("timeout", "missing", "error")),
+                         "udp_blocked": RES["corpora"]["cname"]["blocked"],
+                         "differ_from_udp": sorted(n for n in ok if resolved(vtc.get(n)) != resolved(vpn.get(n)))}
 
 # ---- 3. bypasses ----
 byp_blocked = [n for n in BYP if resolved(base.get(n)) and not resolved(vpn.get(n))]
