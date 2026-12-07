@@ -332,6 +332,8 @@ if A.mode == "mitm":
            "chcon u:object_r:system_file:s0 /system/etc/security/cacerts")
     log("CA: " + adb(cmd, 60))
     log("CA check: " + adb(f"ls -la /system/etc/security/cacerts/{name}; ls /system/etc/security/cacerts | wc -l"))
+    log("ipv6 off: " + adb("sysctl -w net.ipv6.conf.all.disable_ipv6=1; sysctl -w net.ipv6.conf.default.disable_ipv6=1; "
+                            "for i in /proc/sys/net/ipv6/conf/*/disable_ipv6; do echo 1 > $i; done; ip -6 addr | head -5"))
     for t in ("iptables", "ip6tables"):
         log(t + ": " + adb(f"{t} -I OUTPUT -p udp --dport 443 -j REJECT && {t} -I OUTPUT -p udp --dport 80 -j REJECT && echo ok"))
     # restart zygote-forked processes that may have read the old store

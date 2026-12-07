@@ -162,6 +162,16 @@ class Yt:
         self.w(self.c, {"ev": "hello", "t": time.time(), "cid": data.context.client.id, "sni": data.client_hello.sni,
                         "alpn": [a.decode(errors="replace") for a in (data.client_hello.alpn_protocols or [])]})
 
+    def server_connect(self, data):
+        """the runner has no IPv6: when the guest connected to an IPv6 literal, dial the TLS server name (IPv4) instead"""
+        sv = data.server
+        a = sv.address
+        if a and ":" in str(a[0]):
+            name = sv.sni or (data.client.sni if data.client else None)
+            if name:
+                sv.address = (name, a[1])
+                self.w(self.c, {"ev": "v6map", "t": time.time(), "cid": data.client.id, "from": list(a), "to": name})
+
     def server_connected(self, data):
         sv = data.server
         self.w(self.c, {"ev": "sc", "t": time.time(), "cid": data.client.id, "sid": sv.id, "addr": list(sv.address or []),
