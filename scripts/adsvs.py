@@ -883,6 +883,9 @@ for i in range(4):
     if sum(resolved(base.get(n)) for n in corp["control"]) >= len(corp["control"]) * 0.8:
         break
     log("baseline: network not ready, again in 15 s"); time.sleep(15)
+# does the network's own DNS server answer over TCP (it is the VPN DNS of apps that keep the network's servers)?
+bt = probe("base_dns_tcp", f"dns -tcp -s {NETDNS}:53 -c 5", BYC)
+RES["network_dns_tcp_ok"] = sum(1 for n in BYC if resolved(bt.get(n)))
 BT = [f"{n} {first_ip(base.get(n))}" for n in BYP + BYC if resolved(base.get(n))]
 base_tls = probe("base_tls", "tls -c 8", BT)
 base_http = probe("base_http", "http -c 8", BT)
