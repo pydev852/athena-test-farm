@@ -351,6 +351,9 @@ ATH = "com.kin.athena.debug"
 RCV = ATH + "/com.kin.athena.service.utils.receiver.TestControlReceiver"
 YT_MODES = {
     "off": "--ez yt false",
+    "observe": "--ez yt true --ez ytSession true --el ytDelayMs 999999999",
+    "sburst": "--ez yt true --ez ytSession true --el ytDelayMs 5000 --el ytBurstIdleMs 8000 --el ytWindowMs 3000",
+    "stimer": "--ez yt true --ez ytSession true --el ytDelayMs 10000 --el ytWindowMs 0",
     "timer": "--ez yt true --el ytDelayMs 10000 --el ytWindowMs 0 --el ytIdleMs 15000",
     "burst": "--ez yt true --el ytDelayMs 5000 --el ytBurstIdleMs 8000 --el ytWindowMs 3000 --el ytIdleMs 15000",
 }
@@ -519,6 +522,7 @@ def athena_setup(mode):
     log(f"Athena VPN up: {ok}")
     if not ok:
         finish("fail: Athena VPN did not start")
+    log("session listener: " + adb(f"cmd notification allow_listener {ATH}/com.kin.athena.service.utils.receiver.YtSessionListener"))
     r = tctl("SET", YT_MODES[mode])
     log(f"yt SET {mode}: {r[-400:]}")
     RES["yt_set"] = r[-400:]
@@ -568,16 +572,19 @@ if A.arm.startswith("athena:"):
 arm_setup(uid)
 
 # first start: the home screen, a look at what it shows
-log("first launch: " + adb(f"monkey -p {YT} -c android.intent.category.LAUNCHER 1", 30)[-120:])
-time.sleep(12)
-shot("first-launch")
-n = uidump("first-launch")
-log(f"first launch ui: {texts(n)[:30]} focus={focus()}")
-for i in range(3):
-    if not dismiss(n):
-        break
-    time.sleep(2); n = uidump(f"first-launch-{i}")
-    log(f"after dismiss: {texts(n)[:30]}")
+if A.arm.startswith("athena:"):
+    log("no first launch: the bot wall comes after the first page load, so the video is the first")
+else:
+  log("first launch: " + adb(f"monkey -p {YT} -c android.intent.category.LAUNCHER 1", 30)[-120:])
+  time.sleep(12)
+  shot("first-launch")
+  n = uidump("first-launch")
+  log(f"first launch ui: {texts(n)[:30]} focus={focus()}")
+  for i in range(3):
+      if not dismiss(n):
+          break
+      time.sleep(2); n = uidump(f"first-launch-{i}")
+      log(f"after dismiss: {texts(n)[:30]}")
 
 vids = [x for x in A.videos.split(",") if x]
 for i, vid in enumerate(vids):
