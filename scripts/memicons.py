@@ -389,8 +389,7 @@ RES["apps_install_s"] = round(time.time() - t0)
 RES["user_packages"] = len(adb("pm list packages -3").splitlines())
 log(f"installed {len(ok)}/{len(apps)} apps in {RES['apps_install_s']} s; user packages {RES['user_packages']}")
 # the DNS checks run as an app with INTERNET (Android 16 gives no DNS to an app without it)
-PROBE = next((p for p in ok if re.search(r"android\.permission\.INTERNET: granted=true",
-                                          adb(f"dumpsys package {p} | grep -m1 'android.permission.INTERNET'"))), None)
+PROBE = next((p for p in ok if "granted=true" in adb(f"dumpsys package {p} | grep 'android.permission.INTERNET: granted=true'")), None)
 PROBE_UID = pkg_uid(PROBE) if PROBE else None
 RES["probe_app"] = PROBE
 log(f"probe app {PROBE} uid {PROBE_UID}")
@@ -495,6 +494,12 @@ time.sleep(15)
 meminfo("trim")
 time.sleep(75)
 meminfo("trim90")
+# what a collection frees now (ART runs one on SIGUSR1): the icons trim dropped are unreachable, those kept are not
+pid = adb(f"pidof {PKG}").split()
+if pid:
+    log("SIGUSR1 (GC): " + root(f"kill -10 {pid[0]}"))
+    time.sleep(8)
+    meminfo("gc")
 
 # ---- 4. UI again: icons back, VPN still filtering ----
 adb(f"am start -W -n {PKG}/{ACT}", 60)

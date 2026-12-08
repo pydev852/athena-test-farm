@@ -18,7 +18,7 @@ def fmt(v):
     return f"{m:.1f} ({min(v) / 1024:.1f}-{max(v) / 1024:.1f})"
 
 
-for phase in ("ui", "bg", "trim", "trim90", "reopen"):
+for phase in ("ui", "bg", "trim", "trim90", "gc", "reopen"):
     print(f"\n### {phase} (MB, median (min-max))\n")
     print("| build | API | n | " + " | ".join(k[1] for k in KEYS) + " |")
     print("|---|---|---|" + "---|" * len(KEYS))

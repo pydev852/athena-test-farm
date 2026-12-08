@@ -4,5 +4,5 @@
             "after": "e650f739be5907cd46474f6973dd47b3f3707224"},
  "apis": [36],
  "reps": 3,
- "max_parallel": 5
+ "max_parallel": 5, "try": 5
 }
