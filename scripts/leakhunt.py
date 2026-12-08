@@ -399,7 +399,9 @@ class Sampler(threading.Thread):
         while not self.stop.is_set():
             if not self.paused.is_set():
                 try:
-                    sample()
+                    s, _, _ = sample()
+                    if MODE == "java" and not HIGHWATER and s.get("java_heap_kb", 0) > 100000:
+                        HIGHWATER.append(s["t"]); highwater_dump(s["pid"])
                 except Exception as e:
                     log(f"sample error {e!r}")
             self.stop.wait(30)
@@ -466,6 +468,27 @@ class Traffic(threading.Thread):
 
 # ---------------- checkpoints ----------------
 HPROF_JSON, NHEAP_JSON, CK = [], [], []
+HIGHWATER = []
+
+
+def highwater_dump(p):
+    # One Java heap dump and thread dump while the heap is high (no GC, traffic keeps running)
+    d = os.path.join(OUT, "highwater"); os.makedirs(d, exist_ok=True)
+    log(f"highwater: Java heap over 100 MB, dumping pid {p}")
+    _, tr = jni_globals(p)
+    with gzip.open(os.path.join(d, "traces.txt.gz"), "wt") as f:
+        f.write(tr)
+    f = f"{D}/h-highwater.hprof"
+    o = adb(f"am dumpheap {p} {f}", 600)
+    time.sleep(2)
+    lp = os.path.join(d, "heap.hprof")
+    adbx(["pull", f, lp], 600)
+    adb(f"rm -f {f}")
+    if os.path.exists(lp) and os.path.getsize(lp) > 1000:
+        r = subprocess.run([sys.executable, "-I", os.path.join(HERE, "hprofhist.py"), "hist", lp, os.path.join(d, "hist.json")], capture_output=True, text=True, timeout=900)
+        log(f"highwater hprof: {os.path.getsize(lp)} B; {r.stdout.strip()[-300:]} {r.stderr.strip()[-300:]}")
+    else:
+        log(f"highwater hprof: no file ({o[-200:]})")
 
 
 def jni_globals(p):

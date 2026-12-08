@@ -1,9 +1,6 @@
 {
  "configs": [
-  "leakhunt-d2fa4c7|java|33|60|1|off",
-  "leakhunt-d2fa4c7|native|33|60|1|off",
-  "leakhunt-d2fa4c7|plain|33|60|1|off",
-  "leakhunt-d2fa4c7|plain|33|40|0.3|on"
+  "leakhunt-d2fa4c7|java|33|10|0.3|on"
  ],
- "note": "full run 1: packet logs off (java, native, plain) and on (plain, shorter)"
+ "note": "run 2: packet logs on, Java heap dump when the heap passes 100 MB (plain logs-on run 1 died of OutOfMemoryError in LogRule during ui50)"
 }
