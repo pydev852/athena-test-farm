@@ -236,7 +236,7 @@ class _(Base):
 class _(Base):
     desc = "pm clear YouTube (data + cache) before every video"
     def before(self, vid):
-        log("pm clear: " + adb(f"am force-stop {YT}; pm clear {YT}", 60))
+        log("pm clear: " + adb(f"am force-stop {YT}; pm clear {YT}; pm grant {YT} android.permission.POST_NOTIFICATIONS", 60))
 
 
 @exp("cacheclear")
@@ -252,7 +252,7 @@ class _(Base):
     n = 0
     def before(self, vid):
         if self.n == 0:
-            log("pm clear once: " + adb(f"am force-stop {YT}; pm clear {YT}", 60))
+            log("pm clear once: " + adb(f"am force-stop {YT}; pm clear {YT}; pm grant {YT} android.permission.POST_NOTIFICATIONS", 60))
         self.n += 1
 
 
@@ -572,6 +572,13 @@ def main():
         samples, k = [], 0
         while time.time() - t0 < A.watch:
             ts = round(time.time() - t0, 1)
+            f = focus()
+            obscured = YT not in f
+            if obscured:
+                # a dialog over YouTube (permission prompt after pm clear, ANR): the ad would be hidden from
+                # dumpsys activity top; clear it first (round 1 pmclear was wrong because of this)
+                log(f"OBSCURED {f}")
+                clear_dialogs()
             t1 = time.time()
             tids, strong = top_ids()
             dtop = time.time() - t1
@@ -600,7 +607,7 @@ def main():
                 act = E.on_clear()
             s = {"t": ts, "ad": ad, "ui": hits[:6], "top": strong, "top_all": [x for x in tids if x not in strong][:6],
                  "top_s": round(dtop, 1), "dump_s": round(dt, 1), "idle_err": idle_err,
-                 "n_nodes": len(nodes), "bot": bot, "media": md, "act": act, "shot": os.path.basename(p)}
+                 "n_nodes": len(nodes), "bot": bot, "obscured": obscured, "media": md, "act": act, "shot": os.path.basename(p)}
             samples.append(s)
             log(f"  {vid} t={ts} ad={ad} ui={[h['t'] or h['d'] or h['id'] for h in hits][:4]} top={strong[:4]} "
                 f"top_s={dtop:.1f} dump={dt:.1f}s media={md['state'][:1]} act={act}")
