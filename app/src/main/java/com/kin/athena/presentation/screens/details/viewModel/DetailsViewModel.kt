@@ -17,18 +17,26 @@
 
 package com.kin.athena.presentation.screens.details.viewModel
 
+import android.content.Context
+import android.content.pm.PackageInfo
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.mutableStateOf
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.kin.athena.core.logging.Logger
+import com.kin.athena.core.utils.extensions.getAppNameFromPackage
+import com.kin.athena.core.utils.extensions.getApplicationName
+import com.kin.athena.core.utils.extensions.getPermissions
+import com.kin.athena.core.utils.extensions.toPackageInfo
 import com.kin.athena.domain.model.Application
 import com.kin.athena.domain.usecase.application.ApplicationUseCases
 import com.kin.athena.domain.usecase.log.LogUseCases
 import com.kin.athena.service.firewall.utils.FirewallStatus
 import com.kin.athena.service.utils.manager.FirewallManager
 import dagger.hilt.android.lifecycle.HiltViewModel
+import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -41,16 +49,26 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import javax.inject.Inject
+
+/** What Android says about the installed app: its package, label, permissions and installer */
+class InstalledInfo(
+    val packageInfo: PackageInfo?,
+    val title: String?,
+    val permissions: List<Pair<String, String>>,
+    val installedBy: String?
+)
 
 sealed class DetailsUiState {
     data object Loading : DetailsUiState()
-    data class Success(val application: Application) : DetailsUiState()
+    data class Success(val application: Application, val installed: InstalledInfo) : DetailsUiState()
     data class Error(val message: String) : DetailsUiState()
 }
 
 @HiltViewModel
 class DetailsViewModel @Inject constructor(
+    @ApplicationContext private val context: Context,
     private val firewallManager: FirewallManager,
     savedStateHandle: SavedStateHandle,
     private val applicationUseCases: ApplicationUseCases,
@@ -60,6 +78,9 @@ class DetailsViewModel @Inject constructor(
     var uiState: MutableState<DetailsUiState> = mutableStateOf(DetailsUiState.Loading)
 
     private val applicationUid = MutableStateFlow<Int?>(null)
+
+    // Read once per screen: the binder calls and label reads take tens of ms on a slow phone
+    private var installedInfo: InstalledInfo? = null
 
     // Counted by the database, and only while the screen is visible (and 5 s after, for rotations)
     @OptIn(ExperimentalCoroutinesApi::class)
@@ -81,12 +102,32 @@ class DetailsViewModel @Inject constructor(
                 uiState.value = DetailsUiState.Loading
                 applicationUseCases.observeApplication.execute(applicationID).collectLatest { application ->
                     application?.let {
-                        uiState.value = DetailsUiState.Success(application)
+                        val installed = installedInfo ?: withContext(Dispatchers.IO) { readInstalledInfo(application) }
+                        installedInfo = installed
+                        uiState.value = DetailsUiState.Success(application, installed)
                         applicationUid.value = application.uid
                     }
                 }
             }
         }
+    }
+
+    private fun readInstalledInfo(application: Application): InstalledInfo {
+        val packageManager = context.packageManager
+        val packageInfo = application.toPackageInfo(packageManager)
+        return InstalledInfo(
+            packageInfo = packageInfo,
+            title = application.getApplicationName(packageManager),
+            permissions = packageInfo?.let { application.getPermissions(packageManager) }.orEmpty(),
+            installedBy = packageInfo?.let {
+                try {
+                    @Suppress("DEPRECATION")
+                    packageManager.getInstallerPackageName(application.packageID)?.let { context.getAppNameFromPackage(it) }
+                } catch (e: IllegalArgumentException) {
+                    null
+                }
+            }
+        )
     }
 
     fun updatePackage(packageEntity: Application) {

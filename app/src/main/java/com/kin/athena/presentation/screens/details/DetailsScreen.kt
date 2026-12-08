@@ -72,12 +72,8 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.navigation.NavController
 import com.kin.athena.R
 import com.kin.athena.service.shizuku.BlockKind
-import com.kin.athena.core.utils.extensions.getAppNameFromPackage
-import com.kin.athena.core.utils.extensions.getApplicationName
-import com.kin.athena.core.utils.extensions.getPermissions
 import com.kin.athena.core.utils.extensions.safeNavigate
 import com.kin.athena.core.utils.extensions.toFormattedDateTime
-import com.kin.athena.core.utils.extensions.toPackageInfo
 import com.kin.athena.domain.model.Application
 import com.kin.athena.presentation.components.CircleWrapper
 import com.kin.athena.presentation.components.material.MaterialBar
@@ -86,6 +82,7 @@ import com.kin.athena.presentation.components.material.MaterialText
 import com.kin.athena.presentation.navigation.routes.LogRoutes
 import com.kin.athena.presentation.screens.details.components.NetworkOption
 import com.kin.athena.presentation.screens.details.viewModel.DetailsUiState
+import com.kin.athena.presentation.screens.details.viewModel.InstalledInfo
 import com.kin.athena.presentation.screens.details.viewModel.DetailsViewModel
 import com.kin.athena.presentation.screens.settings.components.IconType
 import com.kin.athena.presentation.screens.settings.components.ListDialog
@@ -107,14 +104,14 @@ fun DetailsScreen(
     val context = LocalContext.current
 
     when (uiState) {
-        is DetailsUiState.Success -> { ApplicationContent(application = uiState.application, context = context, onBack, viewModel, settings, navController, homeViewModel) }
+        is DetailsUiState.Success -> { ApplicationContent(application = uiState.application, installed = uiState.installed, context = context, onBack, viewModel, settings, navController, homeViewModel) }
         else -> { /* Don't do anything */ }
     }
 }
 
 
 @Composable
-fun ApplicationContent(application: Application, context: Context, onBack: () -> Unit, viewModel: DetailsViewModel, settings: SettingsViewModel, navController: NavController, homeViewModel: com.kin.athena.presentation.screens.home.viewModel.HomeViewModel) {
+fun ApplicationContent(application: Application, installed: InstalledInfo, context: Context, onBack: () -> Unit, viewModel: DetailsViewModel, settings: SettingsViewModel, navController: NavController, homeViewModel: com.kin.athena.presentation.screens.home.viewModel.HomeViewModel) {
     MaterialScaffold(
         topBar = {
             MaterialBar(
@@ -123,7 +120,7 @@ fun ApplicationContent(application: Application, context: Context, onBack: () ->
             )
         },
         content = {
-            PackageDetails(packageEntity = application, context = context, viewModel = viewModel, settings = settings, navController = navController, homeViewModel = homeViewModel)
+            PackageDetails(packageEntity = application, installed = installed, context = context, viewModel = viewModel, settings = settings, navController = navController, homeViewModel = homeViewModel)
         }
     )
 }
@@ -133,14 +130,15 @@ fun ApplicationContent(application: Application, context: Context, onBack: () ->
 private fun PackageDetails(
     viewModel: DetailsViewModel,
     packageEntity: Application,
+    installed: InstalledInfo,
     context: Context,
     settings: SettingsViewModel,
     navController: NavController,
     homeViewModel: com.kin.athena.presentation.screens.home.viewModel.HomeViewModel
 ) {
     val topDomainsAndIps by viewModel.topDomainsAndIps.collectAsStateWithLifecycle()
-    val packageInfo = packageEntity.toPackageInfo(context.packageManager)
-    val title = packageEntity.getApplicationName(context.packageManager)
+    val packageInfo = installed.packageInfo
+    val title = installed.title
 
     val iconRequest = rememberIconRequest(
         size = 68.dp,
@@ -331,7 +329,7 @@ private fun PackageDetails(
                     actionType = SettingType.TEXT
                 )
             }
-            val permissions = packageEntity.getPermissions(context.packageManager)!!
+            val permissions = installed.permissions
             settingsContainer {
                 SettingsBox(
                     icon = IconType.VectorIcon(Icons.Rounded.RuleFolder),
@@ -360,9 +358,7 @@ private fun PackageDetails(
                         }
                     }
                 )
-                val installedBy =
-                    context.packageManager.getInstallerPackageName(packageEntity.packageID)
-                        ?.let { context.getAppNameFromPackage(it) }
+                val installedBy = installed.installedBy
 
                 SettingsBox(
                     icon = IconType.VectorIcon(Icons.Rounded.InstallMobile),
