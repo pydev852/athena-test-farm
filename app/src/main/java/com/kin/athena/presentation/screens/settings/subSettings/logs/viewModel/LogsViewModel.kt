@@ -24,10 +24,11 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.kin.athena.core.utils.constants.AppConstants
-import com.kin.athena.core.utils.extensions.getAppNameFromPackage
+import com.kin.athena.core.utils.extensions.getApplicationName
 import com.kin.athena.core.utils.extensions.toFormattedDateTime
 import com.kin.athena.core.utils.extensions.uidToApplication
 import com.kin.athena.data.cache.AppIconCache
+import com.kin.athena.domain.model.Application
 import com.kin.athena.domain.model.Log
 import com.kin.athena.domain.model.LogIdRange
 import com.kin.athena.domain.model.NetworkStatsState
@@ -78,6 +79,13 @@ class LogsViewModel @Inject constructor(
     private var filterQuery = ""
     private var filterCache = IdentityHashMap<List<Log>, List<Log>>()
 
+    /** The app of a uid's entries as their card shows it: the uid's first package and its label */
+    class LogApp(val application: Application, val name: String)
+
+    // The apps of the uids seen, each looked up in Android once: the sync's thread fills it for new entries, so the
+    // cards and the search find them without asking Android again. NO_APP marks a uid without one.
+    private val apps = ConcurrentHashMap<Int, LogApp>()
+
     // The database is read only while the screen is visible (and 5 s after, for rotations)
     private val groupedLogs = logsUseCases.observeLogRange.execute()
         .distinctUntilChanged()
@@ -127,6 +135,8 @@ class LogsViewModel @Inject constructor(
             shownStats = stats
             pendingUpdates = 0 // Reset batch counter
         }
+        // The counts go over every entry shown, which is too much for the main thread on each new entry
+        .flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), NetworkStatsState())
 
     init {
@@ -147,6 +157,16 @@ class LogsViewModel @Inject constructor(
             // Performance optimization: Clear cache when logs are deleted
             clearStatsCache()
         }
+    }
+
+    /** The app of [uid] for its card, null if it has none that can be shown */
+    fun appOf(uid: Int): LogApp? = (apps[uid] ?: lookUpApp(uid)).takeIf { it !== NO_APP }
+
+    private fun lookUpApp(uid: Int): LogApp {
+        val application = context.uidToApplication(uid)
+        val app = application?.getApplicationName(context.packageManager)?.let { LogApp(application, it) } ?: NO_APP
+        apps[uid] = app
+        return app
     }
 
     fun onQueryChanged(newQuery: String) {
@@ -385,8 +405,7 @@ class LogsViewModel @Inject constructor(
         }
         
         // Check app name (most expensive operation, do last)
-        val application = context.uidToApplication(log.packageID)?.packageID
-        val appName = application?.let { context.getAppNameFromPackage(it) }?.lowercase()
+        val appName = appOf(log.packageID)?.name?.lowercase()
         if (appName?.contains(lowerQuery) == true) return true
         
         // Check formatted time (expensive, do last)
@@ -424,11 +443,13 @@ class LogsViewModel @Inject constructor(
         // Nothing suspends below, so a cancelled sync leaves the groups as they were
         groups.dropBefore(windowStart)
         groups.append(added)
+        for (log in added) if (log.packageID > 0 && !apps.containsKey(log.packageID)) lookUpApp(log.packageID)
         groups.snapshot()
     }
 
     private companion object {
         const val STOP_TIMEOUT_MS = 5_000L
         const val LOAD_CHUNK = 2_000
+        val NO_APP = LogApp(Application(packageID = "", uid = -1, systemApp = false), "")
     }
 }

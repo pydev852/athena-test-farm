@@ -710,8 +710,13 @@ enum class Port(val port: Int, val serviceName: String) {
     MDNS(5353, "MDNS");
 
     companion object {
+        // The first entry of each port, looked up for every row of the Logs screen
+        private val serviceNames: Map<Int, String> = HashMap<Int, String>().apply {
+            values().forEach { putIfAbsent(it.port, it.serviceName) }
+        }
+
         fun getServiceName(port: Int): String? {
-            return values().find { it.port == port }?.serviceName
+            return serviceNames[port]
         }
     }
 }

@@ -17,7 +17,6 @@
 
 package com.kin.athena.presentation.screens.settings.subSettings.logs
 
-import android.content.Context
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -46,7 +45,6 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -87,7 +85,6 @@ fun LogsScreen(
     navController: NavController,
     logsViewModel: LogsViewModel = hiltViewModel()
 ) {
-    val context = LocalContext.current
     val networkStats = logsViewModel.networkStats.collectAsStateWithLifecycle()
     val pagerState = rememberPagerState(initialPage = 1, pageCount = { 3 })
     val coroutineScope = rememberCoroutineScope()
@@ -114,13 +111,13 @@ fun LogsScreen(
             when (page) {
                 0 -> DnsRequestsSection(
                     logs = filteredLogs.value,
-                    context = context,
+                    appOf = logsViewModel::appOf,
                     navController = navController,
                     iconCache = logsViewModel.iconCache
                 )
                 1 -> PacketsSection(
                     logs = filteredLogs.value,
-                    context = context,
+                    appOf = logsViewModel::appOf,
                     navController = navController,
                     iconCache = logsViewModel.iconCache
                 )
@@ -251,7 +248,7 @@ fun RowScope.SectionButton(
 @Composable
 fun PacketsSection(
     logs: List<List<Log>>,
-    context: Context,
+    appOf: (Int) -> LogsViewModel.LogApp?,
     navController: NavController,
     iconCache: AppIconCache
 ) {
@@ -289,7 +286,7 @@ fun PacketsSection(
                     if (logGroup.firstOrNull()?.packageID != 0) {
                         LogGroupCard(
                             logGroup = logGroup,
-                            context = context,
+                            logApp = appOf(logGroup.first().packageID),
                             navController = navController,
                             iconCache = iconCache
                         )
@@ -303,7 +300,7 @@ fun PacketsSection(
 @Composable
 fun DnsRequestsSection(
     logs: List<List<Log>>,
-    context: Context,
+    appOf: (Int) -> LogsViewModel.LogApp?,
     navController: NavController,
     iconCache: AppIconCache
 ) {
@@ -345,7 +342,7 @@ fun DnsRequestsSection(
                     if (logGroup.firstOrNull()?.packageID != 0) {
                         LogGroupCard(
                             logGroup = logGroup,
-                            context = context,
+                            logApp = appOf(logGroup.first().packageID),
                             navController = navController,
                             iconCache = iconCache
                         )
@@ -383,7 +380,7 @@ fun StatsSection(networkStats: com.kin.athena.domain.model.NetworkStatsState) {
 }
 
 @Composable
-fun LogsContent(logs: List<List<Log>>, context: Context, navController: NavController, iconCache: AppIconCache) {
+fun LogsContent(logs: List<List<Log>>, appOf: (Int) -> LogsViewModel.LogApp?, navController: NavController, iconCache: AppIconCache) {
     if (logs.isEmpty()) {
         MaterialPlaceholder(
             placeholderIcon = {
@@ -405,7 +402,7 @@ fun LogsContent(logs: List<List<Log>>, context: Context, navController: NavContr
                 if (logGroup.firstOrNull()?.packageID != 0) {
                     LogGroupCard(
                         logGroup = logGroup,
-                        context = context,
+                        logApp = appOf(logGroup.first().packageID),
                         navController = navController,
                         iconCache = iconCache
                     )
@@ -416,9 +413,9 @@ fun LogsContent(logs: List<List<Log>>, context: Context, navController: NavContr
 }
 
 @Composable
-fun LogGroupCard(logGroup: List<Log>, context: Context, includeHeader: Boolean = true, navController: NavController, iconCache: AppIconCache) {
-    val application = context.uidToApplication(logGroup.first().packageID) ?: return
-    application.getApplicationName(context.packageManager)?.let {
+fun LogGroupCard(logGroup: List<Log>, logApp: LogsViewModel.LogApp?, includeHeader: Boolean = true, navController: NavController, iconCache: AppIconCache) {
+    val application = logApp?.application ?: return
+    logApp.name.let {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
