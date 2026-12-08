@@ -1,17 +1,8 @@
 {
- "note": "baseline: GitHub main b6c9334 and mem-all 9e5f727, measurement builds (APKs of run 48044632188)",
+ "note": "fix1: mem-all + details and Logs off the main thread (compare with run 48046272333)",
  "variants": {
-  "base": {
-   "ref": "ui-smooth-src-base"
-  },
-  "memall": {
-   "ref": "ui-smooth-src-memall"
-  }
+  "fix1": {"ref": "ui-smooth-src-fix1"}
  },
- "apis": [
-  33,
-  36
- ],
- "reps": 2,
- "apk_run": 48044632188
+ "apis": [33, 36],
+ "reps": 2
 }

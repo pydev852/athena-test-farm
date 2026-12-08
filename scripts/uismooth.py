@@ -622,11 +622,28 @@ duration_ms: {ms}
     def traces(self):
         nodes = self.ensure_home()
         lm = self.home_landmarks(nodes) if nodes else None
+        names = self.a.trace_only.split(",") if self.a.trace_only else ["cold", "return", "nav", "warm"]
+        if True:
+            if "nav" in names and lm:
+                # screen changes: app details and Settings opened and closed, then a Settings sub-screen
+                rows = lm.get("rows", [])[1:3] or lm.get("rows", [])
+                body = "\n".join(f"tap {x} {y}; sleep 1.6; key KEYCODE_BACK; sleep 1.6" for x, y in rows[:2])
+                body += f"\ntap {lm['menu'][0]} {lm['menu'][1]}; sleep 1.6; key KEYCODE_BACK; sleep 1.6"
+                body += f"\ntap {lm['search'][0]} {lm['search'][1]}; sleep 1.2\n" + "\n".join(f"txt {c}; sleep 0.35" for c in "amb") + \
+                    "\nsleep 1\n" + "\n".join("key KEYCODE_DEL; sleep 0.35" for _ in range(3)) + "\nsleep 0.8\nkey KEYCODE_BACK; sleep 1"
+                self.trace("nav", body, ms=16000)
+                self.ensure_home()
+            if "warm" in names and lm:
+                self.sh("home; sleep 25")
+                self.trace("warm", f"am start -W -n {COMP} 2>&1; sleep 4", ms=8000)
+                self.ensure_home()
+        if "cold" not in names:
+            return
         # cold start: the process is killed first, the profiler waits for the new one
         self.trace("cold", f"am start -W -n {COMP} 2>&1; sleep 6", prep=f"am force-stop {PKG}; sleep 1", ms=10000)
         if not self.vpn_up():
             self.start_vpn()
-        if lm:
+        if lm and "return" in names:
             self.ensure_home()
             # a return after mem-gpu closed the hidden UI, and the first scroll
             self.sh("home; sleep 25")
@@ -805,6 +822,7 @@ def main():
     ap.add_argument("--only", default="", help="frame scenarios to run (comma list)")
     ap.add_argument("--skip", default="", help="phases to skip: cold,warm,hot,jank,traces,logs")
     ap.add_argument("--traces", type=int, default=1)
+    ap.add_argument("--trace-only", default="", help="only these traces: nav,warm")
     a = ap.parse_args()
     if a.fetch:
         fetch(a.fetch); return

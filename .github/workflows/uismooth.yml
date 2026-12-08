@@ -177,14 +177,10 @@ jobs:
           disable-animations: false
           script: python3 -I scripts/uismooth.py --dev adb --apk apk/athena-${{ matrix.variant }}.apk --variant ${{ matrix.variant }} --lists lists --dummies ${{ runner.temp }}/dummies --out ${{ env.OUT }}
 
-      - name: Traces as systrace text (for the main-thread analysis)
+      - name: Main-thread analysis of the traces
         if: always()
         run: |
-          curl -sSL -o traceconv https://get.perfetto.dev/traceconv && chmod +x traceconv
-          for f in "$OUT"/traces/*.pftrace; do
-            [ -f "$f" ] || continue
-            ./traceconv systrace "$f" "${f%.pftrace}.systrace" && gzip -f "${f%.pftrace}.systrace" || true
-          done
+          pip install --quiet perfetto && python3 scripts/uistrace.py "$OUT" || true
           ls -la "$OUT/traces" || true
 
       - name: Upload results
