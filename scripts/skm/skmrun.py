@@ -20,6 +20,7 @@ DEV = "/data/local/tmp/skm"
 HERE = os.path.dirname(os.path.abspath(__file__))
 SDK = os.environ.get("ANDROID_HOME", "/usr/local/lib/android/sdk")
 EMU = os.path.join(SDK, "emulator", "emulator")
+YTUID = "x"
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--trials", required=True, help="comma list: off,on,rob[:order] ...")
@@ -142,13 +143,17 @@ def setup_device(td, res):
         adbx(["push", os.path.join(HERE, f), f"{DEV}/{f}"], 30)
     adb(f"chmod 755 {DEV}/helper.sh")
     res["tools"] = adb("which awk setsid; date +%s.%N; id -u")
+    global YTUID
+    m = re.search(r"userId=(\d+)", adb(f"dumpsys package {YT} | grep -m1 userId="))
+    YTUID = m.group(1) if m else "x"
+    res["yt_uid"] = YTUID
     log("tools:", res["tools"].replace("\n", " | "))
     return True
 
 
 # ------------------------------------------------------------------ UI helpers (taps gated on the focused window)
 def focus():
-    return adb("dumpsys window displays | grep -m1 mCurrentFocus", 15)
+    return adb("dumpsys window displays 2>/dev/null | grep -m1 mCurrentFocus", 15)
 
 
 def uidump(name):
@@ -212,9 +217,9 @@ class Observer(threading.Thread):
            "dumpsys media_session | grep -E 'package=|state=PlaybackState|description=' | head -12; "
            f"echo O $(appops get {YT} PLAY_AUDIO)")
 
-    def __init__(self, td, t_open_cs, arm):
+    def __init__(self, td, t_open_cs, arm, tag="o1"):
         super().__init__(daemon=True)
-        self.td, self.t_open, self.arm = td, t_open_cs, arm
+        self.td, self.t_open, self.arm, self.tag = td, t_open_cs, arm, tag
         self.samples = []
         self.stop_ev = threading.Event()
         self.pause_ev = threading.Event()
@@ -264,25 +269,25 @@ class Observer(threading.Thread):
             if self.shots_at and ts >= self.shots_at[0]:
                 while self.shots_at and ts >= self.shots_at[0]:
                     self.shots_at.pop(0)
-                shot(self.td, f"t{int(ts):03d}")
+                shot(self.td, f"{self.tag}-t{int(ts):03d}")
             if s["ad"] and not self.first_ad:
                 self.first_ad = True
-                shot(self.td, f"ad-{int(ts):03d}")
+                shot(self.td, f"{self.tag}-ad-{int(ts):03d}")
             if s["skip"] and not self.first_skip:
                 self.first_skip = True
-                shot(self.td, f"skip-{int(ts):03d}")
+                shot(self.td, f"{self.tag}-skip-{int(ts):03d}")
                 if self.arm == "off":
                     # parser check: uiautomator bounds of the skip button vs the parser's (only without the helper)
                     raw = adb("dumpsys activity top", 30)
-                    open(os.path.join(self.td, "top-skip.txt"), "w").write(raw)
-                    x, dt = uidump("skipcheck")
-                    open(os.path.join(self.td, "ui-skip.xml"), "w").write(x)
+                    open(os.path.join(self.td, f"{self.tag}-top-skip.txt"), "w").write(raw)
+                    x, dt = uidump(f"{self.tag}-skipcheck")
+                    open(os.path.join(self.td, f"{self.tag}-ui-skip.xml"), "w").write(x)
                     sk = [n for n in nodes(x) if n["rid"].endswith(":id/skip_ad_button")]
                     s["uia_skip"] = sk[0]["b"] if sk else None
                     log(f"parser skip rect {s.get('r')} centre {s.get('c')} vs uiautomator {s['uia_skip']}")
             if ts > 25 and not self.bot_checked and s.get("ms") != 3 and not s["ad"]:
                 self.bot_checked = True
-                x, _ = uidump(f"check-{int(ts)}")
+                x, _ = uidump(f"{self.tag}-check-{int(ts)}")
                 s["bot"] = "not a bot" in x
                 if s["bot"]:
                     log("BOT WALL")
@@ -364,7 +369,8 @@ def cost_phase(td, res):
     """helper off/on in 20 s segments: YouTube in front (whatever plays), then in the background (home screen)"""
     segs = []
     ss = adb("pidof system_server").split()[:1]
-    for where, plan in (("fg", ["off", "on", "off", "on"]), ("bg", ["off", "on"])):
+    time.sleep(10)
+    for where, plan in (("fg", ["off", "on", "off", "on", "off", "on"]), ("bg", ["off", "on"])):
         if where == "bg":
             adb("input keyevent KEYCODE_HOME"); time.sleep(3)
         for p in plan:
@@ -402,38 +408,46 @@ def collect(td, extra_logs=()):
     open(os.path.join(td, "logcat.txt"), "w").write(lc)
 
 
-def trial_off_on(td, arm, res):
-    hp = None
-    if arm == "on":
-        hp = helper_start("full", "helper.log")
-        res["helper_pid"] = hp
+def watch_open(td, arm, tag):
+    """one open of the video, observed until content has played 20 s with no ad (or A.window s)"""
     t_open = open_video()
-    res["t_open_cs"] = t_open
-    ob = Observer(td, t_open, arm)
+    ob = Observer(td, t_open, arm, tag)
     ob.start()
     t = time.time()
     while time.time() - t < A.window:
         time.sleep(2)
-        # the main window ends early once content has played 20 s without an ad (both arms)
+        # the window ends early once content has played 20 s without an ad (both arms)
         if time.time() - t > 40:
             ss = ob.samples[-10:]
             if len(ss) >= 10 and all(s.get("ms") == 3 and not s["ad"] for s in ss):
                 break
     ob.pause_ev.set(); time.sleep(2.5)
-    res["main_s"] = round(time.time() - t, 1)
-    res["samples"] = ob.samples
-    res["op_end_main"] = opmode()
-    x, _ = uidump("end-main")
-    res["bot_end"] = "not a bot" in x
-    shot(td, "end-main")
-    open(os.path.join(td, "audio-main.txt"), "w").write(adb("dumpsys audio", 60))
+    o = {"tag": tag, "t_open_cs": t_open, "main_s": round(time.time() - t, 1), "samples": ob.samples, "op_end": opmode()}
+    x, _ = uidump(f"{tag}-end")
+    o["bot_end"] = "not a bot" in x
+    shot(td, f"{tag}-end")
+    open(os.path.join(td, f"audio-{tag}.txt"), "w").write(adb("dumpsys audio", 60))
+    ob.stop_ev.set()
+    return o
+
+
+def trial_off_on(td, arm, res):
+    """open 1: first open on the fresh emulator (primary sample). open 2: after pm clear of YouTube + warm-up
+    (secondary sample: a new visitor again, so another ad)"""
+    hp = None
+    if arm == "on":
+        hp = helper_start("full", "helper.log")
+        res["helper_pid"] = hp
+    res["opens"] = [watch_open(td, arm, "o1")]
+    log("pm clear:", adb(f"am force-stop {YT}; pm clear {YT}; pm grant {YT} android.permission.POST_NOTIFICATIONS", 60))
+    warmup(td)
+    res["opens"].append(watch_open(td, arm, "o2"))
     if arm == "on":
         helper_stop(hp)
         res["helper_log"] = adb(f"cat {DEV}/helper.log", 30)
         res["op_after_helper_stop"] = opmode()
         cost_phase(td, res)
         res["op_end"] = opmode()
-    ob.stop_ev.set()
 
 
 def wait_log(logname, word, n_before, to):
@@ -470,7 +484,7 @@ def trial_rob(td, order, res):
     w = wait_log(cur_log, "MUTE", 0, 60)
     log("first mute after", w)
     res["first_mute_s"] = w
-    for name in order + ["hkill"]:
+    for name in order:
         r = {"ready": False}
         sc[name] = r
         if opmode() != "ignore":
@@ -481,7 +495,7 @@ def trial_rob(td, order, res):
             r["reopen_mute_s"] = w
             if w is None:
                 log(f"{name}: no ad after reopen, scenario not run"); continue
-        time.sleep(3)
+        time.sleep(2)
         if opmode() != "ignore":
             log(f"{name}: ad ended before the action"); continue
         r["ready"] = True
@@ -509,7 +523,7 @@ def trial_rob(td, order, res):
             # YouTube keeps running without the helper: is the content after the ad silent?
             time.sleep(25)
             r["op_after_kill_30s"] = opmode()
-            r["audio_after_kill"] = adb("dumpsys audio | grep -iE 'muted|AudioPlaybackConfiguration' | head -20", 30)
+            r["audio_after_kill"] = adb(f"dumpsys audio | grep -E 'u/pid:{YTUID}/|muted updated' | tail -12", 30)
             ob.pause_ev.set()
             adbx(["reboot"], 60)
             r["reboot_ok"] = wait_boot()
@@ -519,8 +533,13 @@ def trial_rob(td, order, res):
             hp = helper_start("mute", cur_log)
             r["restore_s"] = wait_op("allow", 10)
             r["restart_log"] = adb(f"head -5 {DEV}/{cur_log}", 10)
+            ob.pause_ev.clear()
         shot(td, f"rob-{name}-after")
         log(f"rob {name}: {json.dumps(r)[:400]}")
+    # final check: YouTube plays with sound after all of it (open again, 25 s, then the audio player state)
+    open_video(); time.sleep(25)
+    res["final_op"] = opmode()
+    res["final_players"] = adb(f"dumpsys audio | grep -E 'u/pid:{YTUID}/' | tail -6", 30)
     ob.pause_ev.set(); time.sleep(2.5)
     ob.stop_ev.set()
     helper_stop(hp)
