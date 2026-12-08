@@ -261,7 +261,8 @@ def open_logs():
 
 
 def logs_tab(name):
-    n = find(dump(), [name])
+    # the tab buttons under the search bar, not a log row with the same text (a row's port name can be "DNS")
+    n = find([x for x in dump() if x["b"][3] < H[0] * 0.3], [name])
     if n:
         tapn(n, name + " tab"); time.sleep(2.5)
     return n is not None
@@ -550,7 +551,7 @@ def perf():
     total = A.minutes * 60
     threading.Thread(target=sampler, daemon=True).start()
     traffic_start(total + 60)
-    s = total / 25.0
+    s = A.minutes / 25.0   # the 25 min timeline, scaled
     if not open_logs():
         INFO["events"].append("Logs screen not reached (1)")
     shot("logs-start")
@@ -574,11 +575,40 @@ def perf():
     INFO["samples"].append(s)
     INFO["cpuinfo"] = [l for l in adb("dumpsys cpuinfo", 60).splitlines() if PKG in l or "TOTAL" in l or "Load" in l][:10]
     INFO["crashes"] = adb("logcat -d -b crash", 60)[-4000:]
+    INFO["process_deaths"] = [l for l in adb("logcat -d -b events", 60).splitlines()
+                              if PKG in l and re.search(r"am_kill|am_proc_died|am_low_memory|am_crash|am_anr", l)][-40:]
+    INFO["lmk"] = [l for l in adb("logcat -d -b main,system", 60).splitlines() if "lowmemorykiller" in l and PKG in l][-20:]
+    INFO["pid_changes"] = sum(1 for a, b in zip(INFO["samples"], INFO["samples"][1:]) if a.get("pids") != b.get("pids"))
     INFO["athena_errors"] = [l for l in adb("logcat -d -s Athena:W", 60).splitlines()][-80:]
     save("ok")
 
 
 # ---------------- upgrade ----------------
+def merge(a, b):
+    """b appended to a without the overlap of a's end and b's start (pages of a scrolled list)"""
+    for k in range(min(len(a), len(b)), 0, -1):
+        if a[-k:] == b[:k]:
+            return a + b[k:]
+    return a + ["<gap>"] + b
+
+
+def list_texts(nodes):
+    # the list rows only, not the search bar and tabs
+    return [label(n) for n in nodes if label(n) and n.get("package") == PKG and n["b"][1] > H[0] * 0.3]
+
+
+def pages_merged(name, n=6):
+    """the list's texts over n pages, scrolled slowly, overlaps removed; scrolled back to the top after"""
+    out = list_texts(dump())
+    for i in range(n):
+        swipe(True, 1500); time.sleep(1.5)
+        out = merge(out, list_texts(dump()))
+    for i in range(n + 2):
+        swipe(False, 200)
+    time.sleep(1.5)
+    return out
+
+
 def read_screens(tag):
     """texts of the Logs screen (Packets first two pages, DNS, a search) and the probe app's top connections"""
     r = {}
@@ -589,11 +619,10 @@ def read_screens(tag):
     time.sleep(3)
     logs_tab("Packets"); time.sleep(2)
     r["packets"] = texts(dump(f"{tag}-packets")); shot(f"{tag}-packets")
-    swipe(True, 600); time.sleep(2)
-    r["packets_p2"] = texts(dump(f"{tag}-packets-p2"))
-    swipe(False, 600); swipe(False, 600); time.sleep(1)
+    r["packets_pages"] = pages_merged(f"{tag}-packets")
     logs_tab("DNS"); time.sleep(2)
     r["dns"] = texts(dump(f"{tag}-dns")); shot(f"{tag}-dns")
+    r["dns_pages"] = pages_merged(f"{tag}-dns")
     logs_tab("Stats"); time.sleep(2)
     r["stats"] = texts(dump(f"{tag}-stats"))
     logs_tab("Packets"); time.sleep(1)
@@ -605,7 +634,7 @@ def read_screens(tag):
         r["search_tcp"] = texts(dump(f"{tag}-search")); shot(f"{tag}-search")
     adb(f"am force-stop {PKG}"); time.sleep(1)
     launch()
-    lbl = A.probelabel
+    lbl = A.probelabel or "Probe App"
     found = None
     for i in range(12):
         nodes = dump()
