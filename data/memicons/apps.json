@@ -1,0 +1,932 @@
+[
+{
+"pkg": "felixwiemuth.simplereminder",
+"apk": "felixwiemuth.simplereminder_915700.apk",
+"sha256": "350d9e204bfacf04dc09a856daf33a1e31b1e3bc22baeb554cd0fe99c1095322",
+"size": 3092505,
+"license": "GPL-3.0-or-later",
+"target": 34,
+"native": []
+},
+{
+"pkg": "org.mosad.seil0.projectlaogai",
+"apk": "org.mosad.seil0.projectlaogai_6000.apk",
+"sha256": "5f39d5f45b9b12b430dc5b676581ac5deb22d2bae5ced56907e9c7db455a02dc",
+"size": 2827704,
+"license": "GPL-3.0-or-later",
+"target": 29,
+"native": []
+},
+{
+"pkg": "com.vsmartcard.acardemulator",
+"apk": "com.vsmartcard.acardemulator_9.apk",
+"sha256": "6d967aaa60370fe8d70f37cef14b281c226661ff41f345ad4f426ea2f06ae9cb",
+"size": 5843759,
+"license": "GPL-3.0-only",
+"target": 34,
+"native": []
+},
+{
+"pkg": "io.github.datastopwatch",
+"apk": "io.github.datastopwatch_10.apk",
+"sha256": "37a00bf88373920fca6b53985fc4825fe9d6b25871645108e4dab49826c542d9",
+"size": 3563967,
+"license": "GPL-3.0-or-later",
+"target": 29,
+"native": []
+},
+{
+"pkg": "luke.kfz",
+"apk": "luke.kfz_10004.apk",
+"sha256": "fd8921b3774ee23d106a92df2cabfa2bbee6f841d2cdf77ca9fbed1897a97ecc",
+"size": 1055396,
+"license": "GPL-3.0-only",
+"target": 28,
+"native": []
+},
+{
+"pkg": "net.sourceforge.dibdib.android.dib2qm",
+"apk": "net.sourceforge.dibdib.android.dib2qm_2430.apk",
+"sha256": "4ee1bdf6fad40425b7354b918cad836ca1df1febbd7061e8adfe94ca7c0e405a",
+"size": 3831573,
+"license": "GPL-3.0-or-later",
+"target": 29,
+"native": []
+},
+{
+"pkg": "com.numguesser.tonio_rpchp.numberguesser",
+"apk": "com.numguesser.tonio_rpchp.numberguesser_14.apk",
+"sha256": "dfa551611ff4af5894eb3f79c2bc4a9384fc00555d9d7c25739866cbcd776573",
+"size": 2801943,
+"license": "GPL-3.0-or-later",
+"target": 28,
+"native": []
+},
+{
+"pkg": "com.deehem.splitz",
+"apk": "com.deehem.splitz_2.apk",
+"sha256": "ae3d983dc3a54cfc8cbf2e69d114e1909dd6be79939288c2f29e05ccdc630d3c",
+"size": 1879294,
+"license": "GPL-3.0-only",
+"target": 36,
+"native": [
+"arm64-v8a",
+"armeabi-v7a",
+"x86",
+"x86_64"
+]
+},
+{
+"pkg": "io.github.antoinepirlot.satunes",
+"apk": "io.github.antoinepirlot.satunes_103.apk",
+"sha256": "bc2f76c7783321b611e3e8842c5691a97dbdd9633b58a05aef363da808a98ef3",
+"size": 5545753,
+"license": "GPL-3.0-only",
+"target": 35,
+"native": [
+"arm64-v8a",
+"armeabi-v7a",
+"x86",
+"x86_64"
+]
+},
+{
+"pkg": "org.jdfossapps.android.shopwithmom",
+"apk": "org.jdfossapps.android.shopwithmom_6.apk",
+"sha256": "78c7072cf27c7491ceda110ebd11bd754a0f9843424dfe33bed47db84f580c6a",
+"size": 1939646,
+"license": "GPL-3.0-only",
+"target": 35,
+"native": []
+},
+{
+"pkg": "com.shadowuro.remindrop",
+"apk": "com.shadowuro.remindrop_5.apk",
+"sha256": "80ea8898f78b5fe945dd6308c07634d7acbbb419ab93730055d5416001f597d4",
+"size": 1138771,
+"license": "GPL-3.0-only",
+"target": 35,
+"native": [
+"arm64-v8a",
+"armeabi-v7a",
+"x86",
+"x86_64"
+]
+},
+{
+"pkg": "be.moraine.yapl",
+"apk": "be.moraine.yapl_2.apk",
+"sha256": "8f82fbfa7f93e0fe83f813b2e660febb83ce925d908d20590e107df7451b1df2",
+"size": 2991975,
+"license": "GPL-3.0-only",
+"target": 35,
+"native": [
+"arm64-v8a",
+"armeabi-v7a",
+"x86",
+"x86_64"
+]
+},
+{
+"pkg": "com.bnyro.clock",
+"apk": "com.bnyro.clock_25.apk",
+"sha256": "e2543ddb4b30c8f2480eb1b3732d0ad9043c6ab8ca86736baeb2c4270551f87d",
+"size": 4079504,
+"license": "GPL-3.0-only",
+"target": 37,
+"native": [
+"arm64-v8a",
+"armeabi-v7a",
+"x86",
+"x86_64"
+]
+},
+{
+"pkg": "de.k3b.android.calef",
+"apk": "de.k3b.android.calef_6.apk",
+"sha256": "d6169201ad16d3025494d66ffe69e384b4df0794dd7b33b263bec45774f62577",
+"size": 636288,
+"license": "GPL-3.0-or-later",
+"target": 34,
+"native": []
+},
+{
+"pkg": "org.ebur.debitum",
+"apk": "org.ebur.debitum_23.apk",
+"sha256": "4a5b968782511442af78cb5c19aba93e8f8aca00dd7f3b8a9aa58937ff5835f5",
+"size": 5919886,
+"license": "GPL-3.0-only",
+"target": 32,
+"native": []
+},
+{
+"pkg": "com.example.dozenalclock",
+"apk": "com.example.dozenalclock_2.apk",
+"sha256": "f762c043347c785706edfcac5f73826826e4c60cc823c8c80328a910831b9fb4",
+"size": 2151122,
+"license": "GPL-3.0-or-later",
+"target": 29,
+"native": []
+},
+{
+"pkg": "com.omelan.cofi",
+"apk": "com.omelan.cofi_176.apk",
+"sha256": "63d51af3d283176ba84c1eaa2a44a84292d33ccb0f6c13b5aacd429841b53d0d",
+"size": 3360481,
+"license": "GPL-3.0-only",
+"target": 34,
+"native": [
+"arm64-v8a",
+"armeabi-v7a",
+"x86",
+"x86_64"
+]
+},
+{
+"pkg": "com.rosan.dhizuku",
+"apk": "com.rosan.dhizuku_21.apk",
+"sha256": "e7195be62a1ff3de26ed61acf448c7ab62c9718da2f9c6a065294ad2537cc3eb",
+"size": 3241511,
+"license": "GPL-3.0-only",
+"target": 37,
+"native": []
+},
+{
+"pkg": "eu.hxreborn.cleanshare",
+"apk": "eu.hxreborn.cleanshare_340.apk",
+"sha256": "bccc3a765c64cda04ea83a44f0c26e22f832a9a54f93aa88cd0227a0de44e68b",
+"size": 3096712,
+"license": "GPL-3.0-only",
+"target": 36,
+"native": [
+"arm64-v8a",
+"armeabi-v7a",
+"x86",
+"x86_64"
+]
+},
+{
+"pkg": "org.jpi59.ethiccompass",
+"apk": "org.jpi59.ethiccompass_4.apk",
+"sha256": "835c640b8b780008a08bdd198a25f520b51035c4ca4d54ba96c6d7de4723766d",
+"size": 50769,
+"license": "GPL-3.0-or-later",
+"target": 36,
+"native": []
+},
+{
+"pkg": "com.easwareapps.transparentwidget",
+"apk": "com.easwareapps.transparentwidget_5.apk",
+"sha256": "426e2743ecd23ffdd2b92dab67d71adea4d2ad5d711c3e7f10a96ff2e403cbf3",
+"size": 5316008,
+"license": "GPL-3.0-only",
+"target": 36,
+"native": []
+},
+{
+"pkg": "org.transdroid.full",
+"apk": "org.transdroid.full_249.apk",
+"sha256": "b9629fe0b4dae4a4f3ca5b0afdd5f50eebcf4f193a09c103f4d6a029f9daa5f9",
+"size": 3668271,
+"license": "GPL-3.0-only",
+"target": 36,
+"native": []
+},
+{
+"pkg": "app.devswitch",
+"apk": "app.devswitch_6.apk",
+"sha256": "b5cd55286e3c106266ad2adc4971287e482734443d370cd4ee200375ab82c64b",
+"size": 2166785,
+"license": "GPL-3.0-or-later",
+"target": 36,
+"native": [
+"arm64-v8a",
+"armeabi-v7a",
+"x86",
+"x86_64"
+]
+},
+{
+"pkg": "com.robertmengual.open_pros_cons",
+"apk": "com.robertmengual.open_pros_cons_10100.apk",
+"sha256": "3b4724c6b7ba879d27bfc8b7f376116732f77171eda5e31dbeac23c36b0de454",
+"size": 4375680,
+"license": "GPL-3.0-or-later",
+"target": 30,
+"native": []
+},
+{
+"pkg": "com.anthonyla.paperize",
+"apk": "com.anthonyla.paperize_61.apk",
+"sha256": "68cb5e47c730d4990f6065d7ebd7ff612891371919a65b8487434c24452720b5",
+"size": 5324846,
+"license": "GPL-3.0-only",
+"target": 37,
+"native": [
+"arm64-v8a",
+"armeabi-v7a",
+"x86",
+"x86_64"
+]
+},
+{
+"pkg": "org.androidlabs.applistbackup",
+"apk": "org.androidlabs.applistbackup_20.apk",
+"sha256": "1de11645ee2bd177adf31a933494b8ce32b6cdaf1843c7852894f449d193e927",
+"size": 3353210,
+"license": "GPL-3.0-only",
+"target": 37,
+"native": [
+"arm64-v8a",
+"armeabi-v7a",
+"x86",
+"x86_64"
+]
+},
+{
+"pkg": "com.codelv.solar",
+"apk": "com.codelv.solar_5.apk",
+"sha256": "c46ccab3a07561867ad02f064985c2576364af2e3a23921eb1aa206b7f3b533a",
+"size": 3047164,
+"license": "GPL-3.0-only",
+"target": 34,
+"native": [
+"arm64-v8a",
+"armeabi-v7a",
+"x86",
+"x86_64"
+]
+},
+{
+"pkg": "com.github.m374lx.alexvsbus",
+"apk": "com.github.m374lx.alexvsbus_5.apk",
+"sha256": "ecec13afdae16e9f7c362673c74c2915839a95b48adc8c74e77fb8fb2d709e89",
+"size": 2104856,
+"license": "GPL-3.0-or-later",
+"target": 34,
+"native": [
+"arm64-v8a",
+"armeabi-v7a",
+"x86",
+"x86_64"
+]
+},
+{
+"pkg": "at.or.at.plugoffairplane",
+"apk": "at.or.at.plugoffairplane_1010.apk",
+"sha256": "3330c5142d264f350e4cd71c4f9618c1ca58a22974df6eebd53e503f4e590d8b",
+"size": 29419,
+"license": "GPL-3.0-or-later",
+"target": 29,
+"native": []
+},
+{
+"pkg": "xyz.linerly.searxist",
+"apk": "xyz.linerly.searxist_20261010.apk",
+"sha256": "02301bc11cfb81d0c25e821d7c0f15f306b0fda3261e71b3427fa3c65e07177d",
+"size": 4259977,
+"license": "GPL-3.0-or-later",
+"target": 37,
+"native": [
+"arm64-v8a",
+"armeabi-v7a",
+"x86",
+"x86_64"
+]
+},
+{
+"pkg": "com.mshdabiola.ludo.foss",
+"apk": "com.mshdabiola.ludo.foss_316.apk",
+"sha256": "86eca8efb84c8f6af9694ba1bc425a6065673623219deeed3fe8a9679fa2f348",
+"size": 3784196,
+"license": "GPL-3.0-or-later",
+"target": 35,
+"native": [
+"arm64-v8a",
+"armeabi-v7a",
+"x86",
+"x86_64"
+]
+},
+{
+"pkg": "kiwi.root.an2linuxclient",
+"apk": "kiwi.root.an2linuxclient_19.apk",
+"sha256": "4a2490d86ff0b65cf00001b5fef56fc4d22032f1036e1de3920c85fcf4c60fd4",
+"size": 2804532,
+"license": "GPL-3.0-only",
+"target": 29,
+"native": []
+},
+{
+"pkg": "me.lucky.sentry",
+"apk": "me.lucky.sentry_9.apk",
+"sha256": "10d00df31f37f98560aca4bbe355023cc41a735d88110bf3c529b70cea0bbcce",
+"size": 4726905,
+"license": "GPL-3.0-only",
+"target": 32,
+"native": []
+},
+{
+"pkg": "eu.mirkodi.swatchbeatclock",
+"apk": "eu.mirkodi.swatchbeatclock_17.apk",
+"sha256": "677398dfe9ee171fed39e011dd182c42913f442364d9695b1a2f3f402597b478",
+"size": 4740549,
+"license": "GPL-3.0-or-later",
+"target": 34,
+"native": []
+},
+{
+"pkg": "com.gorunjinian.metrovault",
+"apk": "com.gorunjinian.metrovault_9.apk",
+"sha256": "a0ff074ad8c8b031f8509ace1124b6803dc29c3ec7f2991bef75c9b876a1d2bd",
+"size": 3227227,
+"license": "GPL-3.0-or-later",
+"target": 37,
+"native": [
+"arm64-v8a",
+"armeabi-v7a",
+"x86",
+"x86_64"
+]
+},
+{
+"pkg": "dev.alcini.cprbeat",
+"apk": "dev.alcini.cprbeat_6.apk",
+"sha256": "e486f542352982302f447212673dc5ed8a2354d6794a02fbe913e1ff84ecc7da",
+"size": 1188100,
+"license": "GPL-3.0-or-later",
+"target": 36,
+"native": [
+"arm64-v8a",
+"armeabi-v7a",
+"x86",
+"x86_64"
+]
+},
+{
+"pkg": "de.schildbach.wallet_test",
+"apk": "de.schildbach.wallet_test_110400_58dcd8a.apk",
+"sha256": "bb049b4dd1c5d6554e631fa7dac48b79272d5855614f8ceecf420b2574dfcbd8",
+"size": 3440345,
+"license": "GPL-3.0-only",
+"target": 34,
+"native": []
+},
+{
+"pkg": "dev.rubec.otoscope",
+"apk": "dev.rubec.otoscope_15.apk",
+"sha256": "148a1af96ec47099c0ddbfbf76e9fd7288373bf3cb396d6cce06c520af22b2f1",
+"size": 2494318,
+"license": "GPL-3.0-or-later",
+"target": 35,
+"native": [
+"arm64-v8a",
+"armeabi-v7a",
+"x86",
+"x86_64"
+]
+},
+{
+"pkg": "com.ktprograms.ohmsnow",
+"apk": "com.ktprograms.ohmsnow_12.apk",
+"sha256": "bf036f13a5c4456aa0903728dbbedfb3f7c43defe9c861350881c9b9357b5561",
+"size": 2097285,
+"license": "GPL-3.0-or-later",
+"target": 30,
+"native": []
+},
+{
+"pkg": "io.cardijey.schulrechner",
+"apk": "io.cardijey.schulrechner_11500.apk",
+"sha256": "bb05221904723b7c1fc5f0f8cd6645231fddfc42ba64c12815b0b418a1d62e22",
+"size": 3407939,
+"license": "GPL-3.0-only",
+"target": 36,
+"native": []
+},
+{
+"pkg": "de.syss.MifareClassicTool",
+"apk": "de.syss.MifareClassicTool_70.apk",
+"sha256": "1e230b26d97d119c7f8034af082fbe6cc41b99a955b6d699d951c59c456a086c",
+"size": 4027988,
+"license": "GPL-3.0-only",
+"target": 35,
+"native": []
+},
+{
+"pkg": "com.gasperpintar.smokingtracker",
+"apk": "com.gasperpintar.smokingtracker_17.apk",
+"sha256": "c23ff340efb61cda8003960876b4a294159ab2195f30d2067fa924bc926c1466",
+"size": 4148294,
+"license": "GPL-3.0-only",
+"target": 37,
+"native": []
+},
+{
+"pkg": "io.github.deweyreed.timer.other",
+"apk": "io.github.deweyreed.timer.other_7070000.apk",
+"sha256": "2a633f58e90c3ff74f95f5e09c465583e4010aaab6d74bda080a80c66d80da04",
+"size": 4854970,
+"license": "GPL-3.0-only",
+"target": 36,
+"native": [
+"arm64-v8a",
+"armeabi-v7a",
+"x86",
+"x86_64"
+]
+},
+{
+"pkg": "eu.mrogalski.saidit",
+"apk": "eu.mrogalski.saidit_16.apk",
+"sha256": "68dfb3e38290f053c28ddac4d4a2121b74f52cdfe20b020598eb98b08c84bd78",
+"size": 1791786,
+"license": "GPL-3.0-only",
+"target": 34,
+"native": []
+},
+{
+"pkg": "com.odnovolov.forgetmenot",
+"apk": "com.odnovolov.forgetmenot_18.apk",
+"sha256": "b759f24b5505401558254e0fe68c894c14bcde2c989bfe620b883d9d763b2762",
+"size": 5160054,
+"license": "GPL-3.0-only",
+"target": 30,
+"native": []
+},
+{
+"pkg": "io.github.dorumrr.privacyflip",
+"apk": "io.github.dorumrr.privacyflip_38.apk",
+"sha256": "25a7c475de640bf5ceb5c1ef3d0a2c65cbfc049a4fb06125840d9046be62b301",
+"size": 2134173,
+"license": "GPL-3.0-only",
+"target": 35,
+"native": []
+},
+{
+"pkg": "de.determapp.android",
+"apk": "de.determapp.android_9.apk",
+"sha256": "421f0d40c627e320c3fb5f316e5ec2824360a596ecb81edb9c9b5c133b195f68",
+"size": 3546318,
+"license": "GPL-3.0-only",
+"target": 34,
+"native": []
+},
+{
+"pkg": "de.georgsieber.ballbreak",
+"apk": "de.georgsieber.ballbreak_10.apk",
+"sha256": "e6e9f37293d3aaacda7163f997d17e538962acde7a991f6325f9dd72b45ffe02",
+"size": 1527980,
+"license": "GPL-3.0-only",
+"target": 36,
+"native": []
+},
+{
+"pkg": "se.arctosoft.vault",
+"apk": "se.arctosoft.vault_41.apk",
+"sha256": "62530637f576b2b9c49077d3e8e7cbaee882b6bdd048b1e5d4a909248c52c133",
+"size": 6261142,
+"license": "GPL-3.0-only",
+"target": 36,
+"native": [
+"arm64-v8a",
+"armeabi-v7a",
+"x86",
+"x86_64"
+]
+},
+{
+"pkg": "tk.giesecke.disaster_radio",
+"apk": "tk.giesecke.disaster_radio_17.apk",
+"sha256": "d97b63cadd024bf300e484d5527cf435e29c18b53d8b3afea61ac150ca01fc78",
+"size": 3322508,
+"license": "GPL-3.0-only",
+"target": 28,
+"native": []
+},
+{
+"pkg": "com.darshancomputing.BatteryIndicator",
+"apk": "com.darshancomputing.BatteryIndicator_26016.apk",
+"sha256": "8f99e444828ef5e0dc74879a9522b81b42b36797f7397f0165a868152cc20d82",
+"size": 2329347,
+"license": "GPL-3.0-only",
+"target": 31,
+"native": []
+},
+{
+"pkg": "com.callblocker",
+"apk": "com.callblocker_19.apk",
+"sha256": "841694626cf06986f60866394a706520267b11bbc01ab83f95a6a856a10cd871",
+"size": 3214191,
+"license": "GPL-3.0-only",
+"target": 34,
+"native": []
+},
+{
+"pkg": "de.sudoq",
+"apk": "de.sudoq_65.apk",
+"sha256": "a53f275455171208d308ba1baf1667011b18fc5ae7e167cb3a837d0317e5a218",
+"size": 2978836,
+"license": "GPL-3.0-or-later",
+"target": 36,
+"native": []
+},
+{
+"pkg": "com.rascarlo.power.button.tile",
+"apk": "com.rascarlo.power.button.tile_1.apk",
+"sha256": "fb8bbe37e8d1c8002481451fbf9d3c31f6256cdaafe901b3171d7d4fc420fbd8",
+"size": 947255,
+"license": "GPL-3.0-only",
+"target": 29,
+"native": []
+},
+{
+"pkg": "timur.webrtc.check",
+"apk": "timur.webrtc.check_10.apk",
+"sha256": "c8cb1189fd217fa45f87660d746f99520f8ba3c488f0ccecb094bde42f5f786d",
+"size": 1466022,
+"license": "GPL-3.0-only",
+"target": 31,
+"native": []
+},
+{
+"pkg": "org.dystopia.email",
+"apk": "org.dystopia.email_121.apk",
+"sha256": "e1545a2f2d3aab4b36c7f6ef6ac08a06fea37ac2de11415073cf7085917075b3",
+"size": 2870232,
+"license": "GPL-3.0-only",
+"target": 33,
+"native": []
+},
+{
+"pkg": "io.github.leonidius20.recorder.lite",
+"apk": "io.github.leonidius20.recorder.lite_8.apk",
+"sha256": "ec98819b087eb1af57f0da9d5ed08d67de6b52369c709c651077d0bcdd7c5556",
+"size": 3177371,
+"license": "GPL-3.0-only",
+"target": 36,
+"native": []
+},
+{
+"pkg": "org.wbftw.weil.passwordgenerator",
+"apk": "org.wbftw.weil.passwordgenerator_10001.apk",
+"sha256": "61f6638e6ccb4b716ab77e48524ef4e1eac929450ff4ade543969e473f85218d",
+"size": 5550661,
+"license": "GPL-3.0-only",
+"target": 35,
+"native": []
+},
+{
+"pkg": "org.amoradi.syncopoli",
+"apk": "org.amoradi.syncopoli_26.apk",
+"sha256": "813a7bd8c8e48aa94db5ffed47031c92e54659c9b3c8cc39bad1e570c7b97598",
+"size": 6178376,
+"license": "GPL-3.0-only",
+"target": 28,
+"native": []
+},
+{
+"pkg": "code.alimiracle.sunpiano",
+"apk": "code.alimiracle.sunpiano_2.apk",
+"sha256": "63b09ebe05c33c90a5aedf597462df6afa67e8948957bb77ce2d37231b71bfbe",
+"size": 2465785,
+"license": "GPL-3.0-or-later",
+"target": 37,
+"native": [
+"arm64-v8a",
+"armeabi-v7a",
+"x86",
+"x86_64"
+]
+},
+{
+"pkg": "hu.tagsoft.ttorrent.search",
+"apk": "hu.tagsoft.ttorrent.search_3.apk",
+"sha256": "10a81f1cff5bc24595d6e2849d06d37647e8a9aea560b28eb67e834299802475",
+"size": 1353500,
+"license": "GPL-3.0-or-later",
+"target": 28,
+"native": []
+},
+{
+"pkg": "com.tunefriend.app",
+"apk": "com.tunefriend.app_64.apk",
+"sha256": "9d47988331c29b4f5bd3d0f30087fef658a513794e825d879334240d0141bfc0",
+"size": 5106322,
+"license": "GPL-3.0-or-later",
+"target": 36,
+"native": []
+},
+{
+"pkg": "hpl.apps.android.math",
+"apk": "hpl.apps.android.math_2.apk",
+"sha256": "2bc08df01ac6fb3ff482db03fd0db79dd868924d4456e8774b3f4929186a67d1",
+"size": 2227036,
+"license": "GPL-3.0-or-later",
+"target": 37,
+"native": [
+"arm64-v8a",
+"armeabi-v7a",
+"x86",
+"x86_64"
+]
+},
+{
+"pkg": "superfreeze.tool.android",
+"apk": "superfreeze.tool.android_1001.apk",
+"sha256": "09abdca43d35df17040901e3bca6d6f97cb4a90c76845d01c7ab9ab08f44d152",
+"size": 2542345,
+"license": "GPL-3.0-or-later",
+"target": 29,
+"native": []
+},
+{
+"pkg": "v4lpt.vpt.f003.gdp",
+"apk": "v4lpt.vpt.f003.gdp_105.apk",
+"sha256": "1a5863e07cd747746070b71b4bd26dddadc806f8d23e7d6833e4be31f36a569c",
+"size": 5189007,
+"license": "GPL-3.0-only",
+"target": 34,
+"native": []
+},
+{
+"pkg": "de.t_dankworth.secscanqr",
+"apk": "de.t_dankworth.secscanqr_21.apk",
+"sha256": "7f1a4eb2909afdda4abb09dab942b18a192e9c9ceb56083b6a79b64ec507ea87",
+"size": 3169066,
+"license": "GPL-3.0-only",
+"target": 28,
+"native": []
+},
+{
+"pkg": "com.babytouchlock",
+"apk": "com.babytouchlock_4.apk",
+"sha256": "9954c653a8e05cb96ba3ac15817eb7a76b9c0519a4fa51454dc9247d4c0d5577",
+"size": 5137085,
+"license": "GPL-3.0-or-later",
+"target": 36,
+"native": []
+},
+{
+"pkg": "org.bitbatzen.wlanscanner",
+"apk": "org.bitbatzen.wlanscanner_7.apk",
+"sha256": "b75bcf48a3e0888c2f12374656b1e0bcca169636706fb4461fb0a707fc031522",
+"size": 507841,
+"license": "GPL-3.0-only",
+"target": 33,
+"native": []
+},
+{
+"pkg": "org.sosalerter.app",
+"apk": "org.sosalerter.app_7.apk",
+"sha256": "b90688de2d36c3a231be079cdfcbd10db471fb8d32ae6ba0e426e21d45bb1a8b",
+"size": 4988651,
+"license": "GPL-3.0-or-later",
+"target": 34,
+"native": []
+},
+{
+"pkg": "com.forrestguice.suntimescalendars",
+"apk": "com.forrestguice.suntimescalendars_22.apk",
+"sha256": "cf4e92b403935e997a5f9bd83f466e3eea5057643c686cc881bc207c69af1f7f",
+"size": 2968731,
+"license": "GPL-3.0-or-later",
+"target": 34,
+"native": []
+},
+{
+"pkg": "fr.jnda.android.ipcalc",
+"apk": "fr.jnda.android.ipcalc_1762985142.apk",
+"sha256": "3d1a1f404041a92735c67a609715ac2440435086f303e974b42cb2b60e9f370e",
+"size": 2975751,
+"license": "GPL-3.0-only",
+"target": 37,
+"native": []
+},
+{
+"pkg": "app.fedilab.nitterizemelite",
+"apk": "app.fedilab.nitterizemelite_33.apk",
+"sha256": "30ae40611f5fbbce0772e3c26d4103d98d62ed22b7dd83736219ace083b1bc46",
+"size": 3714928,
+"license": "GPL-3.0-only",
+"target": 30,
+"native": []
+},
+{
+"pkg": "cn.ac.lz233.tarnhelm",
+"apk": "cn.ac.lz233.tarnhelm_20250630.apk",
+"sha256": "09c925446e5a3f2878d5f888563b1f55e1a885c743a129483c786b4aeb469bcf",
+"size": 2459200,
+"license": "GPL-3.0-only",
+"target": 36,
+"native": []
+},
+{
+"pkg": "cn.rbc.termuc",
+"apk": "cn.rbc.termuc_13.apk",
+"sha256": "d27b05c6a214b2cc02a4d27255cab2fad06e803b02940572a3baf163102b14cc",
+"size": 196745,
+"license": "GPL-3.0-or-later",
+"target": 34,
+"native": []
+},
+{
+"pkg": "com.zakreviews.ceilingbounce",
+"apk": "com.zakreviews.ceilingbounce_7.apk",
+"sha256": "3ced84a3f661a0bd92e9dca5686d3e8ca036e3645ddcb6c98c00e45f6be4ce00",
+"size": 4506529,
+"license": "GPL-3.0-only",
+"target": 35,
+"native": []
+},
+{
+"pkg": "com.tmendes.birthdaydroid",
+"apk": "com.tmendes.birthdaydroid_53.apk",
+"sha256": "5ca144a51031485cc0873bb0ff41f4fec11a695b01d298bdafe625db3f7ad4de",
+"size": 2446150,
+"license": "GPL-3.0-only",
+"target": 30,
+"native": []
+},
+{
+"pkg": "com.androidscreentuner.extreme",
+"apk": "com.androidscreentuner.extreme_10101.apk",
+"sha256": "94c5b31bb1ced3d2efa4a58fbe3fe8ac91f45d093019d76ff47b2317f1c96812",
+"size": 2095659,
+"license": "GPL-3.0-only",
+"target": 34,
+"native": []
+},
+{
+"pkg": "com.mustupid.pitch_pipe",
+"apk": "com.mustupid.pitch_pipe_1.apk",
+"sha256": "5afd7a42517550743042172ac40c71aba849cbc06f26429399fc4831e3b788e6",
+"size": 1424803,
+"license": "GPL-3.0-or-later",
+"target": 28,
+"native": []
+},
+{
+"pkg": "org.secuso.privacyfriendlyminesweeper",
+"apk": "org.secuso.privacyfriendlyminesweeper_100.apk",
+"sha256": "cfd5aa57b5dafdf688a6ff2ef2e580b0ab636a47d71bd0e51db2ca21ce7cadff",
+"size": 6238865,
+"license": "GPL-3.0-or-later",
+"target": 34,
+"native": []
+},
+{
+"pkg": "org.sw24softwares.starkeverben",
+"apk": "org.sw24softwares.starkeverben_16.apk",
+"sha256": "00b05b14be6e1bce92b8145cf8f00d494b677cab3ff1960cdb3870910aac9232",
+"size": 5278391,
+"license": "GPL-3.0-only",
+"target": 33,
+"native": []
+},
+{
+"pkg": "com.ma.tehro",
+"apk": "com.ma.tehro_14.apk",
+"sha256": "e2bbf11d1b412664a369842ffdfdb9b3127b5acaee4f1ed03ca484753781aee5",
+"size": 4967037,
+"license": "GPL-3.0-or-later",
+"target": 37,
+"native": [
+"arm64-v8a",
+"armeabi-v7a",
+"x86",
+"x86_64"
+]
+},
+{
+"pkg": "com.opencamera_sensors.app",
+"apk": "com.opencamera_sensors.app_81.apk",
+"sha256": "0928b856dfd8982a2dd650a2c0567e0793431fe8cc61df4f60878ab981fbf601",
+"size": 2990313,
+"license": "GPL-3.0-or-later",
+"target": 29,
+"native": []
+},
+{
+"pkg": "com.gitlab.kreikenbaum.suntime.fdroid",
+"apk": "com.gitlab.kreikenbaum.suntime.fdroid_9.apk",
+"sha256": "1580de5952ab621d6457438025af80d0bf1f942901dbad2b45e675dbc404f0fb",
+"size": 1400322,
+"license": "GPL-3.0-only",
+"target": 28,
+"native": []
+},
+{
+"pkg": "com.demonlab.lune",
+"apk": "com.demonlab.lune_15.apk",
+"sha256": "e941118b22ed6c93df6c62a22d3c16486074e228e413902dc799394315e83799",
+"size": 5148955,
+"license": "GPL-3.0-only",
+"target": 37,
+"native": [
+"arm64-v8a",
+"armeabi-v7a",
+"x86",
+"x86_64"
+]
+},
+{
+"pkg": "com.lukeneedham.braillekeyboard",
+"apk": "com.lukeneedham.braillekeyboard_9.apk",
+"sha256": "73a34cb597dc254b32ed45128fa697d786fe7f543b699af850d65956ca738ba2",
+"size": 1720509,
+"license": "GPL-3.0-only",
+"target": 34,
+"native": []
+},
+{
+"pkg": "com.sleeptimer",
+"apk": "com.sleeptimer_9.apk",
+"sha256": "14318cabbf06f571124b232ac0b9f1946deb8b10acb48e770ceea4efeb12a13c",
+"size": 6127862,
+"license": "GPL-3.0-only",
+"target": 35,
+"native": []
+},
+{
+"pkg": "net.oblivion.wipe",
+"apk": "net.oblivion.wipe_47.apk",
+"sha256": "8ac235ffa555fcb9aded2167808dbf53981feb5b05dea7ca9fecde0a490f4657",
+"size": 5440870,
+"license": "GPL-3.0-only",
+"target": 33,
+"native": []
+},
+{
+"pkg": "net.seqular.network",
+"apk": "net.seqular.network_109.apk",
+"sha256": "97f449511bea4f602bfe51261ea636dc0d69133ffd3e5b6b1efc93e2fdec2d57",
+"size": 4974045,
+"license": "GPL-3.0-only",
+"target": 34,
+"native": []
+},
+{
+"pkg": "io.timelimit.android.aosp.direct",
+"apk": "io.timelimit.android.aosp.direct_234.apk",
+"sha256": "e4795aae8d6f02f3f1cc81a97d382cc7d882ede4759d411c50272519d5c606f9",
+"size": 5877416,
+"license": "GPL-3.0-only",
+"target": 36,
+"native": [
+"arm64-v8a",
+"armeabi-v7a",
+"x86",
+"x86_64"
+]
+},
+{
+"pkg": "io.github.xtratter.appshelf",
+"apk": "io.github.xtratter.appshelf_90.apk",
+"sha256": "755caa9ea46f2364313a604e9793e2856421454d08e4012b5c9776468a3442a9",
+"size": 234809,
+"license": "GPL-3.0-or-later",
+"target": 35,
+"native": []
+}
+]
