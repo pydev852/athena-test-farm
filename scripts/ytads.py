@@ -332,6 +332,22 @@ if A.mode == "mitm":
     # restart zygote-forked processes that may have read the old store
     adb(f"am force-stop {YT}")
 
+# the image's own YouTube (old system app, another signature) hidden under a tmpfs, framework restarted (idea from yt-timing)
+if A.mode == "mitm":
+    path = adb(f"pm path {YT}").replace("package:", "").strip()
+    log(f"system YouTube at {path!r}")
+    if path.startswith(("/system", "/product", "/vendor", "/system_ext")):
+        d = os.path.dirname(path.splitlines()[0])
+        log("hide: " + adb(f"mount -t tmpfs tmpfs {d} && ls -la {d}; stop; sleep 2; start", 60))
+        t = time.time(); time.sleep(10)
+        while time.time() - t < 240:
+            if adb("pm path android", 10).startswith("package:") and "mCurrentFocus" in focus():
+                break
+            time.sleep(3)
+        time.sleep(10)
+        log(f"framework back after {time.time() - t:.0f}s, YouTube now: {adb(f'pm path {YT}')!r}")
+        for c in ("input keyevent KEYCODE_WAKEUP", "wm dismiss-keyguard", "svc power stayon true"):
+            adb(c)
 o = adbx(["install", "-r", "-g", "apk/yt.apk"], 600)
 log(f"yt install: {o[-200:]}")
 INFO["yt_version"] = adb(f"dumpsys package {YT} 2>/dev/null | grep versionName")

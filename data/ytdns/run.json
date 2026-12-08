@@ -3,13 +3,13 @@
   {
    "id": "base-mitm",
    "mode": "mitm",
-   "api": 32,
+   "api": 33,
    "videos": "safe.txt"
   },
   {
    "id": "moderate-mitm",
    "mode": "mitm",
-   "api": 32,
+   "api": 33,
    "videos": "safe.txt",
    "hosts": [
     "216.239.38.119 youtubei.googleapis.com",
@@ -23,7 +23,7 @@
   {
    "id": "strict-mitm",
    "mode": "mitm",
-   "api": 32,
+   "api": 33,
    "videos": "safe.txt",
    "hosts": [
     "216.239.38.120 youtubei.googleapis.com",
@@ -35,5 +35,5 @@
    ]
   }
  ],
- "round": 5
+ "round": 6
 }
