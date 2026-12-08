@@ -20,6 +20,7 @@ UA = "athena-test-farm (CI for github.com/Kin69/Athena)"
 PRO_ABP = "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/pro.txt"
 PKG = "com.kin.athena"
 ACT = "com.kin.athena.presentation.MainActivity"
+TIP = "Tap the security icon to continue"
 TILE = "com.kin.athena/com.kin.athena.service.tiles.DnsQuickSettingsTile"
 D = "/data/local/tmp/mg"
 # names in HaGeZi Pro that resolve without a blocker; each check takes fresh ones, so netd's cache never answers
@@ -119,6 +120,8 @@ ap.add_argument("--apk")
 ap.add_argument("--variant")
 ap.add_argument("--lists")
 ap.add_argument("--out")
+ap.add_argument("--dummies", default="", help="directory of dummy APKs (dummyapks.py) installed before Athena")
+ap.add_argument("--dummy-n", type=int, default=100)
 A = ap.parse_args()
 if A.fetch:
     fetch(A.fetch)
@@ -263,16 +266,41 @@ def resolve(name):
     o = adb(f"ping -c 1 -W 2 {name} 2>&1 | head -2", 20)
     m = re.search(r"PING \S+ \(([^)]+)\)", o)
     if m:
-        return "blocked" if m.group(1) in BAD_IPS else m.group(1)
-    return "blocked" if "unknown host" in o else "fail:" + o[:60]
+        if m.group(1) in BAD_IPS:
+            BLOCK_KINDS[m.group(1)] = BLOCK_KINDS.get(m.group(1), 0) + 1
+            return "blocked"
+        return m.group(1)
+    if "unknown host" in o:
+        BLOCK_KINDS["unknown host"] = BLOCK_KINDS.get("unknown host", 0) + 1
+        return "blocked"
+    return "fail:" + o[:60]
 
 
-POOL = list(ADS)
+BLOCK_KINDS = {}
+POOL = []
+
+
+def build_pool(listfile):
+    """the ADS names HaGeZi Pro blocks (a ||name^ rule for the name or a parent, no @@ exception)"""
+    blk, allow = set(), set()
+    for l in open(listfile, errors="replace"):
+        l = l.strip()
+        m = re.fullmatch(r"(@@)?\|\|([a-z0-9._-]+)\^", l)
+        if m:
+            (allow if m.group(1) else blk).add(m.group(2))
+    def hit(n, st):
+        parts = n.split(".")
+        return any(".".join(parts[i:]) in st for i in range(len(parts) - 1))
+    pool = [n for n in ADS if hit(n, blk) and not hit(n, allow)]
+    RES["ad_pool"] = {"blocked_by_list": pool, "not_in_list": [n for n in ADS if n not in pool]}
+    return pool
 
 
 def ads_blocked(k=3):
     """k fresh ad names; True if all are blocked, with the answers"""
-    names = [POOL.pop(0) for _ in range(min(k, len(POOL)))]
+    if len(POOL) < k:
+        POOL.extend(RES["ad_pool"]["blocked_by_list"])
+    names = [POOL.pop(0) for _ in range(k)]
     r = {n: resolve(n) for n in names}
     return all(v == "blocked" for v in r.values()) and bool(r), r
 
@@ -328,10 +356,11 @@ def shield(want_on):
     for i in range(40):
         f = focus()
         up = bool(vpn_up())
-        if up == want_on and not re.search(r"vpndialogs|GrantPermissions|permissioncontroller|RequestIgnoreBattery", f):
+        nodes = uidump()
+        tip = any(TIP in (n.get("text") or "") for n in nodes)
+        if up == want_on and not tip and not re.search(r"vpndialogs|GrantPermissions|permissioncontroller|RequestIgnoreBattery", f):
             log(f"VPN {'up' if up else 'down'} focus={f}")
             return True
-        nodes = uidump()
         log(f"UI shield {i} want_on={want_on} vpn={up} focus={f} texts={texts(nodes)[:16]}")
         if system_dialog(nodes, f):
             pass
@@ -361,8 +390,6 @@ def wait_blocked(to=480):
         log(f"ads blocked? {ok} {r}")
         if ok:
             return round(time.time() - t0, 1)
-        if not POOL:
-            POOL.extend(ADS)
         time.sleep(10)
     return None
 
@@ -476,6 +503,22 @@ for c in ("settings put system screen_off_timeout 2147483647", "svc power stayon
     adb(c)
 if not adb("su 0 id").startswith("uid=0"):
     finish("fail: no su on this image")
+t0 = time.time()
+while adb("getprop sys.boot_completed") != "1" and time.time() - t0 < 300:
+    time.sleep(3)
+log(f"boot completed after {time.time() - t0:.0f} s; broadcast idle: {adb('am wait-for-broadcast-idle', 300)[-80:]}")
+time.sleep(20)
+fs = sorted(f for f in os.listdir(A.dummies) if f.endswith(".apk"))[:A.dummy_n] if A.dummies and os.path.isdir(A.dummies) else []
+if fs:
+    t1 = time.time()
+    adb("rm -rf /data/local/tmp/dum && mkdir -p /data/local/tmp/dum")
+    for f in fs:
+        adbx(["push", os.path.join(A.dummies, f), "/data/local/tmp/dum/"], 60)
+    o = adb("n=0; f=0; for a in /data/local/tmp/dum/*.apk; do if pm install -r -t \"$a\" >/dev/null 2>&1; then n=$((n+1)); "
+            "else f=$((f+1)); fi; done; echo ok=$n fail=$f; rm -rf /data/local/tmp/dum", 1800)
+    RES["dummies"] = {"files": len(fs), "install": o[-60:], "user_pkgs": len(adb("pm list packages -3", 60).splitlines()),
+                      "secs": round(time.time() - t1, 1)}
+    log(f"dummies: {RES['dummies']}; broadcast idle: {adb('am wait-for-broadcast-idle', 300)[-80:]}")
 RES["device"] = {k: adb(f"getprop {p}") for k, p in (("release", "ro.build.version.release"), ("sdk", "ro.build.version.sdk"),
                                                       ("fingerprint", "ro.build.fingerprint"), ("hwui", "debug.hwui.renderer"),
                                                       ("egl", "ro.hardware.egl"), ("lowram", "ro.config.low_ram"))}
@@ -496,6 +539,8 @@ adb(f"dumpsys deviceidle whitelist +{PKG}")
 # "Ad protection": HaGeZi Pro, the list file the switch downloads and its entry in files/hosts.json
 meta = json.load(open(os.path.join(A.lists, "meta.json")))
 RES["list"] = meta
+POOL.extend(build_pool(os.path.join(A.lists, meta["file"])))
+log(f"ad pool: {RES['ad_pool']}")
 cfg = {"hosts": {"enabled": True, "automaticRefresh": False,
                  "items": [{"title": PRO_ABP, "location": PRO_ABP, "state": "DENY"}], "exceptions": []}}
 hj = os.path.join(OUT, "hosts.json"); json.dump(cfg, open(hj, "w"))
@@ -576,4 +621,5 @@ RES["checks"]["noui_blocked_after_s"] = wait_blocked(300)
 time.sleep(45)
 mm = measure("noui")
 RES["checks"]["noui_no_activity"] = mm.get("activities") == 0
+RES["checks"]["block_answer_kinds"] = BLOCK_KINDS
 finish("ok")

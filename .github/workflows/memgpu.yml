@@ -67,10 +67,10 @@ jobs:
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;30.0.16248370" "build-tools;37.0.0"
 
-      - name: Build the Play Store release APK
+      - name: Build the release APKs (Play Store measured, F-Droid only compiled)
         run: |
           chmod +x gradlew
-          ./gradlew assemblePlaystoreRelease
+          ./gradlew assemblePlaystoreRelease assembleFdroidRelease
           git log -1 --format='%H %s' | tee apk-commit.txt
           cp app/build/outputs/apk/playstore/release/app-playstore-release.apk athena-${{ matrix.variant }}.apk
           sha256sum athena-${{ matrix.variant }}.apk | tee -a apk-commit.txt
@@ -125,6 +125,9 @@ jobs:
 
       - run: mkdir -p "$OUT" && cp apk/apk-commit.txt "$OUT/"
 
+      - name: Dummy apps (a phone-like app list with icons)
+        run: python3 -I scripts/dummyapks.py --out "$RUNNER_TEMP/dummies" --n 100
+
       - name: Emulator run
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
         with:
@@ -138,7 +141,7 @@ jobs:
           emulator-boot-timeout: 900
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
           disable-animations: true
-          script: python3 -I scripts/memgpu.py --apk apk/athena-${{ matrix.variant }}.apk --variant ${{ matrix.variant }} --lists lists --out ${{ env.OUT }}
+          script: python3 -I scripts/memgpu.py --apk apk/athena-${{ matrix.variant }}.apk --variant ${{ matrix.variant }} --lists lists --dummies ${{ runner.temp }}/dummies --out ${{ env.OUT }}
 
       - name: Upload results
         if: always()
