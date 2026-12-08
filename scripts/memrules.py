@@ -23,7 +23,7 @@ PROPLUS = "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/
 CONFS = {"pro": [PRO], "proplus": [PRO, PROPLUS]}
 CLIENT = f"{PKG}/com.kin.athena.service.vpn.service.VpnConnectionClient"
 ACTIVITY = f"{PKG}/com.kin.athena.presentation.MainActivity"
-BLOCKED = ["pagead2.googlesyndication.com", "googleads.g.doubleclick.net", "app.adjust.com"]
+BLOCKED = ["pagead2.googlesyndication.com", "googleads.g.doubleclick.net", "securepubads.g.doubleclick.net"]
 CONTROL = ["www.google.com", "github.com"]
 
 
@@ -378,6 +378,14 @@ def wait_downloaded(urls, limit=240):
     return False
 
 
+def jump_time(hours):
+    """WorkManager skips a forced run of periodic work that is not due yet, so the clock goes forward past its period"""
+    now = int(re.findall(r"\d+", root("date +%s"))[0])
+    t = now + hours * 3600
+    root(f"settings put global auto_time 0; date @{t} >/dev/null 2>&1 || date $(date -d @{t} +%m%d%H%M%Y.%S)")
+    log(f"clock {now} -> {root('date +%s')} (wanted {t})")
+
+
 def block_downloads(u, on):
     op = "-I" if on else "-D"
     r = root(f"iptables {op} OUTPUT -m owner --uid-owner {u} -p tcp --dport 443 -j REJECT; "
@@ -394,6 +402,7 @@ def reload(conf, k, u):
         f = f"{DD}/files/{jenc(url)}"
         root(f"echo '! reload {k}' >> {f}")
     fix_owner()
+    jump_time(25)
     s = Sampler(f"reload-{conf}-{k}")
     time.sleep(1.5)
     r = root(f"cmd jobscheduler run -f {PKG} {job}", 30) if job is not None else "no job"
@@ -412,14 +421,18 @@ def run_mem():
     u = uid()
     for conf in ("pro", "proplus"):
         configure(conf)
-        s = Sampler(f"start-{conf}")
         start_vpn()
         t0 = time.time()
+        while time.time() - t0 < 20 and not pid():
+            time.sleep(0.2)
+        s = Sampler(f"start-{conf}")
         while time.time() - t0 < 60 and not vpn_up(u):
             time.sleep(2)
         RES.setdefault("vpn_up", {})[conf] = vpn_up(u)
-        wait_downloaded(CONFS[conf])
-        time.sleep(30)
+        # The first start schedules the auto-update, whose first run downloads the lists at once
+        if conf == "pro":
+            wait_downloaded(CONFS[conf])
+        time.sleep(45)
         RES.setdefault("start_peak", {})[conf] = s.end()
         log(f"START {conf}: {RES['start_peak'][conf]}")
         dns_check(f"on-{conf}")
