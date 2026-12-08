@@ -18,7 +18,7 @@ SINK = {"rst": "203.0.113.1", "drop": "203.0.113.2", "unreach": "203.0.113.3"}
 LK = threading.Lock()
 LF = open(LOG, "a")
 _ctl = {"m": 0, "c": {"mode": "pass", "names": []}}
-DYN = {"arm": None, "name": None}
+DYN = {"arm": None, "names": []}
 
 
 def ctl():
@@ -75,16 +75,23 @@ def handle(data, client, tcp):
         return None
     qn = str(q.q.qname).rstrip(".").lower(); qt = QTYPE.get(q.q.qtype, str(q.q.qtype))
     c = ctl(); mode = c.get("mode", "pass"); hit = match(qn, c.get("names", [])) if mode != "pass" else None
-    if mode != "pass" and "@firstgv" in c.get("names", []):
-        # the first media host (rrN---sn-....googlevideo.com) asked for after the driver armed it: blocked from then on
+    nm = c.get("names", [])
+    fg = [x for x in nm if x.startswith("@firstgv")]
+    if mode != "pass" and (fg or "@rhosts" in nm):
+        # '@firstgvN': the first N media hosts (rrN---sn-....googlevideo.com) asked for after the driver armed it are blocked
+        # from then on; '@rhosts': every fallback media host (rN---sn-..., one r)
+        n = int(fg[0][8:] or 1) if fg else 0
         with LK:
             if DYN["arm"] != c.get("arm"):
-                DYN["arm"] = c.get("arm"); DYN["name"] = None
-            if DYN["name"] is None and c.get("arm") and t >= c["arm"] and re.match(r"rr\d+---sn-[a-z0-9-]+\.googlevideo\.com$", qn):
-                DYN["name"] = qn
+                DYN["arm"] = c.get("arm"); DYN["names"] = []
+            if len(DYN["names"]) < n and c.get("arm") and t >= c["arm"] and qn not in DYN["names"] \
+                    and re.match(r"rr\d+---sn-[a-z0-9-]+\.googlevideo\.com$", qn):
+                DYN["names"].append(qn)
                 LF.write(json.dumps({"t": round(t, 3), "firstgv": qn, "arm": c.get("arm"), "tag": c.get("tag", "")}) + "\n")
-            if qn == DYN["name"]:
+            if qn in DYN["names"]:
                 hit = "@firstgv"
+        if "@rhosts" in nm and re.match(r"r\d+---sn-[a-z0-9-]+\.googlevideo\.com$", qn):
+            hit = "@rhosts"
     act = "pass"; ans = []
     out = None
     if hit:

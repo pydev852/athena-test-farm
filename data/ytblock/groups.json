@@ -65,5 +65,16 @@
  ],
  "firstgv": [
   "@firstgv"
+ ],
+ "firstgv_r": [
+  "@firstgv",
+  "@rhosts"
+ ],
+ "first2_r": [
+  "@firstgv2",
+  "@rhosts"
+ ],
+ "rhosts": [
+  "@rhosts"
  ]
 }

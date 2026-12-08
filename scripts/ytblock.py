@@ -254,7 +254,7 @@ def set_dns(mode, names, tag, arm=None):
 
 def arm_dns():
     """for '@firstgv': the next media host asked for is the one blocked"""
-    if "@firstgv" in (DNSCUR.get("names") or []):
+    if any(x.startswith("@firstgv") for x in (DNSCUR.get("names") or [])):
         set_dns(DNSCUR["mode"], DNSCUR["names"], DNSCUR["tag"], time.time())
 
 
