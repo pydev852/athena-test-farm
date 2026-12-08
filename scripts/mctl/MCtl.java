@@ -22,6 +22,12 @@ public class MCtl {
         Object at = Class.forName("android.app.ActivityThread").getMethod("systemMain").invoke(null);
         Context sys = (Context) at.getClass().getMethod("getSystemContext").invoke(at);
         Context ctx = new Shell(sys);
+        // app_process does not run the framework initializers that a zygote-forked app gets
+        try {
+            Class<?> msm = Class.forName("android.media.MediaServiceManager");
+            Class.forName("android.media.MediaFrameworkInitializer").getMethod("setMediaServiceManager", msm)
+                    .invoke(null, msm.getConstructor().newInstance());
+        } catch (Throwable t) { System.out.println("init: " + t); }
         MediaSessionManager m = (MediaSessionManager) ctx.getSystemService(Context.MEDIA_SESSION_SERVICE);
         List<MediaController> l = m.getActiveSessions(null);
         for (MediaController c : l) {
