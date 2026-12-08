@@ -1,11 +1,1 @@
-# popular monetised videos (ads expected when logged out); the last ones start late in long videos (mid-rolls)
-kJQP7kiw5Fk  # Luis Fonsi - Despacito
-JGwWNGJdvx8  # Ed Sheeran - Shape of You
-RgKAFK5djSk  # Wiz Khalifa - See You Again
-OPf0YbXqDm0  # Mark Ronson - Uptown Funk
-9bZkp7q19f0  # PSY - Gangnam Style
-CevxZvSJLk8  # Katy Perry - Roar
-hT_nvWreIhg  # OneRepublic - Counting Stars
-YQHsXMglC9A  # Adele - Hello
-0e3GPea1Tyg&t=600  # MrBeast - $456,000 Squid Game, from 10:00
-60ItHLz5WEA  # Alan Walker - Faded
+dQw4w9WgXcQ  # Rick Astley - the only popular video that plays from Azure runner IPs (others: bot wall, see 06-shizuku-adb.md)

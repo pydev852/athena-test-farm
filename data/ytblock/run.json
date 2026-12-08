@@ -1,1 +1,3 @@
-{"jobs": [{"id": "cal2", "conds": "base,athena:none"}, {"id": "cal3", "conds": "dns:nx:adall,athena:adall"}], "watch": 60}
+{"jobs": [{"id": "b1", "conds": "base,dns:nx:adall,athena:adall"},
+          {"id": "b2", "conds": "athena:adall,base,dns:nx:dclk"},
+          {"id": "b3", "conds": "dns:nx:adall,athena:none,base"}], "watch": 75, "reps": 2}

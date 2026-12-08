@@ -26,6 +26,7 @@ ap.add_argument("--dnsctl", required=True)
 ap.add_argument("--dnslog", required=True)
 ap.add_argument("--dnsport", default="5454")
 ap.add_argument("--watch", type=int, default=60)
+ap.add_argument("--reps", type=int, default=2)
 ap.add_argument("--cap", default="scripts/ytcap")
 A = ap.parse_args()
 
@@ -43,6 +44,8 @@ AD_ID = re.compile(r"(?:^|[/_])(ad|ads)(?:_|$)|skip|sponsor|advertis|instream|ad
                    r"ad_text|ad_title|ad_cta|player_overlay_ad|visit_advertiser", re.I)
 AD_TXT = re.compile(r"^(skip|skip ad|skip ads|sponsored|ad|visit advertiser|my ad center|why this ad\??|learn more)$|"
                     r"\bad \d+ of \d+\b|^ad ?[·•]|\bsponsored\b|skip ad", re.I)
+BOT_TXT = re.compile(r"confirm you.re not a bot|not a bot", re.I)
+ALWAYS_IDS = {"ad_details_container_layout", "ads_additional_view_container"}
 ERR_TXT = re.compile(r"something went wrong|an error occurred|tap to retry|playback error|you're offline|no connection|"
                      r"check your network|connect to the internet|try again|video unavailable|this video isn't available|"
                      r"content isn't available|sign in to confirm", re.I)
@@ -343,21 +346,23 @@ def watch(cdir, vi, vid, cond):
         s["img"] = shot_stats(png, jp)
         ids, raw = top_ids()
         vis = [i for i in ids if i[0] == "V" and i[2] > 0 and i[3] > 0]
-        s["ad_ids"] = sorted({i[1] for i in vis if AD_ID.search(i[1])})
+        s["ad_ids"] = sorted({i[1] for i in vis if AD_ID.search(i[1]) and i[1] not in ALWAYS_IDS})
         s["n_ids"] = len(ids)
         if k <= 2 or s["ad_ids"]:
             open(os.path.join(cdir, f"{tag}-{k:03d}-ids.txt"), "w").write(raw)
         s["media"] = media()
         if k == 3 and vi < 2:
             open(os.path.join(cdir, f"{tag}-media.txt"), "w").write(adb("dumpsys media_session", 20))
-        if k % 3 == 1:
+        if k % 2 == 1:
             nodes, ok = uidump(os.path.join(cdir, f"{tag}-{k:03d}-ui.xml"))
             txt = [(n.get("text") or n.get("content-desc") or "").strip() for n in nodes]
             txt = [x for x in txt if x]
             s["ui_ok"] = ok
             s["ad_txt"] = [x for x in txt if AD_TXT.search(x)][:8]
             s["err_txt"] = [x for x in txt if ERR_TXT.search(x)][:5]
-            s["ui_ids"] = sorted({n.get("resource-id", "").split("/")[-1] for n in nodes if AD_ID.search(n.get("resource-id", "").split("/")[-1] or "-")})[:20]
+            s["bot"] = any(BOT_TXT.search(x) for x in txt)
+            s["texts"] = txt[:40]
+            s["ui_ids"] = sorted({n.get("resource-id", "").split("/")[-1] for n in nodes if AD_ID.search(n.get("resource-id", "").split("/")[-1] or "-")} - ALWAYS_IDS)[:20]
         s["focus"] = focus()[-90:]
         if s["ad_ids"] or s.get("ad_txt") or s.get("ui_ids"):
             ad_last = time.time()
@@ -376,8 +381,11 @@ def watch(cdir, vi, vid, cond):
     r["errors"] = sorted({e for x in samples for e in x.get("err_txt", [])})
     r["black_samples"] = sum(1 for x in samples if x["img"].get("mean", 99) < 8 and x["img"].get("sd", 99) < 6)
     r["crash"] = p0 != p1
+    r["bot"] = sum(1 for x in samples if x.get("bot"))
+    r["ad_txt_all"] = sorted({e for x in samples for e in x.get("ad_txt", [])})[:12]
+    r["ad_ids_all"] = sorted({e for x in samples for e in x["ad_ids"]})[:12]
     log(f"{cond} {tag}: ad_first={r['ad_first']} ad_last={r['ad_last']} playing={r['playing_samples']}/{len(samples)} "
-        f"pos_max={r['pos_max']} black={r['black_samples']} err={r['errors']} cpu={r['cpu_s']} metas={sorted({x['media'].get('meta','')[:60] for x in samples})[:4]}")
+        f"pos_max={r['pos_max']} black={r['black_samples']} bot={r['bot']} adtxt={r['ad_txt_all']} adids={r['ad_ids_all']} err={r['errors']} cpu={r['cpu_s']} metas={sorted({x['media'].get('meta','')[:60] for x in samples})[:4]}")
     return r
 
 
@@ -391,13 +399,15 @@ def run_cond(cond, uid):
     root("pkill -INT ytcap; rm -f /data/local/tmp/cap.pcap")
     root("nohup /data/local/tmp/ytcap /data/local/tmp/cap.pcap 700 >/data/local/tmp/ytcap.log 2>&1 &")
     tstart = time.time()
-    yt_start(cdir)
     res = {"cond": cond, "desc": desc, "t_start": tstart, "videos": []}
-    for i, v in enumerate(VIDEOS):
-        try:
-            res["videos"].append(watch(cdir, i, v, cond))
-        except Exception as e:
-            log(f"watch error {v}: {e}")
+    for rp in range(A.reps):
+        yt_start(cdir)
+        for i, v in enumerate(VIDEOS):
+            try:
+                x = watch(cdir, rp * 10 + i, v, cond); x["rep"] = rp
+                res["videos"].append(x)
+            except Exception as e:
+                log(f"watch error {v}: {e}")
     # idle: home screen, does YouTube keep retrying?
     adb("input keyevent KEYCODE_HOME")
     ti = time.time(); p = pid(YT); c0 = cpu_ticks(p)
@@ -438,7 +448,8 @@ def main():
     adbx(["push", A.cap, "/data/local/tmp/ytcap"]); root("chmod 755 /data/local/tmp/ytcap")
     log("links " + adb("ip -o link | cut -c1-80"))
     SUM["links"] = adb("ip -o link")
-    log("install yt: " + adbx(["install", "-r", "-g", A.yt], 600)[-200:])
+    drop_system_yt()
+    log("install yt: " + adbx(["install", "-r", "-g", A.yt], 600)[-300:])
     uid = pkg_uid(YT)
     log(f"yt uid {uid} version " + adb(f"dumpsys package {YT} | grep -m2 -E 'versionName|versionCode'"))
     SUM["yt"] = adb(f"dumpsys package {YT} | grep -m2 -E 'versionName|versionCode'")
@@ -449,7 +460,7 @@ def main():
     set_dns("zero", ["ytblock-probe.example.com"], "probe")
     pr = adb("ping -c1 -W3 ytblock-probe.example.com 2>&1 | head -2; ping -c1 -W3 www.youtube.com | head -2")
     log("dns probe: " + pr)
-    SUM["dns_probe_ok"] = "(0.0.0.0)" in pr
+    SUM["dns_probe_ok"] = "(0.0.0.0)" in pr or "(127.0.0.1)" in pr
     set_dns("pass", [], "")
     for c in A.conds.split(","):
         try:
@@ -494,6 +505,24 @@ def ath_put(rel, local):
     dd = f"/data/data/{ATH}"
     own = root(f"stat -c %u:%g {dd}")
     return root(f"cp {tmp} {dd}/{rel} && chown {own} {dd}/{rel} && chmod 660 {dd}/{rel} && restorecon {dd}/{rel}; rm -f {tmp}; ls -lnZ {dd}/{rel}")
+
+
+def drop_system_yt():
+    """the image's own YouTube (old system app, other signature) hidden under a tmpfs + framework restart (from yt-timing)"""
+    path = adb(f"pm path {YT}").replace("package:", "").strip()
+    log(f"system YouTube at {path!r}")
+    if not path.startswith(("/system", "/product", "/vendor", "/system_ext")):
+        return
+    d = os.path.dirname(path.splitlines()[0])
+    log("hide: " + root(f"mount -t tmpfs tmpfs {d} && ls -la {d}; stop; sleep 2; start", 60))
+    t = time.time(); time.sleep(10)
+    while time.time() - t < 240:
+        if adb("pm path android", 10).startswith("package:") and "mCurrentFocus" in focus():
+            break
+        time.sleep(3)
+    time.sleep(10)
+    log(f"framework back after {time.time() - t:.0f}s, YouTube now: {adb(f'pm path {YT}')!r}")
+    adb("input keyevent KEYCODE_WAKEUP; wm dismiss-keyguard; svc power stayon true")
 
 
 def athena_setup():
