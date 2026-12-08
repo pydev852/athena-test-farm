@@ -219,7 +219,9 @@ def search_long(q):
 
 def load_videos():
     vs = []
-    for l in open(A.videos):
+    base = os.path.basename(A.videos)
+    lines = [base[7:].replace("~", " ")] if base.startswith("inline-") else open(A.videos)
+    for l in lines:
         l = l.split("#", 1)[0].strip()
         if not l:
             continue
@@ -395,6 +397,14 @@ if adb("id").startswith("uid=0") or "restarting" in adbx(["root"], 30) or adb("i
         for c in ("svc power stayon true", "input keyevent KEYCODE_WAKEUP", "wm dismiss-keyguard"):
             adb(c)
         log("after framework restart: " + adb(f"pm path {YT} 2>&1 | head -2"))
+if A.mode == "athena":
+    # Athena's run needs no root: adb root was only for swapping the image's YouTube
+    log("unroot: " + adbx(["unroot"], 30)); time.sleep(4); adbx(["wait-for-device"], 60)
+    for _ in range(30):
+        if adb("getprop sys.boot_completed") == "1":
+            break
+        time.sleep(2)
+    INFO["adb_id_after_unroot"] = adb("id")
 o = adbx(["install", "-r", "-g", "apk/yt.apk"], 600)
 log(f"yt install: {o[-200:]}")
 INFO["yt_version"] = adb(f"dumpsys package {YT} 2>/dev/null | grep -m1 versionName")
@@ -409,10 +419,11 @@ if A.mode == "athena":
         finish("fail: athena install")
     APKG = pk[0]; AUID = pkg_uid(APKG)
     INFO["athena"] = {"pkg": APKG, "uid": AUID, "ver": adb(f"dumpsys package {APKG} | grep -m1 versionName")}
-    if A.extra:
-        # debug TestControl broadcasts given in --extra, ';'-separated, sent before the VPN starts
-        for b in A.extra.split(";"):
-            log(f"extra: {b} -> {adb(b.replace('PKG', APKG), 30)}")
+    for tok in A.extra.split(","):
+        if tok.startswith("policy="):
+            pol = tok[7:].replace(":", " ")
+            INFO["policy"] = pol
+            log(f"policy {pol}: " + adb(f"run-as {APKG} sh -c 'mkdir -p files && echo \"{pol}\" > files/ytgate.txt && cat files/ytgate.txt'", 30))
     ok = start_athena(APKG, AUID)
     INFO["athena_vpn"] = ok
     if not ok:

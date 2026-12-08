@@ -34,7 +34,9 @@ jobs:
               tgt = c.get("target", "google_apis")
               inc.append({"mode": mode, "api": api, "target": tgt, "videos": vids, "tag": c.get("tag", ""),
                           "extra": c.get("extra", ""), "id": c["id"]})
-          assert 0 < len(inc) <= 3, inc
+              if vids.startswith("v:"):
+                  inc[-1]["videos"] = "inline-" + vids[2:].replace(" ", "~")
+          assert 0 < len(inc) <= 30, inc
           print("matrix=" + json.dumps({"include": inc}))
           PY
           cat "$GITHUB_OUTPUT"
