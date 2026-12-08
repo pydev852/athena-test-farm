@@ -1,8 +1,8 @@
 {
- "builds": {"before": "b6c933432e4d6c67aedda5128f70bd9bef71c8ce",
-            "icons": "251e8fe4eda18ad68edcdd493ae871384f698665",
+ "builds": {"icons": "251e8fe4eda18ad68edcdd493ae871384f698665",
             "after": "e650f739be5907cd46474f6973dd47b3f3707224"},
  "apis": [36],
- "reps": 3,
- "max_parallel": 5, "try": 5
+ "reps": 1,
+ "max_parallel": 2,
+ "try": 6
 }
