@@ -2,9 +2,9 @@
  "apk_url": "https://data.winudf.com/APK/Y29tLmdvb2dsZS5hbmRyb2lkLnlvdXR1YmVfMTU2MTMxOTU3Nl8zNDM0NmE4ZA?_p=Y29tLmdvb2dsZS5hbmRyb2lkLnlvdXR1YmU%3D&filename=YouTube_21.49.124_APKPure.apk&full_size=217753961&is_hot=true&k=62bcf317d9ea8a80876f32b1de698c406b19da2c&package_name=com.google.android.youtube&source=web&token=1796683564-9c47883620-0-e5644e71a2b13f7c546443e045956134",
  "max_parallel": 3,
  "configs": [
-  "base|35|1|thr|300||",
-  "base|35|1|nov|300||",
-  "athena:gvkillfb|35|1|pre1|90|ytt-proto-622030c|"
+  "base|35|1|desp|60||",
+  "base|35|1|glit|420||",
+  "base|35|1|gang|60||"
  ],
  "sets": {
   "music": "dQw4w9WgXcQ,kJQP7kiw5Fk,JGwWNGJdvx8,9bZkp7q19f0,OPf0YbXqDm0,RgKAFK5djSk,hT_nvWreIhg,CevxZvSJLk8,60ItHLz5WEA,YQHsXMglC9A",
@@ -17,7 +17,10 @@
   "longA0": "L_Guz73e6fw",
   "mb0": "0e3GPea1Tyg",
   "thr": "sOnqjkJTMaA",
-  "nov": "8SbUC-UaAxE"
+  "nov": "8SbUC-UaAxE",
+  "desp": "kJQP7kiw5Fk",
+  "glit": "xoxhDk-hwuo",
+  "gang": "9bZkp7q19f0"
  },
  "athena_confs": {
   "log": "uid=$UID\nlog=1\n",
