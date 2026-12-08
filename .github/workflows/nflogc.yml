@@ -23,6 +23,7 @@ jobs:
       diff: ${{ steps.m.outputs.diff }}
       e2e: ${{ steps.m.outputs.e2e }}
       apk_run: ${{ steps.m.outputs.apk_run }}
+      builds: ${{ steps.m.outputs.builds }}
       max_parallel: ${{ steps.m.outputs.max_parallel }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -32,8 +33,14 @@ jobs:
           import json
           run = json.load(open("data/nflog-c/run.json"))
           print("apk_run=" + str(run.get("apk_run", "")))
+          # "c-nogo": the patched source built with every go binary hidden, to show the build needs no Go
+          print("builds=" + json.dumps(run.get("builds", [] if run.get("apk_run") else ["go", "c"])))
           print("max_parallel=" + str(min(12, int(run.get("max_parallel", 8)))))
-          d = [{"api": a, "id": f"diff-api{a}"} for a in run.get("diff", [])]
+          d = []
+          for a in run.get("diff", []):  # "api" or "api|cores"
+              api, _, cores = str(a).partition("|")
+              cores = cores or "1"
+              d.append({"api": api, "cores": cores, "id": f"diff-api{api}-c{cores}"})
           e = []
           for c in run.get("e2e", []):
               build, api, abi = c.split("|")
@@ -45,14 +52,14 @@ jobs:
 
   build:
     needs: setup
-    if: needs.setup.outputs.apk_run == ''
+    if: needs.setup.outputs.builds != '[]'
     name: build-${{ matrix.name }}
     runs-on: ubuntu-latest
     timeout-minutes: 75
     strategy:
       fail-fast: false
       matrix:
-        name: [go, c]
+        name: ${{ fromJSON(needs.setup.outputs.builds) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -67,7 +74,7 @@ jobs:
           submodules: true
 
       - name: Apply the C helper patch
-        if: matrix.name == 'c'
+        if: matrix.name != 'go'
         working-directory: athena
         run: |
           git -c user.name=farm -c user.email=farm@localhost am ../farm/data/nflog-c/athena.patch
@@ -91,6 +98,12 @@ jobs:
         run: |
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;30.0.16248370" "build-tools;37.0.0"
+
+      - name: Hide Go
+        if: matrix.name == 'c-nogo'
+        run: |
+          for g in $(which -a go) /usr/local/go/bin/go /opt/hostedtoolcache/go/*/x64/bin/go; do [ -e "$g" ] && sudo mv "$g" "$g.hidden" && echo "hid $g"; done
+          ! command -v go && echo "go: not found"
 
       - name: Build release APKs (fdroid, playstore)
         working-directory: athena
@@ -143,6 +156,7 @@ jobs:
       matrix: ${{ fromJSON(needs.setup.outputs.diff) }}
     env:
       OUT: out/${{ matrix.id }}
+      FARM_EMU_CORES: ${{ matrix.cores }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -186,7 +200,7 @@ jobs:
       - name: Differential test
         if: steps.boot.outputs.booted == '1'
         timeout-minutes: 40
-        run: python3 -I scripts/nflogc/diff.py --bins bins --dumps dumps --load load.bin --out "$OUT"
+        run: python3 -I scripts/nflogc/diff.py --bins bins --dumps dumps --load load.bin --out "$OUT" --pace 20
 
       - name: Stop emulator
         if: always()

@@ -20,6 +20,7 @@ ap.add_argument("--bins", required=True)
 ap.add_argument("--dumps", required=True)
 ap.add_argument("--load", default="")
 ap.add_argument("--out", required=True)
+ap.add_argument("--pace", default="20")
 A = ap.parse_args()
 OUT = os.path.abspath(A.out); os.makedirs(OUT, exist_ok=True)
 D = "/data/local/tmp/nf"
@@ -74,6 +75,14 @@ for f in sorted(os.listdir(A.dumps)):
     push(os.path.join(A.dumps, f), D + "/" + f)
 if A.load:
     push(A.load, D + "/load.bin")
+# marker packets (UDP 198.51.100.1:1 -> 198.51.100.250:1 / :2): the comparison runs from the first to the second,
+# so the helpers' different start times and the load phase stay out of it
+import struct
+for i, n in ((1, "mark-start"), (2, "mark-end")):
+    p = struct.pack(">BBHHHBBH4s4s", 0x45, 0, 29, 0, 0, 64, 17, 0, bytes([198, 51, 100, 1]), bytes([198, 51, 100, 250])) + \
+        struct.pack(">HHHH", i, i, 9, 0) + b"m"
+    open(os.path.join(OUT, n + ".bin"), "wb").write(struct.pack(">BH", 4, len(p)) + p)
+    push(os.path.join(OUT, n + ".bin"), f"{D}/{n}.bin")
 root(f"chmod 755 {D}/*")
 start = f"""#!/system/bin/sh
 # start.sh <name> <binary> <group>: the helper as NflogManager runs it; its exit status goes to <name>.exit
@@ -145,14 +154,17 @@ def phase(name, cmd, to=900):
     log(f"PHASE {name} {dt} s: {o[-160:]!r} cpu ticks {rec['cpu_ticks']}")
 
 
+time.sleep(2)
+root(f"{D}/replay {D}/mark-start.bin nf9 1"); time.sleep(1.5)
 dumps = sorted(f for f in os.listdir(A.dumps) if f.endswith(".bin"))
 for f in dumps:
-    phase(f"replay {f}", f"{D}/replay {D}/{f} nf9 40")
+    phase(f"replay {f}", f"{D}/replay {D}/{f} nf9 {A.pace}")
 phase("uids", f"{D}/uidtraffic 198.51.100.7 2001:db8:9::7 6 0 1000 1051 2000 10050 10123 99999 1010123")
 phase("system", "ping -c 3 -W 2 10.0.2.2; ping -c 2 -W 2 example.com; ping -c 2 -W 2 8.8.8.8; "
                 "su 2000 ping -c 2 -W 2 10.0.2.2; "
                 f"for u in 10061 10123; do su $u,$u,3003 {D}/netprobe tcp 10.0.2.2 8080; done; "
                 f"su 1000,1000,3003 {D}/netprobe dns 10.0.2.3 example.com; sleep 2", 120)
+root(f"{D}/replay {D}/mark-end.bin nf9 1"); time.sleep(3)
 # the strict comparison is on everything before the load phase (under load a helper may lose packets to ENOBUFS)
 snap = {n: root(f"cp {D}/{n}.out {D}/{n}.pre; wc -l < {D}/{n}.pre") for n, _ in HELPERS}
 log(f"lines before load: {snap}")
@@ -200,14 +212,14 @@ root("ip link del nf9")
 
 
 def compare(a, b, ext, strict):
-    r = subprocess.run([sys.executable, "-I", os.path.join(HERE, "cmp.py"), os.path.join(OUT, f"{a}.{ext}"), os.path.join(OUT, f"{b}.{ext}")],
-                       capture_output=True, text=True)
+    r = subprocess.run([sys.executable, "-I", os.path.join(HERE, "cmp.py"), os.path.join(OUT, f"{a}.{ext}"), os.path.join(OUT, f"{b}.{ext}"),
+                        "--marker", "DIP:198.51.100.250 DPT:1"] + (["--end-marker", "DIP:198.51.100.250 DPT:2"] if ext == "pre" else []), capture_output=True, text=True)
     open(os.path.join(OUT, f"cmp-{ext}-{a}-vs-{b}.txt"), "w").write(r.stdout + r.stderr)
     last = (r.stdout.strip().splitlines() or ["?"])[-1]
     S["compare"][f"{ext}: {a} vs {b}"] = last
     m = re.search(r"differing=(\d+)", last)
     if strict:
-        check(f"{a} and {b} print the same lines (before the load phase)", m and m.group(1) == "0", last)
+        check(f"{a} and {b} print the same lines (between the markers)", m and m.group(1) == "0", last)
 
 
 names = [n for n, _ in HELPERS]
