@@ -2,5 +2,5 @@
  "builds": {"before": "b6c933432e4d6c67aedda5128f70bd9bef71c8ce", "after": "45266cfc6002c19a5056b05505225e4ec8196bf8"},
  "apis": [33],
  "reps": 1,
- "max_parallel": 6, "try": 2
+ "max_parallel": 6, "try": 3
 }

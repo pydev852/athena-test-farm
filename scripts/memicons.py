@@ -454,7 +454,9 @@ rules = None
 while PROBE_UID and time.time() - t_vpn < 300:
     d = dns_check(PROBE_UID)
     blocked = lambda v: v == "unknown host" or v in ("0.0.0.0", "127.0.0.1")
-    if blocked(d["pagead2.googlesyndication.com"]) and blocked(d["ads.pubmatic.com"]) and not blocked(d["example.com"]) and re.match(r"^[\d.]+$", d["example.com"]):
+    # toybox ping resolves before it opens its socket: "unknown host" = no answer, anything else (an address, or the app
+    # uid's "socket: Operation not permitted") = resolved
+    if blocked(d["pagead2.googlesyndication.com"]) and blocked(d["ads.pubmatic.com"]) and not blocked(d["example.com"]):
         rules = d; break
     time.sleep(10)
 RES["rules_loaded"] = rules
