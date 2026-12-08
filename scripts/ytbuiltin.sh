@@ -108,6 +108,21 @@ run_case K-share-nolink 8 -a android.intent.action.SEND -t text/plain --es andro
 # Upper-case link
 run_case L-share-upper 30 -a android.intent.action.SEND -t text/plain --es android.intent.extra.TEXT "'look HTTPS://YOUTU.BE/dQw4w9WgXcQ'" -n $ACT
 
+# A third-party app (org.farm.ctltest, Media3 MediaController) tries to connect to the playback session: must be rejected
+CTL=$(ls "$(dirname "$APK")"/ctl/*.apk 2>/dev/null | head -1)
+if [ -n "$CTL" ] && [ "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" -ge 28 ]; then
+	adb install -r "$CTL" > "$OUT/ctl-install.txt" 2>&1
+	adb shell am force-stop $PKG; adb logcat -c
+	log "case M-foreign-controller"
+	adb shell am start -W -a android.intent.action.VIEW -d "'$V1'" -n $ACT > /dev/null 2>&1
+	sleep 20
+	adb shell am start -W -n org.farm.ctltest/.Main > /dev/null 2>&1
+	sleep 10; shot M-after
+	adb logcat -d -v time -s AthenaYT:V CTLTEST:V > "$OUT/M-log.txt"
+	grep -E "controller |CTLTEST" "$OUT/M-log.txt" | sed 's/^/    /' | cut -c1-200 | tee -a "$OUT/steps.txt"
+	log "  Athena still playing: $(grep -o 'progress pos=[0-9]* .*playing=[a-z]*' "$OUT/M-log.txt" | tail -1)"
+fi
+
 # SponsorBlock: a video with a community sponsor segment at 14-21 s
 run_case G-sponsor 40 -a android.intent.action.VIEW -d "'https://www.youtube.com/watch?v=_ttEO6gzXC8'" -n $ACT
 grep -E "sponsorblock" "$OUT/G-sponsor-log.txt" | sed 's/^/    /' | tee -a "$OUT/steps.txt"

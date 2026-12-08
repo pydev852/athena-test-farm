@@ -68,6 +68,8 @@ jobs:
           mkdir -p apk "$OUT"
           gh release download "${{ matrix.tag }}" -R "$GITHUB_REPOSITORY" -p '*.apk' -D apk
           mv apk/*.apk apk/app.apk
+          # Third-party MediaController test app (scripts/ytbuiltin.sh case M), if the release exists
+          gh release download ytbuiltin-ctltest -R "$GITHUB_REPOSITORY" -p '*.apk' -D apk/ctl 2>/dev/null || true
           sha256sum apk/app.apk | tee "$OUT/apk.sha256"
       - name: Boot emulator
         id: boot
