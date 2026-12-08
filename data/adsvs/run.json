@@ -27,5 +27,5 @@
  ],
  "probe_tag": "adprobe-vs2",
  "max_parallel": 8,
- "note": "loop 2 (full matrix, API 33 and 36)"
+ "note": "loop 3 (full matrix, API 33 and 36)"
 }
