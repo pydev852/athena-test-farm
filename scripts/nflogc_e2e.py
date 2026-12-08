@@ -1860,11 +1860,13 @@ def sc_nflog():
     INFO["nflog_procs"] = procs
     pidfile = root(f"cat /data/data/{PKG}/files/nflog.pid 2>&1")
     INFO["nflog_pidfile"] = pidfile
-    ok = len(procs) == 1 and procs[0][0] == "root" and procs[0][1] == pidfile.strip() and \
-        re.search(r"/lib/[^/]+/libnflog\.so -group 58 -pidfile \S+/files/nflog\.pid$", procs[0][3] or "")
-    check("on", "one nflog helper, root, -group 58 -pidfile files/nflog.pid, pid file = its pid", ok,
-          f"procs={procs} pidfile={pidfile}", expect="NflogManager's command line")
-    pid = procs[0][1] if procs else ""
+    helpers = [p for p in procs if p[0] == "root"]  # the others: the app's su client (farmsu) holding the pipes
+    pid = helpers[0][1] if len(helpers) == 1 else ""
+    cmdline = root(f"tr '\\000' ' ' < /proc/{pid}/cmdline") if pid else ""
+    INFO["nflog_cmdline"] = cmdline
+    ok = pid and pid == pidfile.strip() and re.search(rf"{re.escape(PKG)}.*/lib/[^/]+/libnflog\.so -group 58 -pidfile \S+/files/nflog\.pid", cmdline)
+    check("on", "one nflog helper as root, cmdline as killOwn matches it, pid file = its pid", ok,
+          f"helpers={helpers} pidfile={pidfile} cmdline={cmdline}", expect="NflogManager's command line")
     s0 = nflog_stats(pid) if pid else {}
     # a second probe round once the helper surely runs; its rows are the ones checked
     t_ms = int(adb("date +%s%3N") or 0) - 1000

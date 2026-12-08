@@ -78,7 +78,7 @@ root(f"chmod 755 {D}/*")
 start = f"""#!/system/bin/sh
 # start.sh <name> <binary> <group>: the helper as NflogManager runs it; its exit status goes to <name>.exit
 cd {D}
-nohup sh -c '{D}/$2 -group $3 -pidfile {D}/pid/$1.pid > {D}/$1.out 2>&1; echo $? > {D}/$1.exit' > /dev/null 2>&1 &
+nohup sh -c "{D}/$2 -group $3 -pidfile {D}/pid/$1.pid > {D}/$1.out 2>&1; echo \\$? > {D}/$1.exit" > /dev/null 2>&1 &
 """
 open(os.path.join(OUT, "start.sh"), "w").write(start); push(os.path.join(OUT, "start.sh"), D + "/start.sh")
 
@@ -211,7 +211,8 @@ def compare(a, b, ext, strict):
 
 
 names = [n for n, _ in HELPERS]
-for a, b in (("go-x86_64", "c-x86_64"), ("go-arm64", "c-arm64"), ("c-x86_64", "c-arm64"), ("go-x86_64", "go-arm64")):
+for a, b in (("go-x86_64", "c-x86_64"), ("go-arm64", "c-arm64"), ("go-x86_64", "c-arm64"), ("c-x86_64", "c-arm64"),
+             ("go-x86_64", "go-arm64")):
     if a in names and b in names:
         compare(a, b, "pre", True)
         compare(a, b, "out", False)

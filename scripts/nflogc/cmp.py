@@ -1,18 +1,19 @@
 #!/usr/bin/env python3
 """cmp.py GO_OUT C_OUT: Go vs C helper output. TIME:<ms> is compared apart (max |delta| reported); the
-"Process ID" line is not compared; Go's shutdown race line ("... use of closed file" at the very end) is counted
+"Process ID" line is not compared; Go's shutdown race line ("... use of closed file" or "... i/o timeout" at the very end) is counted
 apart. Differences are shown as aligned hunks."""
 import difflib, re, sys
 TIME = re.compile(rb"TIME:(-?\d+)")
 PID = re.compile(rb"^Process ID \(PID\): \d+$")
-RACE = b"ERR Received error on hook: netlink receive: use of closed file"
+RACE = (b"ERR Received error on hook: netlink receive: use of closed file",
+        b"ERR Received error on hook: netlink receive: i/o timeout")
 def load(p):
     lines = open(p, "rb").read().split(b"\n")
     if lines and lines[-1] == b"": lines.pop()
     return lines
 g, c = load(sys.argv[1]), load(sys.argv[2])
 race = 0
-while g and g[-1] == RACE:
+while g and g[-1] in RACE:
     g.pop(); race += 1
 gp = [l for l in g if not PID.match(l)]; cp = [l for l in c if not PID.match(l)]
 ng = [TIME.sub(b"TIME:*", l) for l in gp]; nc = [TIME.sub(b"TIME:*", l) for l in cp]
