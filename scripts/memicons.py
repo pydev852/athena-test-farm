@@ -251,14 +251,14 @@ def start_vpn_athena(uid):
         log(f"UI {i} focus={f} fg={fg} vpn={up} texts={[n.get('text') or n.get('content-desc') for n in nodes if n.get('text') or n.get('content-desc')][:20]}")
         if system_dialog(nodes, f, fg):
             pass
-        elif PKG in f and any("Disable Firewall" in (n.get("text") or "") for n in nodes):
+        elif (PKG in f or fg == PKG) and any("Disable Firewall" in (n.get("text") or "") for n in nodes):
             n, t = find(nodes, ["Cancel"])
             if n: tap(PKG, n, "keep firewall on: Cancel", fg)
-        elif PKG in f and not up and shield_taps >= 2 and relaunches < 3:
+        elif (PKG in f or fg == PKG) and not up and shield_taps >= 2 and relaunches < 3:
             relaunches += 1; shield_taps = 0
             log(f"shield taps had no effect: relaunch #{relaunches}")
             adb(f"am start -W -n {PKG}/{ACT}", 60); time.sleep(5)
-        elif PKG in f:
+        elif PKG in f or fg == PKG:
             n, t = find(nodes, ["Use VPN", "Allow", "Continue", "Next", "Get started", "Get Started", "Accept", "I agree", "Agree",
                                 "Got it", "OK", "Done", "Skip", "Start", "Enable"])
             if n:
@@ -386,6 +386,21 @@ RES["apps_install_s"] = round(time.time() - t0)
 RES["user_packages"] = len(adb("pm list packages -3").splitlines())
 log(f"installed {len(ok)}/{len(apps)} apps in {RES['apps_install_s']} s; user packages {RES['user_packages']}")
 PROBE_UID = pkg_uid(ok[0]) if ok else None
+# the DNS checks run as this app's uid: an app in use (Android blocks the network of never-started background apps)
+if ok:
+    for c in (f"am set-standby-bucket {ok[0]} active", f"cmd netpolicy add restrict-background-whitelist {PROBE_UID}",
+              f"cmd package set-stopped-state {ok[0]} false", f"am set-inactive {ok[0]} false", f"dumpsys deviceidle whitelist +{ok[0]}"):
+        log(f"{c}: {adb(c)[-120:]}")
+# the launcher is busy (ANR) after so many installs: restart it and let it settle
+time.sleep(20)
+adb("am force-stop com.google.android.apps.nexuslauncher")
+adb("input keyevent KEYCODE_HOME")
+time.sleep(20)
+for _ in range(3):
+    n, _t = find(uidump(), ["Wait"])
+    if not n:
+        break
+    x1, y1, x2, y2 = n["b"]; adb(f"input tap {(x1 + x2) // 2} {(y1 + y2) // 2}"); log("TAP Wait on an ANR dialog"); time.sleep(5)
 
 # ---- Athena ----
 o = adbx(["install", "-r", "-g", A.apk], 300)
@@ -434,16 +449,19 @@ if not RES["vpn_started"]:
     shot("vpn-fail")
     finish("fail: VPN not started")
 
+# release builds log no "Domain rules loaded": the list is in once its ad names stop resolving through the VPN
 rules = None
-while time.time() - t_vpn < 300:
-    m = re.findall(r"Domain rules loaded: (\d+) total", open(LOGF, errors="replace").read())
-    if m and int(m[-1]) > 100000:
-        rules = int(m[-1]); break
-    time.sleep(5)
+while PROBE_UID and time.time() - t_vpn < 300:
+    d = dns_check(PROBE_UID)
+    blocked = lambda v: v == "unknown host" or v in ("0.0.0.0", "127.0.0.1")
+    if blocked(d["pagead2.googlesyndication.com"]) and blocked(d["ads.pubmatic.com"]) and not blocked(d["example.com"]) and re.match(r"^[\d.]+$", d["example.com"]):
+        rules = d; break
+    time.sleep(10)
 RES["rules_loaded"] = rules
 RES["rules_loaded_s"] = round(time.time() - t_vpn, 1)
 log(f"rules loaded {rules} after {RES['rules_loaded_s']} s")
 if not rules:
+    shot("rules-fail")
     finish("fail: rules not loaded")
 time.sleep(20)
 
