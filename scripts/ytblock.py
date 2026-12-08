@@ -243,9 +243,19 @@ def base_net():
     log("iptables:\n" + root("iptables -w -S OUTPUT; iptables -w -S ytsink; iptables -w -t nat -S OUTPUT"))
 
 
-def set_dns(mode, names, tag):
+DNSCUR = {}
+
+
+def set_dns(mode, names, tag, arm=None):
     tmp = A.dnsctl + ".tmp"
-    json.dump({"mode": mode, "names": names, "tag": tag}, open(tmp, "w")); os.replace(tmp, A.dnsctl)
+    DNSCUR.update(mode=mode, names=names, tag=tag, arm=arm)
+    json.dump({"mode": mode, "names": names, "tag": tag, "arm": arm}, open(tmp, "w")); os.replace(tmp, A.dnsctl)
+
+
+def arm_dns():
+    """for '@firstgv': the next media host asked for is the one blocked"""
+    if "@firstgv" in (DNSCUR.get("names") or []):
+        set_dns(DNSCUR["mode"], DNSCUR["names"], DNSCUR["tag"], time.time())
 
 
 def counters():
@@ -334,6 +344,7 @@ def watch(cdir, vi, vid, cond):
     tag = f"v{vi:02d}"
     p0 = pid(YT); c0 = cpu_ticks(p0)
     t0 = time.time()
+    arm_dns()
     o = adb(f"am start -W -a android.intent.action.VIEW -d {shlex.quote(url)} -p {YT}", 40)
     time.sleep(1.5)
     f = focus()
@@ -383,7 +394,7 @@ def watch(cdir, vi, vid, cond):
         s["focus"] = focus()[-90:]
         if s["ad_ids"] or s.get("ad_txt") or s.get("ui_ids"):
             ad_last = time.time()
-        if s.get("prog") and s["prog"][1] >= 120 and s["prog"][0] >= 40 and now - t0 > 30:
+        if s.get("prog") and s["prog"][1] >= 120 and s["prog"][0] >= 40 and now - t0 > 30 and not (s["ad_ids"] or s.get("ad_txt")):
             samples.append(s); break
         samples.append(s)
         time.sleep(0.5)

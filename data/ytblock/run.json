@@ -1,1 +1,1 @@
-{"jobs": [{"id": "c1", "conds": "athena:adall,athena:ytweb,athena:adnet"}, {"id": "c2", "conds": "dns:nx:ytweb,dns:rst:adall,dns:drop:adall"}, {"id": "c3", "conds": "dns:zero:adall,dns:nx:allbut,quic:drop+dns:nx:adall"}], "watch": 75, "reps": 2}
+{"jobs": [{"id": "d1", "conds": "dns:nx:firstgv,dns:rst:firstgv,base"}, {"id": "d2", "conds": "dns:drop:firstgv,dns:nx:firstgv,base"}, {"id": "d3", "conds": "athena:adall+dns:rst:firstgv,dns:unreach:firstgv,dns:nx:adall"}], "watch": 75, "reps": 2}

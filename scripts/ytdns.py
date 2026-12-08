@@ -9,7 +9,7 @@ modes: pass | nx (NXDOMAIN) | nodata (NOERROR, no records) | zero (0.0.0.0 / ::)
        unreach (A 203.0.113.3, the guest answers ICMP host unreachable)
        In rst/drop/unreach AAAA and HTTPS queries get NOERROR without records, so the client takes the IPv4 sinkhole.
 """
-import json, os, socket, socketserver, struct, sys, threading, time
+import json, os, re, socket, socketserver, struct, sys, threading, time
 from dnslib import DNSRecord, RR, QTYPE, RCODE, A, AAAA
 
 PORT = int(sys.argv[1]); CTL = sys.argv[2]; LOG = sys.argv[3]
@@ -18,6 +18,7 @@ SINK = {"rst": "203.0.113.1", "drop": "203.0.113.2", "unreach": "203.0.113.3"}
 LK = threading.Lock()
 LF = open(LOG, "a")
 _ctl = {"m": 0, "c": {"mode": "pass", "names": []}}
+DYN = {"arm": None, "name": None}
 
 
 def ctl():
@@ -74,6 +75,16 @@ def handle(data, client, tcp):
         return None
     qn = str(q.q.qname).rstrip(".").lower(); qt = QTYPE.get(q.q.qtype, str(q.q.qtype))
     c = ctl(); mode = c.get("mode", "pass"); hit = match(qn, c.get("names", [])) if mode != "pass" else None
+    if mode != "pass" and "@firstgv" in c.get("names", []):
+        # the first media host (rrN---sn-....googlevideo.com) asked for after the driver armed it: blocked from then on
+        with LK:
+            if DYN["arm"] != c.get("arm"):
+                DYN["arm"] = c.get("arm"); DYN["name"] = None
+            if DYN["name"] is None and c.get("arm") and t >= c["arm"] and re.match(r"rr\d+---sn-[a-z0-9-]+\.googlevideo\.com$", qn):
+                DYN["name"] = qn
+                LF.write(json.dumps({"t": round(t, 3), "firstgv": qn, "arm": c.get("arm"), "tag": c.get("tag", "")}) + "\n")
+            if qn == DYN["name"]:
+                hit = "@firstgv"
     act = "pass"; ans = []
     out = None
     if hit:
