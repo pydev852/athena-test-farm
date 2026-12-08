@@ -1,117 +1,155 @@
 #!/usr/bin/env python3
-"""an.py <dir with downloaded skm-* artifacts>: per-trial table + aggregates for the skip+mute re-test."""
-import glob, json, os, re, statistics as st, sys
-from datetime import datetime
+"""an.py <dir with downloaded skm-* artifacts>: per-open rows, robustness rows, cost rows -> rows.json + printout."""
+import calendar, glob, json, os, re, statistics as st, sys
 
 ROOT = sys.argv[1]
-YTUID = None
-
-
-def hl_events(text, t_open):
-    """helper log -> list of (t_rel_s, kind, rest)"""
-    ev = []
-    for ln in text.splitlines():
-        f = ln.split(" ", 2)
-        if len(f) < 2 or not f[0].isdigit():
-            continue
-        ev.append(((int(f[0]) - t_open) / 100, f[1], f[2] if len(f) > 2 else ""))
-    return ev
 
 
 def kv(s):
     return dict(x.split("=", 1) for x in s.split() if "=" in x)
 
 
-def audio_events(path):
-    """AudioService playback event log lines with wall-clock -> list of (datetime, line)"""
+def helper_events(text):
+    ev, start = [], None
+    for ln in text.splitlines():
+        f = ln.split(" ", 2)
+        if len(f) < 2 or not f[0].isdigit():
+            continue
+        cs, k, rest = int(f[0]), f[1], (f[2] if len(f) > 2 else "")
+        if k == "START" and start is None:
+            d = kv(rest)
+            start = (float(d["epoch"]), int(d["up"]))
+        ev.append((cs, k, rest))
+    return ev, start
+
+
+def audio_events(path, uid):
+    """YouTube's player events from the PlayerBase event log: list of (epoch_s, piid, text)"""
     out = []
     if not os.path.exists(path):
         return out
+    yt_piids = set()
     for ln in open(path, errors="replace"):
-        m = re.match(r"\s*(\d\d-\d\d \d\d:\d\d:\d\d[:.]\d\d\d) (.*)", ln)
-        if m:
-            out.append((m.group(1), m.group(2).strip()))
+        m = re.match(r"(\d\d)-(\d\d) (\d\d):(\d\d):(\d\d):(\d\d\d) (.*)", ln.strip())
+        if not m:
+            continue
+        mo, d, h, mi, s, ms, txt = m.groups()
+        ep = calendar.timegm((2026, int(mo), int(d), int(h), int(mi), int(s))) + int(ms) / 1000
+        pm = re.search(r"piid:(\d+)", txt)
+        if not pm:
+            continue
+        piid = int(pm.group(1))
+        if "new player" in txt:
+            if f"uid/pid:{uid}/" in txt:
+                yt_piids.add(piid)
+            continue
+        if piid in yt_piids:
+            out.append((ep, piid, txt))
     return out
 
 
 def content_time(samples):
-    ads = [s for s in samples if s.get("ad")]
-    last_ad = max((s["t"] for s in ads if s.get("t") is not None), default=None)
+    ads = [s["t"] for s in samples if s.get("ad") and s.get("t") is not None]
+    last_ad = max(ads) if ads else None
     for s in samples:
-        if s.get("t") is None:
-            continue
-        if last_ad is not None and s["t"] <= last_ad:
+        if s.get("t") is None or (last_ad is not None and s["t"] <= last_ad):
             continue
         if s.get("ms") == 3 and not s.get("ad") and "youtube" in s.get("focus", ""):
             return s["t"]
     return None
 
 
-def analyze_trial(d):
-    r = json.load(open(os.path.join(d, "res.json")))
-    o = {"trial": r["trial"], "arm": r["arm"], "status": r.get("status")}
-    if r.get("status") != "ok":
-        return o, r
-    S = r.get("samples", [])
-    o["bot"] = bool(r.get("bot_end")) or any(s.get("bot") for s in S)
-    ad_s = [s["t"] for s in S if s.get("ad") and s.get("t") is not None]
-    sk_s = [s["t"] for s in S if s.get("skip") and s.get("t") is not None]
-    o["obs_ad"] = (min(ad_s), max(ad_s)) if ad_s else None
-    o["obs_skip_first"] = min(sk_s) if sk_s else None
-    o["content_t"] = content_time(S)
-    o["ms_first_play"] = min((s["t"] for s in S if s.get("ms") == 3 and s.get("t") is not None), default=None)
-    o["op_end_main"] = r.get("op_end_main")
-    o["op_end"] = r.get("op_end")
-    o["n_samples"] = len(S)
-    o["main_s"] = r.get("main_s")
-    o["uia_skip"] = [(s.get("r"), s.get("uia_skip")) for s in S if "uia_skip" in s]
-    if r["arm"] == "on":
-        ev = hl_events(r.get("helper_log", ""), r["t_open_cs"])
-        polls = [(t, kv(rest)) for t, k, rest in ev if k == "P"]
-        o["polls"] = len(polls)
-        o["poll_dt_cs"] = [int(p["dt"]) for t, p in polls if "dt" in p]
-        fg_ad = [t for t, p in polls if p.get("ad") == "1"]
-        o["h_first_ad"] = min(fg_ad) if fg_ad else None
-        o["h_first_skip"] = min((t for t, p in polls if p.get("skip") == "1"), default=None)
-        o["mutes"] = [round(t, 1) for t, k, _ in ev if k == "MUTE"]
-        o["unmutes"] = [(round(t, 1), rest) for t, k, rest in ev if k == "UNMUTE"]
-        o["taps"] = [(round(t, 1), rest) for t, k, rest in ev if k == "TAP"]
-        o["refused"] = [(round(t, 1), rest) for t, k, rest in ev if k == "REFUSE"]
-        # tap outcome: next poll after the tap
+def open_row(r, o, d, hev, hstart, nxt_open_cs):
+    S = o["samples"]
+    row = {"trial": r["trial"], "arm": r["arm"], "open": o["tag"]}
+    row["bot"] = bool(o.get("bot_end")) or any(s.get("bot") for s in S)
+    ad = [s["t"] for s in S if s.get("ad") and s.get("t") is not None]
+    sk = [s["t"] for s in S if s.get("skip") and s.get("t") is not None]
+    row["obs_ad"] = [min(ad), max(ad)] if ad else None
+    row["obs_skip"] = [min(sk), max(sk)] if sk else None
+    row["content_t"] = content_time(S)
+    row["main_s"] = o["main_s"]
+    row["op_end"] = o.get("op_end")
+    row["ops_seen"] = sorted({s.get("op", "")[:22] for s in S})
+    row["uia"] = [(s.get("r"), s.get("uia_skip")) for s in S if "uia_skip" in s]
+    t0 = o["t_open_cs"]
+    if hev is not None:
+        win = [(round((cs - t0) / 100, 2), k, rest) for cs, k, rest in hev if t0 <= cs < nxt_open_cs]
+        polls = [(t, kv(rest)) for t, k, rest in win if k == "P"]
+        row["h_polls"] = len(polls)
+        row["h_first_ad"] = min((t for t, p in polls if p.get("ad") == "1"), default=None)
+        row["h_last_ad"] = max((t for t, p in polls if p.get("ad") == "1"), default=None)
+        row["h_first_skip"] = min((t for t, p in polls if p.get("skip") == "1"), default=None)
+        row["h_skip_en"] = sorted({p.get("en") for t, p in polls if p.get("skip") == "1"})
+        row["mutes"] = [t for t, k, _ in win if k == "MUTE"]
+        row["unmutes"] = [(t, rest) for t, k, rest in win if k == "UNMUTE"]
+        row["taps"] = [(t, rest) for t, k, rest in win if k == "TAP"]
+        row["refused"] = [(t, rest) for t, k, rest in win if k == "REFUSE"]
         outc = []
-        for t, k, rest in ev:
+        for t, k, rest in win:
             if k != "TAP":
                 continue
-            nxt = [p for tt, p in polls if tt > t][:2]
-            if not nxt:
-                outc.append("no-poll"); continue
-            p = nxt[0]
-            if p.get("fg") == "0":
+            nx = [p for tt, p in polls if tt > t][:1]
+            if not nx:
+                outc.append("no-poll")
+            elif nx[0].get("fg") == "0":
                 outc.append("left-youtube")
-            elif p.get("skip") == "0" and p.get("ad") == "0":
+            elif nx[0].get("ad") == "0":
                 outc.append("skipped")
-            elif p.get("skip") == "0":
-                outc.append("skipped-next-ad")
+            elif nx[0].get("skip") == "0":
+                outc.append("next-ad")
             else:
                 outc.append("still-skip")
-        o["tap_outcome"] = outc
-        o["cost"] = r.get("cost")
-        o["op_after_helper_stop"] = r.get("op_after_helper_stop")
-    if r["arm"] == "rob":
-        o["scenarios"] = r.get("scenarios")
-        o["first_mute_s"] = r.get("first_mute_s")
-    o["audio"] = [e for e in audio_events(os.path.join(d, "audio-main.txt")) if "appOps" in e[1] or "muted" in e[1]][:12]
-    return o, r
+        row["tap_outcome"] = outc
+        row["tap_hits"] = sorted({kv(rest).get("hit", "") for t, k, rest in win if k == "P" and kv(rest).get("skip") == "1"})
+    # audio ground truth (YouTube's AudioTracks) relative to the open, using the helper's epoch/uptime pair
+    aev = audio_events(os.path.join(d, f"audio-{o['tag']}.txt"), r.get("yt_uid"))
+    if hstart and aev:
+        ep0 = hstart[0] + (t0 - hstart[1]) / 100
+        nxt_ep = hstart[0] + (nxt_open_cs - hstart[1]) / 100
+        row["audio"] = [(round(ep - ep0, 2), piid, re.sub(r"player piid:\d+ ", "", txt)[:60]) for ep, piid, txt in aev if ep0 - 2 <= ep < nxt_ep]
+    else:
+        # no clock pair (off arm): times relative to the first YouTube player start in this dump
+        st0 = next((ep for ep, piid, txt in aev if "event:started" in txt), None)
+        row["audio_rel"] = [(round(ep - st0, 2), piid, re.sub(r"player piid:\d+ ", "", txt)[:60]) for ep, piid, txt in aev] if st0 else []
+    return row
 
 
 def main():
-    rows = []
-    for d in sorted(glob.glob(os.path.join(ROOT, "**", "res.json"), recursive=True)):
-        o, r = analyze_trial(os.path.dirname(d))
-        rows.append(o)
-    for o in rows:
-        print(json.dumps({k: v for k, v in o.items() if k not in ("cost", "poll_dt_cs", "audio")}, default=str))
-    json.dump(rows, open(os.path.join(ROOT, "rows.json"), "w"), indent=1, default=str)
+    rows, robs, costs, trials = [], [], [], []
+    for f in sorted(glob.glob(os.path.join(ROOT, "**", "res.json"), recursive=True)):
+        d = os.path.dirname(f)
+        r = json.load(open(f))
+        trials.append({"trial": r["trial"], "arm": r["arm"], "status": r.get("status"), "op_end": r.get("op_end"),
+                       "op_after_helper_stop": r.get("op_after_helper_stop")})
+        if r.get("status") != "ok":
+            continue
+        hev, hstart = (None, None)
+        if r["arm"] == "on":
+            hev, hstart = helper_events(r.get("helper_log", ""))
+        if r["arm"] in ("on", "off"):
+            ops = r["opens"]
+            for i, o in enumerate(ops):
+                nxt = ops[i + 1]["t_open_cs"] if i + 1 < len(ops) else 10 ** 12
+                rows.append(open_row(r, o, d, hev, hstart, nxt))
+            if r.get("cost"):
+                for c in r["cost"]:
+                    c = dict(c); c["trial"] = r["trial"]; costs.append(c)
+        else:
+            robs.append({"trial": r["trial"], "first_mute_s": r.get("first_mute_s"), "scenarios": r.get("scenarios"),
+                         "final_op": r.get("final_op"), "final_players": r.get("final_players"), "op_end": r.get("op_end"),
+                         "samples_ad": [s["t"] for s in r.get("samples", []) if s.get("ad")][:3]})
+    json.dump({"trials": trials, "opens": rows, "rob": robs, "cost": costs}, open(os.path.join(ROOT, "rows.json"), "w"), indent=1)
+    for t in trials:
+        print("TRIAL", json.dumps(t))
+    for x in rows:
+        print("OPEN", json.dumps({k: v for k, v in x.items() if k not in ("audio", "audio_rel")}))
+        for a in x.get("audio", x.get("audio_rel", [])):
+            print("     audio", a)
+    for x in robs:
+        print("ROB", json.dumps(x)[:1500])
+    for c in costs:
+        print("COST", json.dumps({k: v for k, v in c.items() if k != "poll_dt_cs"}))
 
 
 main()

@@ -1,11 +1,11 @@
 {
- "note": "main run: 10 off, 10 on (2 opens each: fresh emulator, then after pm clear), 6 rob",
+ "note": "on-arm rerun with the tap hit test limited to the player subtree (run 47989035069 refused every tap)",
  "yt_page": "/apk/google-inc/youtube/youtube-21-47-484-release/youtube-21-47-484-3-android-apk-download/",
  "api": 35,
  "window": 150,
  "jobs": {
-  "a": "off,on,rob:home-hterm-ytkill,on,off,on,off,rob:home-hterm-hkill,off",
-  "b": "on,off,rob:home-hterm-hkill,off,on,off,on,rob:home-hterm-ytkill,on",
-  "c": "off,on,rob:home-hterm-ytkill,on,off,on,off,rob:home-hterm-hkill"
+  "d": "on,on,on,on",
+  "e": "on,on,on",
+  "f": "on,on,on"
  }
 }
