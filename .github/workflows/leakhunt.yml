@@ -1,0 +1,102 @@
+name: leakhunt
+
+# Dynamic leak hunt of Athena (scripts/leakhunt.py): a debug build with LeakCanary (made for this test only) on rooted
+# google_apis emulators under stress cycles and a traffic soak; Java heap histograms, native heap dumps with malloc
+# debug, fd / thread / JNI global ref counts. One job per mode. Runs on a push of data/leakhunt/run.json to this branch.
+
+on:
+  push:
+    branches: [leakhunt]
+    paths: [data/leakhunt/run.json]
+
+permissions:
+  contents: read
+
+jobs:
+  setup:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.m.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: m
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json
+          run = json.load(open("data/leakhunt/run.json"))
+          inc = []
+          for c in run["configs"]:
+              tag, mode, api, soak, scale = c.split("|")
+              inc.append({"tag": tag, "mode": mode, "api": api, "soak": soak, "scale": scale, "id": f"{mode}-api{api}"})
+          assert 0 < len(inc) <= 8 and len({x["id"] for x in inc}) == len(inc), inc
+          print("matrix=" + json.dumps({"include": inc}))
+          PY
+          cat "$GITHUB_OUTPUT"
+
+  hunt:
+    needs: setup
+    name: ${{ matrix.id }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 345
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.setup.outputs.matrix) }}
+    env:
+      OUT: out/${{ matrix.id }}
+      FARM_API: ${{ matrix.api }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm; nproc; free -g; df -h / | tail -1
+
+      - name: Servers on 203.0.113.1 (HTTP blob, slow upload sink, UDP echo)
+        run: |
+          sudo ip addr add 203.0.113.1/32 dev lo
+          mkdir -p "$RUNNER_TEMP/www"
+          head -c 52428800 /dev/urandom > "$RUNNER_TEMP/www/blob.bin"
+          nohup python3 -I scripts/ersrv.py 203.0.113.1 "$RUNNER_TEMP/www" > "$RUNNER_TEMP/ersrv.log" 2>&1 &
+          sleep 2; curl -sI http://203.0.113.1:8080/blob.bin | head -2
+
+      - name: Prepare APK, symbols and device tools
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ matrix.tag }}
+        run: |
+          gcc -O2 -static -o scripts/loadgen scripts/loadgen.c
+          gcc -O2 -static -o scripts/flowgen scripts/flowgen.c
+          mkdir -p apk lib probe "$OUT"
+          gh release download "$TAG" -R "$GITHUB_REPOSITORY" -p '*.apk' -D apk
+          gh release download "$TAG" -R "$GITHUB_REPOSITORY" -p 'libathena.so' -D lib
+          mv apk/*.apk apk/app.apk
+          gh release download adprobe-1 -R "$GITHUB_REPOSITORY" -p 'adprobe*' -D probe && mv probe/adprobe* probe/adprobe && chmod 755 probe/adprobe || true
+          python3 -I scripts/dummyapks.py --out dummies --n 6 --nolabel-pct 0 > /dev/null
+          ls dummies | head; sha256sum apk/app.apk lib/libathena.so probe/* | tee "$OUT/inputs.sha256"
+
+      - name: Emulator run
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        with:
+          api-level: ${{ matrix.api }}
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          cores: 3
+          ram-size: 4096M
+          disk-size: 8G
+          emulator-boot-timeout: 900
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
+          disable-animations: true
+          script: python3 -I scripts/leakhunt.py --mode ${{ matrix.mode }} --apk apk/app.apk --libdir lib --out ${{ env.OUT }} --soak ${{ matrix.soak }} --scale ${{ matrix.scale }} --dummies dummies --probeapp data/leakhunt/probeapp.apk --adprobe probe/adprobe
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: leakhunt-${{ matrix.id }}
+          path: out/
+          if-no-files-found: warn
+          retention-days: 7
