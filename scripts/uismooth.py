@@ -224,6 +224,7 @@ class Run:
                     "gh_run": os.environ.get("GITHUB_RUN_ID"), "starts": {}, "jank": {}, "traces": {}, "checks": {}}
         self.W, self.H = 1080, 2400
         self.ui_i = 0
+        self.sh(f"mkdir -p {D}")
 
     def log(self, msg):
         l = f"{time.strftime('%H:%M:%S')} {msg}"
@@ -334,12 +335,20 @@ class Run:
                  ("example.com", "doubleclick.net", "googleapis.com", "facebook.com", "akamaihd.net", "cloudfront.net", "adjust.com")]
         now = int(time.time() * 1000)
         rows = []
-        for i in range(n_rows):
-            proto = rnd.choice(["TCP", "TCP", "UDP", "DNS"])
-            st = rnd.choice(["ACCEPT", "ACCEPT", "ACCEPT", "DROP"])
-            rows.append((now - (n_rows - i) * 150, proto, rnd.choice(uids) if uids else 10100, "10.1.10.1", rnd.choice(hosts),
-                         str(rnd.randint(30000, 60000)), f"142.250.{rnd.randint(0, 255)}.{rnd.randint(1, 254)}",
-                         rnd.choice(["443", "443", "80", "53"]), st))
+        # bursts: an app sends 1-12 packets in a row to a few destinations of its own, then another app
+        per_app = {u: [rnd.choice(hosts) for _ in range(6)] for u in uids} if uids else {10100: hosts[:6]}
+        apps = list(per_app)
+        i = 0
+        while len(rows) < n_rows:
+            uid = rnd.choice(apps)
+            for _ in range(rnd.randint(1, 12)):
+                if len(rows) >= n_rows:
+                    break
+                proto = rnd.choice(["TCP", "TCP", "UDP", "DNS"])
+                st = rnd.choice(["ACCEPT", "ACCEPT", "ACCEPT", "DROP"])
+                h = rnd.choice(per_app[uid])
+                rows.append((now - (n_rows - len(rows)) * 150, proto, uid, "10.1.10.1", h, str(rnd.randint(30000, 60000)),
+                             f"142.250.{sum(h.encode()) % 256}.{rnd.randint(1, 4)}", rnd.choice(["443", "443", "80", "53"]), st))
         c.executemany("INSERT INTO logs (packet_time, protocol, uid, source_ip, source_address, source_port, destination_ip, "
                       "destination_port, packet_status) VALUES (?,?,?,?,?,?,?,?,?)", rows)
         c.commit(); c.execute("PRAGMA wal_checkpoint(TRUNCATE)"); c.close()
@@ -411,8 +420,8 @@ class Run:
         self.res["checks"]["dexopt"] = re.findall(r"status=([\w-]+)\] \[reason=([\w-]+)", o)
 
     def vpn_up(self):
-        o = self.sh("dumpsys connectivity | grep -E 'NetworkAgentInfo\\{.*VPN' | head -3")
-        return "VPN" in o
+        o = self.sh("dumpsys connectivity | grep -E '^ *NetworkAgentInfo\\{' | grep -v NOT_VPN | grep -c VPN")
+        return (num(r"(\d+)", o, int) or 0) > 0
 
     def start_vpn(self):
         for i in range(12):
@@ -461,6 +470,11 @@ class Run:
                 s = (f"home || exit; sleep 25; echo acts=$(dumpsys activity activities | grep -c 'ActivityRecord.*{PKG}/.presentation.MainActivity'); "
                      f"t=$(ts); am start -W -n {COMP} 2>&1; sleep 7; "
                      f"logcat -d -t \"$t\" -s ActivityTaskManager:I ActivityManager:I | grep -E 'Displayed|Fully drawn' | grep {PKG}/")
+            elif kind == "back":
+                # Back on the list: Android 11 and older finish the activity, so the next start is a new opening
+                s = (f"key KEYCODE_BACK || exit; sleep 4; echo acts=$(dumpsys activity activities | grep -c 'ActivityRecord.*{PKG}/.presentation.MainActivity'); "
+                     f"t=$(ts); am start -W -n {COMP} 2>&1; sleep 9; "
+                     f"logcat -d -t \"$t\" -s ActivityTaskManager:I ActivityManager:I | grep -E 'Displayed|Fully drawn' | grep {PKG}/")
             else:
                 s = f"home || exit; sleep 3; am start -W -n {COMP} 2>&1; sleep 4"
             o = self.sh(s, 120)
@@ -508,6 +522,11 @@ class Run:
                 # the first scroll after a return: mem-gpu closed the UI (icons dropped with its ViewModel)
                 self.gfx("return", "sleep 1.2\n" + self.fling_body(lm, n=4),
                          prep=f"home || exit; sleep 25; am start -W -n {COMP} >/dev/null 2>&1")
+            if want("after_back"):
+                # the first scroll after Back and a new opening (which refreshes the blocklists)
+                self.gfx("after_back", "sleep 1.2\n" + self.fling_body(lm, n=4),
+                         prep=f"key KEYCODE_BACK || exit; sleep 3; am start -W -n {COMP} >/dev/null 2>&1")
+                self.ensure_home()
             if want("details") and lm.get("rows"):
                 rows = lm["rows"][1:4] or lm["rows"]
                 body = "\n".join(f"tap {x} {y}; sleep 1.6; key KEYCODE_BACK; sleep 1.6" for x, y in (rows * 3)[:5])
@@ -738,7 +757,7 @@ def merge(d):
     fmt = lambda s: "-" if not s else f"{s['median']:g} [{s['p10']:g}-{s['p90']:g}] {s['min']:g}-{s['max']:g}, n={s['n']}"
     for key in sorted(groups, key=lambda k: (str(k[2]), str(k[1]), str(k[0]))):
         g = groups[key]
-        for kind in ("cold", "warm", "hot"):
+        for kind in ("cold", "warm", "hot", "back"):
             rs = [r for r in g["starts"].get(kind, []) if not r.get("refused")]
             if not rs:
                 continue
@@ -816,6 +835,9 @@ def main():
         R.starts("warm", a.n)
     if "hot" not in skip:
         R.starts("hot", a.n)
+    if "back" not in skip:
+        R.starts("back", a.n)
+        R.ensure_home()
     if "jank" not in skip:
         R.jank_all(a.reps)
     if "traces" not in skip and a.traces:

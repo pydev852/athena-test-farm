@@ -13,6 +13,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   setup:
@@ -21,6 +22,7 @@ jobs:
       builds: ${{ steps.m.outputs.builds }}
       matrix: ${{ steps.m.outputs.matrix }}
       any: ${{ steps.m.outputs.any }}
+      apk_run: ${{ steps.m.outputs.apk_run }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - id: m
@@ -36,11 +38,13 @@ jobs:
           print("builds=" + json.dumps({"include": b}))
           print("matrix=" + json.dumps({"include": inc or [{"variant": "none", "api": "0", "rep": "0", "id": "none"}]}))
           print("any=" + ("true" if inc else "false"))
+          print("apk_run=" + str(run.get("apk_run", "")))
           EOF
           cat "$GITHUB_OUTPUT"
 
   build:
     needs: setup
+    if: needs.setup.outputs.apk_run == ''
     name: build-${{ matrix.variant }}
     runs-on: ubuntu-latest
     strategy:
@@ -112,7 +116,7 @@ jobs:
 
   measure:
     needs: [setup, build, lists]
-    if: needs.setup.outputs.any == 'true'
+    if: always() && needs.setup.outputs.any == 'true' && needs.lists.result == 'success' && (needs.build.result == 'success' || needs.build.result == 'skipped')
     name: ${{ matrix.id }}
     runs-on: ubuntu-latest
     timeout-minutes: 110
@@ -139,9 +143,19 @@ jobs:
           path: lists
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.setup.outputs.apk_run == ''
         with:
           name: apk-${{ matrix.variant }}
           path: apk
+
+      - name: APKs built by an earlier run of this workflow
+        if: needs.setup.outputs.apk_run != ''
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: apk-${{ matrix.variant }}
+          path: apk
+          run-id: ${{ needs.setup.outputs.apk_run }}
+          github-token: ${{ github.token }}
 
       - run: mkdir -p "$OUT" && cp apk/apk-commit.txt "$OUT/"
 
@@ -162,6 +176,16 @@ jobs:
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
           disable-animations: false
           script: python3 -I scripts/uismooth.py --dev adb --apk apk/athena-${{ matrix.variant }}.apk --variant ${{ matrix.variant }} --lists lists --dummies ${{ runner.temp }}/dummies --out ${{ env.OUT }}
+
+      - name: Traces as systrace text (for the main-thread analysis)
+        if: always()
+        run: |
+          curl -sSL -o traceconv https://get.perfetto.dev/traceconv && chmod +x traceconv
+          for f in "$OUT"/traces/*.pftrace; do
+            [ -f "$f" ] || continue
+            ./traceconv systrace "$f" "${f%.pftrace}.systrace" && gzip -f "${f%.pftrace}.systrace" || true
+          done
+          ls -la "$OUT/traces" || true
 
       - name: Upload results
         if: always()
