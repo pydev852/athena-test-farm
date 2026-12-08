@@ -116,8 +116,7 @@ def ad_nodes(nodes):
 
 TOP_ID = re.compile(r"app:id/((?:\w+_)?(?:skip|ads?|sponsored|instream|adchoices)(?:_\w+)?)\b", re.I)
 # ids that are on screen only while an ad plays (seen with a "Sponsored" ad on 21.47.484); containers are not
-STRONG = re.compile(r"^(ad_progress_text|skip_ad_button|modern_skip_ad_text|skip_ad_text|ad_countdown|ad_badge|"
-                    r"player_learn_more_button|ad_cta_button|skip_ad.*|.*skip_ad.*)$")
+STRONG = re.compile(r"^(ad_progress_text|skip_ad_button|player_learn_more_button)$")
 
 
 def top_ids():
@@ -597,7 +596,7 @@ def main():
                         if n.get("text", "").strip().lower() == "cancel" and n.get("package") == YT:
                             tap_node(n, "bot dialog Cancel"); break
                 hits = ad_nodes(nodes)
-                ad = ad or bool([h for h in hits if h["t"] or h["id"]])
+                ad = ad or any(h["id"] in ("ad_progress_text", "skip_ad_button", "player_learn_more_button") for h in hits)
             p = shot(f"v{i}-{int(ts):03d}") if (ad or len(samples) % 3 == 0) else ""
             act = None
             if ad:
