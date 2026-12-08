@@ -1,0 +1,9 @@
+{
+ "note": "baseline: GitHub main b6c9334 and mem-all 9e5f727, measurement builds",
+ "variants": {
+  "base": {"ref": "ui-smooth-src-base"},
+  "memall": {"ref": "ui-smooth-src-memall"}
+ },
+ "apis": [33, 36],
+ "reps": 2
+}

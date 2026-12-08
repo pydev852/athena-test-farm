@@ -1,0 +1,193 @@
+name: captive
+
+# Athena on a captive portal Wi-Fi (scripts/captive.py). The emulator's Wi-Fi runs on a TAP interface of the runner
+# (emulator -wifi-tap): dnsmasq gives the DHCP lease, scripts/cpportal.py is the portal (resolver on 192.168.77.1:53,
+# web page on :80/:443, iptables lock/unlock, events.jsonl), and the runner NATs the TAP network to the internet once
+# logged in. Mobile data (eth0, the emulator's own slirp) is not touched by the portal. One job per build x API x
+# scenario group. Scenarios: CP_<dnsonly|hijack|https>[_novpn][_cell], see scripts/captive.py.
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "run, or probe (network topology diagnostics only)"
+        default: "run"
+      apk_tag:
+        description: "Release tag(s) holding the APK to test, comma-separated"
+        default: "old-180,integ-71e7485-rel"
+      api_levels:
+        description: "JSON list of emulator API levels (google_apis x86_64, rooted)"
+        default: '["34"]'
+      groups:
+        description: "JSON list of scenario groups, each a comma-separated scenario list (one job each)"
+        default: '["CP_dnsonly,CP_hijack,CP_https,CP_dnsonly_novpn,CP_hijack_novpn"]'
+      reps:
+        description: "Repetitions of each scenario in a job"
+        default: "1"
+      max_parallel:
+        description: "Maximum emulator jobs at once"
+        default: "4"
+      emu_opts:
+        description: "Emulator options that put the virtio Wi-Fi on the TAP"
+        default: "-feature -WiFiPacketStream -wifi-tap tapcp"
+      settings:
+        description: 'JSON list of Athena/Android settings variants, one job each (captive.py --athena), e.g. ["", "dns=9.9.9.9", "bl=1", "aon=1", "lock=1", "pdns=off"]'
+        default: '[""]'
+
+      ipv6:
+        description: "1: the portal Wi-Fi also has IPv6 (router advertisements), which the portal lets nothing out of"
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  setup:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.m.outputs.matrix }}
+    steps:
+      - id: m
+        env:
+          TAGS: ${{ inputs.apk_tag }}
+          APIS: ${{ inputs.api_levels }}
+          GROUPS: ${{ inputs.groups }}
+          MODE: ${{ inputs.mode }}
+          SETS: ${{ inputs.settings }}
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json, os
+          tags = [t.strip() for t in os.environ["TAGS"].split(",") if t.strip()]
+          apis = [str(a) for a in json.loads(os.environ["APIS"])]
+          groups = json.loads(os.environ["GROUPS"])
+          if os.environ["MODE"] == "probe":
+              tags, groups = ["none"], ["probe"]
+          sets = json.loads(os.environ.get("SETS") or '[""]') or [""]
+          inc = [{"tag": t, "api": a, "group": g, "gi": i, "set": st, "sfx": f"-s{si}" if st else ""}
+                 for t in tags for a in apis for i, g in enumerate(groups) for si, st in enumerate(sets)]
+          assert 0 < len(inc) <= 64, len(inc)
+          print("matrix=" + json.dumps({"include": inc}))
+          PY
+          cat "$GITHUB_OUTPUT"
+
+  captive:
+    needs: setup
+    name: ${{ matrix.tag }} api${{ matrix.api }} g${{ matrix.gi }}${{ matrix.sfx }} ${{ matrix.set }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      max-parallel: ${{ fromJSON(inputs.max_parallel) }}
+      matrix: ${{ fromJSON(needs.setup.outputs.matrix) }}
+    env:
+      OUT: out/${{ matrix.tag }}-api${{ matrix.api }}-g${{ matrix.gi }}${{ matrix.sfx }}
+      FARM_API: ${{ matrix.api }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm; nproc; free -g
+
+      - name: Probe
+        if: inputs.mode == 'probe'
+        timeout-minutes: 30
+        run: bash scripts/cpprobe.sh ${{ matrix.api }} "$OUT"
+
+      - name: Portal network (TAP, DHCP, portal resolver and web, NAT)
+        if: inputs.mode != 'probe'
+        run: |
+          mkdir -p "$OUT/portal"
+          sudo apt-get install -y -qq dnsmasq-base conntrack > /dev/null 2>&1 || sudo apt-get install -y -qq dnsmasq-base conntrack
+          sudo ip tuntap add dev tapcp mode tap user "$(id -un)"
+          sudo ip addr add 192.168.77.1/24 dev tapcp
+          sudo ip link set tapcp up
+          sudo dnsmasq --interface=tapcp --bind-interfaces --port=0 --dhcp-range=192.168.77.50,192.168.77.99,1h \
+            --dhcp-option=3,192.168.77.1 --dhcp-option=6,192.168.77.1 --log-dhcp --log-facility="$GITHUB_WORKSPACE/$OUT/portal/dnsmasq.log" \
+            --pid-file="$RUNNER_TEMP/dnsmasq.pid"
+          openssl req -x509 -newkey rsa:2048 -nodes -days 30 -subj "/CN=login.portal.test" \
+            -addext "subjectAltName=DNS:login.portal.test,IP:192.168.77.1" -keyout "$RUNNER_TEMP/cp.key" -out "$RUNNER_TEMP/cp.pem" 2>/dev/null
+          WAN=$(ip route show default | awk '{print $5; exit}')
+          sudo nohup python3 -I scripts/cpportal.py --addr 192.168.77.1 --iface tapcp --wan "$WAN" --dir "$GITHUB_WORKSPACE/$OUT/portal" \
+            --cert "$RUNNER_TEMP/cp.pem" --key "$RUNNER_TEMP/cp.key" > "$OUT/portal/cpportal.log" 2>&1 &
+          sleep 3; curl -s http://127.0.0.1:8099/state; echo
+          sudo iptables -S | grep -E "CP_|tapcp"; sudo iptables -t nat -S | grep -E "CP_|MASQ"
+
+      - name: IPv6 on the portal network
+        if: inputs.mode != 'probe' && inputs.ipv6 == '1'
+        run: |
+          sudo apt-get install -y -qq radvd > /dev/null 2>&1
+          sudo systemctl stop radvd || true
+          sudo sysctl -qw net.ipv6.conf.all.disable_ipv6=0 net.ipv6.conf.tapcp.disable_ipv6=0 net.ipv6.conf.all.forwarding=1
+          sudo ip -6 addr add 2001:db8:77::1/64 dev tapcp nodad
+          printf 'interface tapcp { AdvSendAdvert on; MinRtrAdvInterval 5; MaxRtrAdvInterval 15; AdvDefaultLifetime 1800; prefix 2001:db8:77::/64 {}; };' | sudo tee /etc/radvd-cp.conf
+          sudo radvd -C /etc/radvd-cp.conf -p /run/radvd-cp.pid
+          sudo ip6tables -I FORWARD -i tapcp -j DROP
+          sleep 2; pgrep -a radvd
+
+      - name: Prepare APK
+        if: inputs.mode != 'probe'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ matrix.tag }}
+        run: |
+          mkdir -p apk "$OUT"
+          gh release download "$TAG" -R "$GITHUB_REPOSITORY" -p '*.apk' -D apk
+          mv apk/*.apk apk/app.apk
+          sha256sum apk/app.apk | tee "$OUT/apk.sha256"
+
+      - name: Boot emulator (Wi-Fi on the TAP)
+        id: boot
+        if: inputs.mode != 'probe'
+        timeout-minutes: 25
+        run: |
+          bash scripts/cpemu.sh "${{ matrix.api }}" 900 "$OUT" ${{ inputs.emu_opts }} && echo "booted=1" >> "$GITHUB_OUTPUT" || echo "booted=0" >> "$GITHUB_OUTPUT"
+
+      - name: Captive portal scenarios
+        if: inputs.mode != 'probe' && steps.boot.outputs.booted == '1'
+        timeout-minutes: 100
+        run: |
+          export PATH=$ANDROID_HOME/platform-tools:$PATH
+          python3 -I scripts/captive.py --apk apk/app.apk --build ${{ matrix.tag }} --out "$OUT" --scenarios "${{ matrix.group }}" \
+            --reps ${{ inputs.reps }} --events "$OUT/portal/events.jsonl" --athena "${{ matrix.set }}"
+
+      - name: Stop
+        if: always() && inputs.mode != 'probe'
+        run: |
+          adb emu kill || true
+          sudo chmod -R a+rX out || true
+          sudo iptables -S | grep -E "CP_|tapcp" > "$OUT/portal/iptables-end.txt" || true
+          ip -s link show tapcp > "$OUT/portal/tap-end.txt" 2>&1 || true
+          "$ANDROID_HOME/emulator/netsimd" --help > "$OUT/netsimd-help.txt" 2>&1 || true
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: captive-${{ matrix.tag }}-api${{ matrix.api }}-g${{ matrix.gi }}${{ matrix.sfx }}
+          path: out/
+          if-no-files-found: warn
+
+  merge:
+    needs: captive
+    if: always() && inputs.mode != 'probe'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: captive-*
+          path: all
+      - name: Merge results
+        run: |
+          mkdir -p merged
+          python3 -I scripts/cpmerge.py all > merged/captive-table.md
+          cat merged/captive-table.md >> "$GITHUB_STEP_SUMMARY"
+          find all -name result.json | while read f; do d=$(dirname "$f"); cp "$f" "merged/$(basename "$d").json"; done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: captive-table
+          path: merged/

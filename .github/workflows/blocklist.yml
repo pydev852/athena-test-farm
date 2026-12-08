@@ -1,0 +1,140 @@
+name: blocklist
+
+# Blocklist load test (scripts/blocklist.py): big DNS blocklists configured as a user would, VPN on, the update worker
+# triggered several times in a row; records crashes (Scudo/VMA aborts), RSS/PSS, VMA count, load time and DNS blocking.
+
+on:
+  workflow_dispatch:
+    inputs:
+      configs:
+        description: 'JSON list of "tag|api|ram_mb|profile" (profile: real, hosts, hostsbig, abphosts, rx<R>-c3|-hosts[-late], synth, abp, builtin, easylist; api 37 as 37.0; RAM up to 8192 on a 16 GB runner)'
+        default: '["old-180|36|4096|real", "main-469a828-rel|36|4096|real"]'
+      repeat:
+        description: "Repetitions of every config"
+        default: "1"
+      rounds:
+        description: "Update rounds after the VPN start"
+        default: "3"
+      burst:
+        description: "MainActivity re-creations (worker enqueues) per round"
+        default: "3"
+      extra:
+        description: "Extra blocklist.py arguments (e.g. --no-force --gap 1)"
+        default: ""
+      cores:
+        description: "Emulator CPU cores"
+        default: "3"
+      max_parallel:
+        description: "Maximum emulator jobs at once"
+        default: "24"
+
+permissions:
+  contents: read
+
+jobs:
+  setup:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.m.outputs.matrix }}
+    steps:
+      - id: m
+        env:
+          CFGS: ${{ inputs.configs }}
+          REP: ${{ inputs.repeat }}
+        run: |
+          python3 - <<'EOF' >> "$GITHUB_OUTPUT"
+          import json, os
+          n = int(os.environ.get("REP") or 1)
+          inc = []
+          for c in json.loads(os.environ["CFGS"]):
+              tag, api, ram, prof = c.split("|")
+              for i in range(1, n + 1):
+                  inc.append({"tag": tag, "api": api, "ram": ram, "profile": prof, "rep": f"r{i}", "arch": "x86" if api == "27" else "x86_64",
+                              "id": f"{tag}-api{api}-{ram}m-{prof}-r{i}"})
+          seen = {}
+          for x in inc:  # a config listed twice gets a suffix
+              k = x["id"]; seen[k] = seen.get(k, 0) + 1
+              if seen[k] > 1:
+                  x["id"] = f"{k}-{seen[k]}"; x["rep"] = f"{x['rep']}-{seen[k]}"
+          assert 0 < len(inc) <= 64, len(inc)
+          print("matrix=" + json.dumps({"include": inc}))
+          EOF
+          cat "$GITHUB_OUTPUT"
+
+  blocklist:
+    needs: setup
+    name: ${{ matrix.id }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      max-parallel: ${{ fromJSON(inputs.max_parallel) }}
+      matrix: ${{ fromJSON(needs.setup.outputs.matrix) }}
+    env:
+      OUT: out/${{ matrix.id }}
+      FARM_API: ${{ matrix.api }}
+      FARM_RAM: ${{ matrix.ram }}
+      FARM_REP: ${{ matrix.rep }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm; nproc; free -g
+
+      - name: Prepare APK and lists
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ matrix.tag }}
+        run: |
+          mkdir -p apk "$OUT"
+          gh release download "$TAG" -R "$GITHUB_REPOSITORY" -p '*.apk' -D apk
+          mv apk/*.apk apk/app.apk
+          sha256sum apk/app.apk | tee "$OUT/apk.sha256"
+          python3 -I scripts/blocklist.py --fetch lists --profile ${{ matrix.profile }}
+
+      - name: Emulator run
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        with:
+          api-level: ${{ matrix.api }}
+          target: google_apis
+          arch: ${{ matrix.arch }}
+          profile: pixel_6
+          cores: ${{ inputs.cores }}
+          ram-size: ${{ matrix.ram }}M
+          disk-size: 6G
+          emulator-boot-timeout: 900
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
+          disable-animations: true
+          script: python3 -I scripts/blocklist.py --apk apk/app.apk --build ${{ matrix.tag }} --profile ${{ matrix.profile }} --lists lists --rounds ${{ inputs.rounds }} --burst ${{ inputs.burst }} --out ${{ env.OUT }} ${{ inputs.extra }}
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bl-${{ matrix.id }}
+          path: out/
+          if-no-files-found: warn
+
+  merge:
+    needs: blocklist
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: bl-*
+          path: all
+      - name: Merge summaries
+        run: |
+          python3 -I scripts/blmerge.py all > bl-table.md
+          cat bl-table.md >> "$GITHUB_STEP_SUMMARY"
+          mkdir -p merged && cp bl-table.md merged/ && find all -name summary.json | while read f; do d=$(dirname "$f"); cp "$f" "merged/$(basename "$d").json"; done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bl-table
+          path: merged/

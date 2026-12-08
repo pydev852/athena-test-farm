@@ -1,0 +1,140 @@
+name: crashrepro
+
+# Play Console crash reproduction on rooted emulators (scripts/crashrepro.py): NS network speed monitor service start,
+# UI Compose SearchBar at narrow widths, FD fd exhaustion through the VPN, FDL fd exhaustion then a new Looper (#15), LOG a big logs table on the Logs screen,
+# SPL ANR #12 (no focused window behind the splash hold) with ~300 dummy apps installed, SPD natural trigger for #13 (speed
+# monitor FGS demoted by battery "Restricted", restriction lifted, background kill, sticky restart refused).
+# The emulator is started by scripts/emu.sh. Each config runs --reps attempts of its scenario on one emulator.
+
+on:
+  workflow_dispatch:
+    inputs:
+      configs:
+        description: 'JSON list of "tag|api|arch|scenario" (scenario NS, UI, FD, FDL, LOG, CS, SPL or SPD)'
+        default: '["old-180|35|x86_64|NS"]'
+      reps:
+        description: "Attempts per scenario variant in each job"
+        default: "3"
+      boot_timeout:
+        description: "Seconds to wait for sys.boot_completed"
+        default: "720"
+      max_parallel:
+        description: "Maximum emulator jobs at once"
+        default: "8"
+      extra:
+        description: "Extra crashrepro.py arguments"
+        default: ""
+      emu_cores:
+        description: "Emulator CPU cores"
+        default: "3"
+      emu_ram:
+        description: "Emulator RAM (MB)"
+        default: "4096"
+
+permissions:
+  contents: read
+
+jobs:
+  setup:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.m.outputs.matrix }}
+    steps:
+      - id: m
+        env:
+          CFGS: ${{ inputs.configs }}
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json, os
+          inc = []
+          for c in json.loads(os.environ["CFGS"]):
+              tag, api, arch, sc = c.split("|")
+              inc.append({"tag": tag, "api": api, "arch": arch, "scenario": sc, "id": f"{sc}-{tag}-api{api}-{arch}"})
+          assert 0 < len(inc) <= 256, len(inc)
+          print("matrix=" + json.dumps({"include": inc}))
+          PY
+          cat "$GITHUB_OUTPUT"
+
+  repro:
+    needs: setup
+    name: ${{ matrix.id }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      max-parallel: ${{ fromJSON(inputs.max_parallel) }}
+      matrix: ${{ fromJSON(needs.setup.outputs.matrix) }}
+    env:
+      OUT: out/${{ matrix.id }}
+      FARM_API: ${{ matrix.api }}
+      FARM_CFG: ${{ matrix.id }}
+      FARM_EMU_CORES: ${{ inputs.emu_cores }}
+      FARM_EMU_RAM: ${{ inputs.emu_ram }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm; nproc; free -g; df -h / | tail -1
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+
+      - name: Athena APK and device tools
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ matrix.tag }}
+        run: |
+          M=""
+          if [ "${{ matrix.arch }}" = x86 ]; then sudo apt-get install -y -qq gcc-multilib >/dev/null; M=-m32; fi
+          gcc $M -O2 -static -o scripts/synflood scripts/synflood.c
+          gcc $M -O2 -static -o scripts/cs/tcpload scripts/cs/tcpload.c
+          mkdir -p apk "$OUT"
+          gh release download "$TAG" -R "$GITHUB_REPOSITORY" -p '*.apk' -D apk
+          mv apk/*.apk apk/app.apk
+          sha256sum apk/app.apk | tee "$OUT/apk.sha256"
+          if [ "${{ matrix.scenario }}" = SPL ]; then python3 -I scripts/dummyapks.py --out "$RUNNER_TEMP/dummies" --n 300; fi
+
+      - name: Boot emulator
+        id: boot
+        run: |
+          bash scripts/emu.sh "${{ matrix.api }}" "${{ matrix.arch }}" google_apis swiftshader_indirect latest "${{ inputs.boot_timeout }}" "$OUT" && echo "booted=1" >> "$GITHUB_OUTPUT" || echo "booted=0" >> "$GITHUB_OUTPUT"
+
+      - name: Crash reproduction
+        if: steps.boot.outputs.booted == '1'
+        timeout-minutes: 60
+        run: |
+          python3 -I scripts/crashrepro.py --apk apk/app.apk --build ${{ matrix.tag }} --scenario ${{ matrix.scenario }} --reps ${{ inputs.reps }} --out "$OUT" --spl-dir "$RUNNER_TEMP/dummies" ${{ inputs.extra }}
+
+      - name: Stop emulator
+        if: always()
+        run: adb emu kill >/dev/null 2>&1 || true
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: crashrepro-${{ matrix.id }}
+          path: out/
+          if-no-files-found: warn
+
+  merge:
+    needs: repro
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: crashrepro-*
+          path: all
+      - name: Merge results
+        run: |
+          mkdir -p merged
+          python3 -I scripts/crmerge.py all > merged/crashrepro-table.md
+          cat merged/crashrepro-table.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: crashrepro-table
+          path: merged/

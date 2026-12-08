@@ -1,0 +1,118 @@
+name: uimatrix
+
+# UI screenshot tour (scripts/uimatrix.py): Athena under language / screen size / accessibility configurations.
+# Each config is "tag|api|job"; the job names a list of passes in uimatrix.py (base, zh, de, rtl, a11y, api30, fr, es,
+# smoke). Every pass clears Athena's data, applies its device settings, tours the screens (screenshot + uiautomator
+# dump each) and resets the settings. No Athena build here: the APK comes from the release named by tag.
+
+on:
+  workflow_dispatch:
+    inputs:
+      configs:
+        description: 'JSON list of "tag|api|job"'
+        default: '["main-32a90dc-rel|34|smoke"]'
+      boot_timeout:
+        description: "Seconds to wait for sys.boot_completed"
+        default: "720"
+      max_parallel:
+        description: "Maximum emulator jobs at once"
+        default: "6"
+
+permissions:
+  contents: read
+
+jobs:
+  setup:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.m.outputs.matrix }}
+    steps:
+      - id: m
+        env:
+          CFGS: ${{ inputs.configs }}
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json, os
+          inc = []
+          for c in json.loads(os.environ["CFGS"]):
+              tag, api, job = c.split("|")
+              inc.append({"tag": tag, "api": api, "job": job, "id": f"{tag}-api{api}-{job}"})
+          assert 0 < len(inc) <= 32, len(inc)
+          print("matrix=" + json.dumps({"include": inc}))
+          PY
+          cat "$GITHUB_OUTPUT"
+
+  ui:
+    needs: setup
+    name: ${{ matrix.id }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      max-parallel: ${{ fromJSON(inputs.max_parallel) }}
+      matrix: ${{ fromJSON(needs.setup.outputs.matrix) }}
+    env:
+      OUT: out/${{ matrix.id }}
+      FARM_API: ${{ matrix.api }}
+      FARM_CFG: ${{ matrix.id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm; nproc; free -g; df -h / | tail -1
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+
+      - name: Athena APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ matrix.tag }}
+        run: |
+          mkdir -p apk "$OUT"
+          gh release download "$TAG" -R "$GITHUB_REPOSITORY" -p '*.apk' -D apk
+          mv apk/*.apk apk/app.apk
+          sha256sum apk/app.apk | tee "$OUT/apk.sha256"
+          # probe apps with INTERNET (the google_apis image has no user app with network access, so Home would be
+          # empty): a short name, a long name with a long package id, a Chinese name
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          JAR=$(ls -d "$ANDROID_HOME"/platforms/android-* | sort -V | tail -1)/android.jar
+          keytool -genkeypair -keystore p.jks -storepass android -keypass android -alias p -keyalg RSA -dname CN=probe -validity 3650 >/dev/null
+          python3 - <<'PY'
+          probes = [("org.athenafarm.probe", "FarmProbe"),
+                    ("com.example.averyveryverylongpackagename.withmanysegments.forlayouttesting", "Ein sehr langer Anwendungsname für Layout-Tests mit Umbruch"),
+                    ("org.athenafarm.zh", "测试应用网络")]
+          for i, (pkg, lab) in enumerate(probes):
+              open(f"pm{i}.xml", "w", encoding="utf-8").write(f'<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="{pkg}" android:versionCode="1" android:versionName="1"><uses-sdk android:minSdkVersion="21" android:targetSdkVersion="30"/><uses-permission android:name="android.permission.INTERNET"/><application android:label="{lab}" android:hasCode="false"/></manifest>')
+          PY
+          for i in 0 1 2; do
+            "$BT/aapt2" link -o u$i.apk --manifest pm$i.xml -I "$JAR"
+            "$BT/zipalign" -f 4 u$i.apk a$i.apk
+            "$BT/apksigner" sign --ks p.jks --ks-pass pass:android --out apk/probe$i.apk a$i.apk
+          done
+          ls -l apk
+          python3 -m pip install --quiet --user --break-system-packages pillow || sudo apt-get install -y -qq python3-pil || true
+
+      - name: Boot emulator
+        id: boot
+        run: |
+          bash scripts/emu.sh "${{ matrix.api }}" x86_64 google_apis swiftshader_indirect latest "${{ inputs.boot_timeout }}" "$OUT" && echo "booted=1" >> "$GITHUB_OUTPUT" || echo "booted=0" >> "$GITHUB_OUTPUT"
+
+      - name: UI tour
+        if: steps.boot.outputs.booted == '1'
+        run: |
+          python3 scripts/uimatrix.py --apk apk/app.apk --out "$OUT" --probes apk/probe0.apk,apk/probe1.apk,apk/probe2.apk --job ${{ matrix.job }} --build ${{ matrix.tag }}
+
+      - name: Stop emulator
+        if: always()
+        run: adb emu kill >/dev/null 2>&1 || true
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: uimatrix-${{ matrix.id }}
+          path: out/
+          if-no-files-found: warn

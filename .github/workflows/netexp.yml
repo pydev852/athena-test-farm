@@ -1,0 +1,152 @@
+name: netexp
+
+# Per-network app blocking with shell-uid (Shizuku-level) mechanisms, no Athena (scripts/netexp.py): metered deny
+# (chain 12 / updateMeteredNetworkDenyList) vs Wi-Fi and cellular, OEM_DENY_3 (chain 9) cutting open connections,
+# Wi-Fi <-> cellular switch timing with an Athena-style chain-9 watcher, apps binding to cellular, other per-uid knobs.
+# configs: "api|exps" with exps a comma list of base,metered,cut,switch,bind,other,persist,split (or "all").
+# api may name another image target: "34-ext12:google_apis_playstore" (default google_apis).
+
+on:
+  workflow_dispatch:
+    inputs:
+      configs:
+        description: 'JSON list of "api|exps"'
+        default: '["36|all"]'
+      max_parallel:
+        description: "Maximum emulator jobs at once"
+        default: "5"
+      athena_tag:
+        description: "split experiment: farm release tag with the Athena APK (its NetworkSplit is run by scripts/SplitRun.java)"
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  setup:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.m.outputs.matrix }}
+    steps:
+      - id: m
+        env:
+          CFGS: ${{ inputs.configs }}
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json, os
+          inc = []
+          for c in json.loads(os.environ["CFGS"]):
+              api, _, exps = c.partition("|")
+              exps = exps or "all"
+              if exps == "all":
+                  exps = "base,metered,cut,switch,bind,other"
+              img, _, tgt = api.partition(":")
+              tgt = tgt or "google_apis"
+              aid = img + ("" if tgt == "google_apis" else "-" + tgt)
+              inc.append({"api": api, "img": img, "target": tgt, "exps": exps,
+                          "id": f"api{aid}-" + exps.replace(",", "-")[:60] + f"-{len(inc)}"})
+          assert 0 < len(inc) <= 64, len(inc)
+          print("matrix=" + json.dumps({"include": inc}))
+          PY
+          cat "$GITHUB_OUTPUT"
+
+  netexp:
+    needs: setup
+    name: ${{ matrix.id }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 80
+    strategy:
+      fail-fast: false
+      max-parallel: ${{ fromJSON(inputs.max_parallel) }}
+      matrix: ${{ fromJSON(needs.setup.outputs.matrix) }}
+    env:
+      OUT: out/${{ matrix.id }}
+      FARM_API: ${{ matrix.img }}
+      FARM_CFG: ${{ matrix.id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm; nproc; free -g
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+
+      - name: Echo target on 203.0.113.1:8081
+        run: |
+          sudo ip addr add 203.0.113.1/32 dev lo
+          nohup python3 -I scripts/nxecho.py 203.0.113.1 8081 > "$RUNNER_TEMP/echo.log" 2>&1 &
+          sleep 1; python3 -c "import socket; s=socket.create_connection(('203.0.113.1',8081),3); s.sendall(b'hi'); print(s.recv(10))"
+
+      - name: Probe apps and device tools
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ATHENA_TAG: ${{ inputs.athena_tag }}
+        run: |
+          mkdir -p apk "$OUT"
+          gcc -O2 -static -o scripts/nxprobe scripts/nxprobe.c
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          JAR=$(ls -d "$ANDROID_HOME"/platforms/android-* | sort -V | tail -1)/android.jar
+          mkdir -p nx && javac -source 8 -target 8 -nowarn -cp "$JAR" -d nx scripts/NetExp.java \
+            && "$BT/d8" --lib "$JAR" --min-api 26 --output nx nx/*.class && mv nx/classes.dex scripts/netexp.dex && ls -l scripts/netexp.dex
+          if [ -n "$ATHENA_TAG" ]; then
+            mkdir -p apk/ath && gh release download "$ATHENA_TAG" -R "$GITHUB_REPOSITORY" -p '*.apk' -D apk/ath && mv apk/ath/*.apk apk/athena.apk
+            sha256sum apk/athena.apk | tee "$OUT/athena.sha256"
+            mkdir -p sp && javac -source 8 -target 8 -nowarn -cp "$JAR" -d sp scripts/SplitRun.java \
+              && "$BT/d8" --lib "$JAR" --min-api 26 --output sp sp/*.class && mv sp/classes.dex scripts/split.dex && ls -l scripts/split.dex
+          fi
+          keytool -genkeypair -keystore p.jks -storepass android -keypass android -alias p -keyalg RSA -dname CN=probe -validity 3650 >/dev/null
+          mk() {  # mk <suffix> <label> [activity]
+            act=""
+            [ -n "${3:-}" ] && act='<activity android:name="android.app.Activity" android:exported="true"><intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter></activity>'
+            printf '<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="org.athenafarm.%s" android:versionCode="1" android:versionName="1"><uses-sdk android:minSdkVersion="21" android:targetSdkVersion="30"/><uses-permission android:name="android.permission.INTERNET"/><application android:label="%s" android:hasCode="false">%s</application></manifest>' "$1" "$2" "$act" > m.xml
+            "$BT/aapt2" link -o u.apk --manifest m.xml -I "$JAR"
+            "$BT/zipalign" -f 4 u.apk a.apk
+            "$BT/apksigner" sign --ks p.jks --ks-pass pass:android --out "apk/$1.apk" a.apk
+          }
+          mk pa ProbeA; mk pw ProbeW; mk pc ProbeC; mk pb ProbeB; mk pf ProbeF act
+          ls -l apk
+
+      - name: Boot emulator
+        id: boot
+        run: |
+          bash scripts/emu.sh "${{ matrix.img }}" x86_64 "${{ matrix.target }}" swiftshader_indirect latest 720 "$OUT" && echo "booted=1" >> "$GITHUB_OUTPUT" || echo "booted=0" >> "$GITHUB_OUTPUT"
+
+      - name: Experiments
+        if: steps.boot.outputs.booted == '1'
+        timeout-minutes: 65
+        run: python3 -I scripts/netexp.py --probe-dir apk --exps "${{ matrix.exps }}" --out "$OUT"
+
+      - name: Stop emulator
+        if: always()
+        run: adb emu kill >/dev/null 2>&1 || true
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: netexp-${{ matrix.id }}
+          path: out/
+          if-no-files-found: warn
+
+  merge:
+    needs: netexp
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: netexp-*
+          path: all
+      - name: Merge results
+        run: |
+          mkdir -p merged
+          python3 -I scripts/netexp.py --merge all > merged/netexp-table.md
+          cat merged/netexp-table.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: netexp-table
+          path: merged/

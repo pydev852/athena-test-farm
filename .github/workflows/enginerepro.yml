@@ -1,0 +1,145 @@
+name: enginerepro
+
+# Reproduction of the Play crashes of Athena's native VPN engine (scripts/enginerepro.py) on rooted google_apis
+# emulators: traffic stress, fast VPN stop/start, session clears, Wi-Fi switches, live rule changes and malformed
+# packets written into tun0. One job per build x API x scenario group.
+
+on:
+  workflow_dispatch:
+    inputs:
+      apk_tag:
+        description: "Release tag(s) holding the APK to test, comma-separated"
+        default: "old-180,main-a996a4b-rel"
+      api_levels:
+        description: "JSON list of emulator API levels (google_apis x86_64, rooted with su)"
+        default: '["29", "31", "34", "36"]'
+      groups:
+        description: "JSON list of scenario groups, each a comma-separated scenario list (one job each)"
+        default: '["stress,toggle_am,toggle_ui,clear", "wifi,rules,mixed,malformed"]'
+      reps:
+        description: "Repetitions of each scenario in a job"
+        default: "3"
+      cycles:
+        description: "Cycles of the stop5/stop4 scenarios"
+        default: "30"
+      widen:
+        description: "1 = page out libathena code before each stop (stop5/stop4), 0 = plain"
+        default: "1"
+      max_parallel:
+        description: "Maximum emulator jobs at once"
+        default: "8"
+
+permissions:
+  contents: read
+
+jobs:
+  setup:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.m.outputs.matrix }}
+    steps:
+      - id: m
+        env:
+          TAGS: ${{ inputs.apk_tag }}
+          APIS: ${{ inputs.api_levels }}
+          GROUPS: ${{ inputs.groups }}
+        run: |
+          python3 - <<'EOF' >> "$GITHUB_OUTPUT"
+          import json, os
+          tags = [t.strip() for t in os.environ["TAGS"].split(",") if t.strip()]
+          apis = [str(a) for a in json.loads(os.environ["APIS"])]
+          groups = json.loads(os.environ["GROUPS"])
+          inc = [{"tag": t, "api": a, "group": g, "gi": i} for t in tags for a in apis for i, g in enumerate(groups)]
+          assert 0 < len(inc) <= 256, len(inc)
+          print("matrix=" + json.dumps({"include": inc}))
+          EOF
+          cat "$GITHUB_OUTPUT"
+
+  repro:
+    needs: setup
+    name: ${{ matrix.tag }} api${{ matrix.api }} g${{ matrix.gi }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      max-parallel: ${{ fromJSON(inputs.max_parallel) }}
+      matrix: ${{ fromJSON(needs.setup.outputs.matrix) }}
+    env:
+      OUT: out/${{ matrix.tag }}-api${{ matrix.api }}-g${{ matrix.gi }}
+      FARM_API: ${{ matrix.api }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm; nproc; free -g; df -h / | tail -1
+
+      - name: Servers on 203.0.113.1 (HTTP blob, slow upload sink, UDP echo)
+        # TEST-NET address on the host lo: a public-looking IP that Athena routes through the VPN
+        run: |
+          sudo ip addr add 203.0.113.1/32 dev lo
+          mkdir -p "$RUNNER_TEMP/www"
+          head -c 52428800 /dev/urandom > "$RUNNER_TEMP/www/blob.bin"
+          nohup python3 -I scripts/ersrv.py 203.0.113.1 "$RUNNER_TEMP/www" > "$RUNNER_TEMP/ersrv.log" 2>&1 &
+          sleep 2; curl -sI http://203.0.113.1:8080/blob.bin | head -2; curl -s http://203.0.113.1:8080/small | wc -c
+
+      - name: Prepare APK and device tools
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ matrix.tag }}
+        run: |
+          gcc -O2 -static -o scripts/loadgen scripts/loadgen.c
+          gcc -O2 -static -o scripts/pktinj scripts/pktinj.c
+          gcc -O2 -static -o scripts/netprobe scripts/netprobe.c
+          gcc -O2 -static -o scripts/coldlib scripts/coldlib.c
+          mkdir -p apk "$OUT"
+          gh release download "$TAG" -R "$GITHUB_REPOSITORY" -p '*.apk' -D apk
+          mv apk/*.apk apk/app.apk
+          sha256sum apk/app.apk | tee "$OUT/apk.sha256"
+
+      - name: Emulator run
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        with:
+          api-level: ${{ matrix.api }}
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          cores: 3
+          ram-size: 4096M
+          disk-size: 6G
+          emulator-boot-timeout: 900
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
+          disable-animations: true
+          script: python3 -I scripts/enginerepro.py --apk apk/app.apk --build ${{ matrix.tag }} --out ${{ env.OUT }} --scenarios "${{ matrix.group }}" --reps ${{ inputs.reps }} --cycles ${{ inputs.cycles }} --widen ${{ inputs.widen }}
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: enginerepro-${{ matrix.tag }}-api${{ matrix.api }}-g${{ matrix.gi }}
+          path: out/
+          if-no-files-found: warn
+
+  merge:
+    needs: repro
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: enginerepro-*
+          path: all
+      - name: Merge results
+        run: |
+          mkdir -p merged
+          python3 -I scripts/ermerge.py all > merged/enginerepro-table.md
+          cat merged/enginerepro-table.md >> "$GITHUB_STEP_SUMMARY"
+          find all -name result.json | while read f; do d=$(dirname "$f"); cp "$f" "merged/$(basename "$d").json"; done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: enginerepro-table
+          path: merged/
