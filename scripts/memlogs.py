@@ -143,7 +143,7 @@ def find(nodes, ts, exact=True):
 def tapn(n, why):
     # taps only into Athena (or a system dialog we expect), never blind
     f = focus()
-    if PKG not in f and "vpndialogs" not in f and "permissioncontroller" not in f:
+    if PKG not in f and "vpndialogs" not in f and "permissioncontroller" not in f and "com.android.settings" not in f:
         log(f"NO TAP {why}: focus {f}")
         return False
     x1, y1, x2, y2 = n["b"]
@@ -188,6 +188,11 @@ def system_dialogs(rounds=6):
         elif "permissioncontroller" in f or "GrantPermissions" in f:
             n = next((n for n in nodes if n.get("resource-id", "").endswith("permission_allow_button")), None)
             if n: tapn(n, "permission allow")
+        elif "RequestIgnoreBatteryOptimizations" in f or ("com.android.settings" in f and "Settings$" not in f):
+            n = next((n for n in nodes if n.get("resource-id") == "android:id/button1"), None) \
+                or next((n for n in nodes if label(n) in ("Allow", "ALLOW", "OK")), None)
+            if n: tapn(n, "battery allow")
+            else: back("settings")
         elif any("isn't responding" in label(n) or "keeps stopping" in label(n) for n in nodes):
             INFO["events"].append("system dialog: " + "; ".join(label(n) for n in nodes if label(n))[:300])
             shot(f"sysdialog-{int(time.time() - T0)}")
@@ -482,7 +487,8 @@ def setup(apk):
     o = adbx(["install", "-r", "-g", apk], 300)
     log(f"install {os.path.basename(apk)}: {o[-120:]}")
     INFO["version"] = adb(f"dumpsys package {PKG} | grep -m2 -E 'versionName|versionCode'")
-    adb(f"appops set {PKG} ACTIVATE_VPN allow")
+    # no ACTIVATE_VPN appop: with the VPN already allowed, Athena's permission sheet waits forever (VpnService.prepare
+    # returns null and nothing moves on), so the consent dialog is answered instead
     adb(f"pm grant {PKG} android.permission.POST_NOTIFICATIONS")
     adb(f"dumpsys deviceidle whitelist +{PKG}")
     # first start: Athena creates its DB and its app list

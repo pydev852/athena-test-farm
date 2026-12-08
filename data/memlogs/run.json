@@ -1,3 +1,13 @@
-{"builds": {"base": "b6c933432e4d6c67aedda5128f70bd9bef71c8ce", "new": "509507ce860093944b719be3e9bbc7b241069b76"},
- "configs": ["new|36|perf|0|4", "new|33|upgrade|0"],
- "max_parallel": 4}
+{
+ "builds": {
+  "base": "b6c933432e4d6c67aedda5128f70bd9bef71c8ce",
+  "new": "509507ce860093944b719be3e9bbc7b241069b76"
+ },
+ "configs": [
+  "new|36|perf|0|4",
+  "new|33|upgrade|0",
+  "base|33|perf|0|4"
+ ],
+ "max_parallel": 4,
+ "apk_run": "48034072955"
+}
