@@ -17,19 +17,29 @@ public class MCtl {
         @Override public Context getApplicationContext() { return this; }
     }
 
-    public static void main(String[] a) throws Exception {
+    public static void main(String[] a) {
+        try { run(a); } catch (Throwable t) { t.printStackTrace(System.out); }
+        System.exit(0);
+    }
+
+    static void run(String[] a) throws Exception {
         Looper.prepareMainLooper();
         Object at = Class.forName("android.app.ActivityThread").getMethod("systemMain").invoke(null);
         Context sys = (Context) at.getClass().getMethod("getSystemContext").invoke(at);
         Context ctx = new Shell(sys);
-        // app_process does not run the framework initializers that a zygote-forked app gets
-        try {
-            Class<?> msm = Class.forName("android.media.MediaServiceManager");
-            Class.forName("android.media.MediaFrameworkInitializer").getMethod("setMediaServiceManager", msm)
-                    .invoke(null, msm.getConstructor().newInstance());
-        } catch (Throwable t) { System.out.println("init: " + t); }
-        MediaSessionManager m = (MediaSessionManager) ctx.getSystemService(Context.MEDIA_SESSION_SERVICE);
-        List<MediaController> l = m.getActiveSessions(null);
+        // no MediaSessionManager in app_process (its MediaServiceManager is never set): ask the binder directly
+        Object sm = Class.forName("android.os.ServiceManager").getMethod("getService", String.class).invoke(null, "media_session");
+        Object ism = Class.forName("android.media.session.ISessionManager$Stub").getMethod("asInterface", android.os.IBinder.class).invoke(null, sm);
+        Object res = null;
+        for (java.lang.reflect.Method mt : ism.getClass().getMethods()) {
+            if (mt.getName().equals("getSessions") && mt.getParameterTypes().length == 2) {
+                res = mt.invoke(ism, null, 0);
+                break;
+            }
+        }
+        if (res != null && !(res instanceof List)) res = res.getClass().getMethod("getList").invoke(res);
+        java.util.ArrayList<MediaController> l = new java.util.ArrayList<>();
+        for (Object o : (List<?>) res) l.add(new MediaController(ctx, (android.media.session.MediaSession.Token) o));
         for (MediaController c : l) {
             if (!c.getPackageName().equals(a[0])) continue;
             PlaybackState st = c.getPlaybackState();
