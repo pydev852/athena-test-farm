@@ -388,11 +388,16 @@ RES["apps_installed"] = len(ok)
 RES["apps_install_s"] = round(time.time() - t0)
 RES["user_packages"] = len(adb("pm list packages -3").splitlines())
 log(f"installed {len(ok)}/{len(apps)} apps in {RES['apps_install_s']} s; user packages {RES['user_packages']}")
-PROBE_UID = pkg_uid(ok[0]) if ok else None
+# the DNS checks run as an app with INTERNET (Android 16 gives no DNS to an app without it)
+PROBE = next((p for p in ok if re.search(r"android\.permission\.INTERNET: granted=true",
+                                          adb(f"dumpsys package {p} | grep -m1 'android.permission.INTERNET'"))), None)
+PROBE_UID = pkg_uid(PROBE) if PROBE else None
+RES["probe_app"] = PROBE
+log(f"probe app {PROBE} uid {PROBE_UID}")
 # the DNS checks run as this app's uid: an app in use (Android blocks the network of never-started background apps)
-if ok:
-    for c in (f"am set-standby-bucket {ok[0]} active", f"cmd netpolicy add restrict-background-whitelist {PROBE_UID}",
-              f"cmd package set-stopped-state {ok[0]} false", f"am set-inactive {ok[0]} false", f"dumpsys deviceidle whitelist +{ok[0]}"):
+if PROBE:
+    for c in (f"am set-standby-bucket {PROBE} active", f"cmd netpolicy add restrict-background-whitelist {PROBE_UID}",
+              f"cmd package set-stopped-state {PROBE} false", f"am set-inactive {PROBE} false", f"dumpsys deviceidle whitelist +{PROBE}"):
         log(f"{c}: {adb(c)[-120:]}")
 # the launcher is busy (ANR) after so many installs: restart it and let it settle
 time.sleep(20)
