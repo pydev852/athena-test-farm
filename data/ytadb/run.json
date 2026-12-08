@@ -6,5 +6,5 @@
  "fs": 1,
  "yt_tag": "/apk/google-inc/youtube/youtube-21-47-484-release/youtube-21-47-484-3-android-apk-download/",
  "max_parallel": 3,
- "note": "round 2: force-stop before every video; replicates of base/pmclear/appops; cache-only clear, clear once, seek arms"
+ "note": "round 2b (2 cancelled: pm clear permission dialog): force-stop before every video; replicates of base/pmclear/appops; cache-only clear, clear once, seek arms"
 }
