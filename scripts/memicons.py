@@ -359,6 +359,38 @@ def dns_check(uid):
     return r
 
 
+def bitmap_count(tag):
+    """which Java Bitmaps are alive (am dumpheap -g collects first); the hprof stays on the runner"""
+    pid = adb(f"pidof {PKG}").split()
+    if not pid:
+        return
+    hp = "/data/local/tmp/athena.hprof"
+    log("dumpheap: " + root(f"rm -f {hp}; am dumpheap -g {pid[0]} {hp}", 120))
+    last = -1
+    for _ in range(60):
+        time.sleep(2)
+        sz = root(f"stat -c %s {hp} 2>/dev/null")
+        if sz.isdigit() and int(sz) > 0 and int(sz) == last:
+            break
+        last = int(sz) if sz.isdigit() else -1
+    root(f"chmod 644 {hp}")
+    local = "/tmp/athena.hprof"  # outside out/, never uploaded
+    adbx(["pull", hp, local], 300)
+    try:
+        r = subprocess.run([sys.executable, "-I", os.path.join(os.path.dirname(os.path.abspath(__file__)), "hprof_bitmaps.py"), local],
+                           capture_output=True, text=True, timeout=300)
+        res = json.loads(r.stdout) if r.returncode == 0 else {"error": r.stderr[-300:]}
+    except Exception as e:
+        res = {"error": repr(e)}
+    RES.setdefault("bitmaps", {})[tag] = res
+    log(f"bitmaps {tag}: {json.dumps(res)[:600]}")
+    try:
+        os.remove(local)
+    except OSError:
+        pass
+    root(f"rm -f {hp}")
+
+
 # ================= main =================
 log(f"START {json.dumps(INFO)}")
 adbx(["wait-for-device"], 120)
@@ -482,6 +514,8 @@ RES["list_texts_seen"] = scroll_to_end()
 shot("ui-end")
 time.sleep(10)
 meminfo("ui")
+if os.environ.get("FARM_HPROF_UI"):
+    bitmap_count("ui")
 
 # ---- 2. HOME, 45 s ----
 adb("input keyevent KEYCODE_HOME")
@@ -500,31 +534,7 @@ if pid:
     log("SIGUSR1 (GC): " + root(f"kill -10 {pid[0]}"))
     time.sleep(8)
     meminfo("gc")
-    # which Java Bitmaps are still alive (am dumpheap -g collects first); the hprof stays on the runner
-    hp = "/data/local/tmp/athena.hprof"
-    log("dumpheap: " + root(f"rm -f {hp}; am dumpheap -g {pid[0]} {hp}", 120))
-    last = -1
-    for _ in range(60):
-        time.sleep(2)
-        sz = root(f"stat -c %s {hp} 2>/dev/null")
-        if sz.isdigit() and int(sz) > 0 and int(sz) == last:
-            break
-        last = int(sz) if sz.isdigit() else -1
-    root(f"chmod 644 {hp}")
-    local = "/tmp/athena.hprof"  # outside out/, never uploaded
-    adbx(["pull", hp, local], 300)
-    try:
-        r = subprocess.run([sys.executable, "-I", os.path.join(os.path.dirname(os.path.abspath(__file__)), "hprof_bitmaps.py"), local],
-                           capture_output=True, text=True, timeout=300)
-        RES["bitmaps_after_gc"] = json.loads(r.stdout) if r.returncode == 0 else {"error": r.stderr[-300:]}
-    except Exception as e:
-        RES["bitmaps_after_gc"] = {"error": repr(e)}
-    log(f"bitmaps after gc: {json.dumps(RES['bitmaps_after_gc'])[:600]}")
-    try:
-        os.remove(local)
-    except OSError:
-        pass
-    root(f"rm -f {hp}")
+    bitmap_count("gc")
 
 # ---- 4. UI again: icons back, VPN still filtering ----
 adb(f"am start -W -n {PKG}/{ACT}", 60)

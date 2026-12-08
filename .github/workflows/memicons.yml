@@ -22,6 +22,7 @@ jobs:
       matrix: ${{ steps.m.outputs.matrix }}
       max_parallel: ${{ steps.m.outputs.max_parallel }}
       apps_key: ${{ steps.m.outputs.apps_key }}
+      hprof_ui: ${{ steps.m.outputs.hprof_ui }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - id: m
@@ -36,6 +37,7 @@ jobs:
           print("builds=" + json.dumps({"include": builds}))
           print("matrix=" + json.dumps({"include": inc}))
           print("max_parallel=" + str(min(8, int(run.get("max_parallel", 4)))))
+          print("hprof_ui=" + ("1" if run.get("hprof_ui") else ""))
           print("apps_key=memicons-apps-" + hashlib.sha256(open("data/memicons/apps.json", "rb").read()).hexdigest()[:16])
           EOF
           cat "$GITHUB_OUTPUT"
@@ -120,6 +122,7 @@ jobs:
       OUT: out/${{ matrix.id }}
       FARM_API: ${{ matrix.api }}
       FARM_REP: ${{ matrix.rep }}
+      FARM_HPROF_UI: ${{ needs.setup.outputs.hprof_ui }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
