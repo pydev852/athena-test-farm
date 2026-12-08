@@ -34,9 +34,12 @@ jobs:
               vset = p[3] if len(p) > 3 and p[3] else "music"
               watch = p[4] if len(p) > 4 and p[4] else "45"
               athena = p[5] if len(p) > 5 else ""
+              target = p[6] if len(p) > 6 and p[6] else "google_apis"
+              probe = "--probe" if len(p) > 7 and p[7] == "probe" else ""
+              tag = "" if target == "google_apis" else "-ps"
               assert vset in run["sets"], vset
-              inc.append({"arm": arm, "api": api, "athena": athena, "vset": vset, "watch": watch,
-                          "id": f"{arm.replace(':', '-')}-{vset}-api{api}-r{rep}"})
+              inc.append({"arm": arm, "api": api, "athena": athena, "vset": vset, "watch": watch, "target": target, "probe": probe,
+                          "id": f"{arm.replace(':', '-')}-{vset}-api{api}{tag}-r{rep}"})
           assert 0 < len(inc) <= 24 and len({x["id"] for x in inc}) == len(inc), inc
           print("matrix=" + json.dumps({"include": inc}))
           EOF
@@ -88,7 +91,7 @@ jobs:
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
         with:
           api-level: ${{ matrix.api }}
-          target: google_apis
+          target: ${{ matrix.target }}
           arch: x86_64
           profile: pixel_6
           cores: 3
@@ -97,7 +100,7 @@ jobs:
           emulator-boot-timeout: 900
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
           disable-animations: true
-          script: python3 -I scripts/ytt.py --arm '${{ matrix.arm }}' --yt apk/yt.apk --athena "$([ -f apk/athena.apk ] && echo apk/athena.apk)" --videos "$(python3 -c 'import json; print(json.load(open("data/ytt/run.json"))["sets"]["${{ matrix.vset }}"])')" --watch ${{ matrix.watch }} --out ${{ env.OUT }}
+          script: python3 -I scripts/ytt.py --arm '${{ matrix.arm }}' --yt apk/yt.apk --athena "$([ -f apk/athena.apk ] && echo apk/athena.apk)" --videos "$(python3 -c 'import json; print(json.load(open("data/ytt/run.json"))["sets"]["${{ matrix.vset }}"])')" --watch ${{ matrix.watch }} ${{ matrix.probe }} --out ${{ env.OUT }}
 
       - name: Packet capture summary
         if: always()

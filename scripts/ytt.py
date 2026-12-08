@@ -30,6 +30,7 @@ P.add_argument("--videos", required=True)
 P.add_argument("--watch", type=int, default=45)
 P.add_argument("--athena", default="")
 P.add_argument("--out", required=True)
+P.add_argument("--probe", action="store_true", help="skip videos behind the bot wall (checked in the first 16 s) and stop after the first one that plays")
 A = P.parse_args()
 
 OUT = os.path.abspath(A.out)
@@ -126,7 +127,7 @@ def sample():
             x1, y1, x2, y2 = (int(m.group(i)) for i in range(2, 6))
             if x2 > x1 and y2 > y1:
                 vis.append(m.group(6))
-    st = re.search(r"state=PlaybackState \{state=(\d+), position=(-?\d+)", ms)
+    st = re.search(r"state=PlaybackState \{state=(?:[A-Z_]+\()?(\d+)\)?, position=(-?\d+)", ms)
     desc = re.search(r"description=([^\n]*)", ms)
     return {"ids": sorted(set(vis)), "adish": sorted({v for v in vis if ADISH.search(v)}),
             "ps": int(st.group(1)) if st else None, "pos": int(st.group(2)) if st else None,
@@ -167,7 +168,7 @@ def rst_all(uid, why):
 
 
 def open_video(vid):
-    v, _, t = vid.partition("@")
+    v, _, t = vid.split("#")[0].partition("@")
     url = "https://www.youtube.com/watch?v=" + v + (f"&t={t}s" if t else "")
     return adb(f"am start -W -a android.intent.action.VIEW -d {shlex.quote(url)} {YT}", 60)
 
@@ -256,6 +257,9 @@ def dismiss(nodes):
     return False
 
 
+BOT_RX = re.compile(r"not a bot|content isn.t available|sign in to confirm", re.I)
+
+
 def watch(idx, vid, uid):
     v = {"i": idx, "vid": vid, "samples": [], "events": []}
     t0 = time.time()
@@ -270,7 +274,9 @@ def watch(idx, vid, uid):
     lastpos = None
     blk = Block(uid, "drop" if A.arm == "h1drop" else "reset") if A.arm in ("h1", "h1drop") else None
     next_res = 0.0
-    while time.time() - t0 < A.watch:
+    wmax = int(vid.split("#")[1]) if "#" in vid else A.watch
+    walls = []
+    while time.time() - t0 < wmax:
         dt = time.time() - t0
         s = sample()
         s["t"] = round(dt, 2)
@@ -308,8 +314,15 @@ def watch(idx, vid, uid):
                 if adt:
                     log(f"  ad text at {dt:.1f}s: {adt[:6]}")
                 log(f"  ui {k}s: {tx[:25]}")
+                walls.append(any(BOT_RX.search(x or "") for x in tx))
+                if A.probe and k == 16 and len(walls) >= 2 and all(walls[-2:]):
+                    v["bot"] = True
+                    log(f"  bot wall at 9 s and 16 s: skip {vid}")
+                    break
                 if dismiss(nodes):
                     v["events"].append({"t": round(dt, 1), "dismissed": True})
+        if v.get("bot"):
+            break
         if A.arm == "reopen_ad" and first_ad is not None and not reopened and dt - first_ad >= 1.0:
             reopened = True
             v["events"].append({"t": round(dt, 1), "reopen": True})
@@ -587,8 +600,15 @@ else:
       log(f"after dismiss: {texts(n)[:30]}")
 
 vids = [x for x in A.videos.split(",") if x]
+RES["probe"] = A.probe
 for i, vid in enumerate(vids):
+    if A.probe and i:
+        log("force-stop YouTube: " + adb(f"am force-stop {YT}"))
+        time.sleep(2)
     watch(i, vid, uid)
+    if A.probe and not RES["videos"][-1].get("bot"):
+        log(f"probe: {vid} played, stop here")
+        break
     if YT not in focus():
         log("YouTube not in front: " + focus())
 
