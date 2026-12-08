@@ -1,7 +1,8 @@
 {
- "note": "fix1 (2): mem-all + details and Logs off the main thread (compare with run 48046272333)",
+ "note": "upper bound of any baseline profile: fix1 compiled with -m speed (APKs of run 48067668809)",
+ "apk_run": 48067668809,
  "variants": {
-  "fix1": {"ref": "ui-smooth-src-fix1"}
+  "fix1speed": {"ref": "ui-smooth-src-fix1", "apk": "fix1", "args": "--compile speed --skip jank,logs,traces,back"}
  },
  "apis": [33, 36],
  "reps": 2

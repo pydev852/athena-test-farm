@@ -414,7 +414,7 @@ class Run:
         """the state of an installed app after Android's background dexopt: the APK's baseline profile, speed-profile"""
         o = self.sh(f"cmd package compile --reset {PKG}; am start -W -n {COMP} >/dev/null; sleep 10; "
                     f"am broadcast -a androidx.profileinstaller.action.INSTALL_PROFILE {PKG}/androidx.profileinstaller.ProfileInstallReceiver; "
-                    f"sleep 3; am force-stop {PKG}; cmd package compile -m speed-profile -f {PKG}; "
+                    f"sleep 3; am force-stop {PKG}; cmd package compile -m {self.a.compile} -f {PKG}; "
                     f"dumpsys package dexopt | grep -A2 '\\[{PKG}\\]'", 600)
         self.log(f"compile: {o.strip()[-300:]}")
         self.res["checks"]["dexopt"] = re.findall(r"status=([\w-]+)\] \[reason=([\w-]+)", o)
@@ -822,6 +822,7 @@ def main():
     ap.add_argument("--only", default="", help="frame scenarios to run (comma list)")
     ap.add_argument("--skip", default="", help="phases to skip: cold,warm,hot,jank,traces,logs")
     ap.add_argument("--traces", type=int, default=1)
+    ap.add_argument("--compile", default="speed-profile", help="ART compiler filter after the profile is installed")
     ap.add_argument("--trace-only", default="", help="only these traces: nav,warm")
     a = ap.parse_args()
     if a.fetch:
