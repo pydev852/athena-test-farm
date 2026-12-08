@@ -31,7 +31,15 @@ def ctl():
 
 
 def match(name, pats):
+    """'*' = every name, '~pattern' = an exception (never answered by the mode)"""
     for p in pats:
+        if p.startswith("~") and match(name, [p[1:]]):
+            return None
+    for p in pats:
+        if p.startswith("~"):
+            continue
+        if p == "*":
+            return p
         if p.startswith("*."):
             s = p[2:]
             if name == s or name.endswith("." + s):

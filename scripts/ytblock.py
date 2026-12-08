@@ -13,7 +13,7 @@ A condition is parts joined by '+':
   quic:<reject|drop>         iptables: YouTube's UDP 443 rejected (ICMP port unreachable) or dropped
   athena:<group>             Athena (VPN mode) with a custom block list = the group's names; 'athena:none' = VPN, no list
 """
-import argparse, base64, gzip, io, json, os, re, shlex, subprocess, sys, threading, time
+import argparse, base64, collections, gzip, io, json, os, re, shlex, subprocess, sys, threading, time
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--conds", required=True)
@@ -42,8 +42,19 @@ SUM = {"conds": {}, "api": os.environ.get("FARM_API"), "run": os.environ.get("GI
 SINKS = {"203.0.113.1": "rst", "203.0.113.2": "drop", "203.0.113.3": "unreach"}
 AD_ID = re.compile(r"(?:^|[/_])(ad|ads)(?:_|$)|skip|sponsor|advertis|instream|ad_badge|adbadge|ad_progress|ad_countdown|"
                    r"ad_text|ad_title|ad_cta|player_overlay_ad|visit_advertiser", re.I)
-AD_TXT = re.compile(r"^(skip|skip ad|skip ads|sponsored|ad|visit advertiser|my ad center|why this ad\??|learn more)$|"
-                    r"\bad \d+ of \d+\b|^ad ?[·•]|\bsponsored\b|skip ad", re.I)
+AD_TXT = re.compile(r"^(skip|skip ad|skip ads|sponsored|ad|visit advertiser|stop ads|my ad center|why this ad\??)$|"
+                    r"\bad \d+ of \d+\b|^ad ?[·•]|skip ad", re.I)
+CARD_TXT = re.compile(r"^Sponsored - ", re.I)
+PROG = re.compile(r"(?:(\d+) hours? )?(\d+) minutes? (\d+) seconds? of (?:(\d+) hours? )?(\d+) minutes? (\d+) seconds?")
+
+
+def prog(txt):
+    for x in txt:
+        m = PROG.search(x)
+        if m:
+            g = [int(v or 0) for v in m.groups()]
+            return g[0] * 3600 + g[1] * 60 + g[2], g[3] * 3600 + g[4] * 60 + g[5]
+    return None
 BOT_TXT = re.compile(r"confirm you.re not a bot|not a bot", re.I)
 ALWAYS_IDS = {"ad_details_container_layout", "ads_additional_view_container"}
 ERR_TXT = re.compile(r"something went wrong|an error occurred|tap to retry|playback error|you're offline|no connection|"
@@ -219,7 +230,8 @@ def base_net():
     """DNS of the whole guest to ytdns, DoT off, sinkhole addresses handled; done once"""
     adb("settings put global private_dns_mode off")
     for proto in ("udp", "tcp"):
-        r = root(f"iptables -w -t nat -I OUTPUT -p {proto} --dport 53 ! -d 10.0.2.2 -j DNAT --to-destination 10.0.2.2:{A.dnsport}")
+        r = root(f"iptables -w -t nat -I OUTPUT -o wlan0 -p {proto} --dport 53 ! -d 10.0.2.2 -j DNAT --to-destination 10.0.2.2:{A.dnsport}; "
+                 f"iptables -w -t nat -I OUTPUT -o eth0 -p {proto} --dport 53 ! -d 10.0.2.2 -j DNAT --to-destination 10.0.2.2:{A.dnsport}")
         log(f"DNAT {proto} 53 -> ytdns: {r[-200:]}")
         root(f"ip6tables -w -I OUTPUT -p {proto} --dport 53 -j REJECT")
     root("iptables -w -N ytsink; iptables -w -I OUTPUT -j ytsink")
@@ -333,7 +345,7 @@ def watch(cdir, vi, vid, cond):
     samples = []
     k = 0
     deadline = t0 + A.watch
-    hard = t0 + A.watch + 90
+    hard = t0 + A.watch + 60
     ad_last = None
     while True:
         now = time.time()
@@ -341,9 +353,12 @@ def watch(cdir, vi, vid, cond):
             break
         k += 1
         s = {"t": round(now - t0, 1)}
-        png = adbbin(["exec-out", "screencap", "-p"])
-        jp = os.path.join(cdir, f"{tag}-{k:03d}.jpg")
-        s["img"] = shot_stats(png, jp)
+        if k % 2 == 1:
+            png = adbbin(["exec-out", "screencap", "-p"])
+            jp = os.path.join(cdir, f"{tag}-{k:03d}.jpg")
+            s["img"] = shot_stats(png, jp)
+        else:
+            s["img"] = {}
         ids, raw = top_ids()
         vis = [i for i in ids if i[0] == "V" and i[2] > 0 and i[3] > 0]
         s["ad_ids"] = sorted({i[1] for i in vis if AD_ID.search(i[1]) and i[1] not in ALWAYS_IDS})
@@ -353,7 +368,7 @@ def watch(cdir, vi, vid, cond):
         s["media"] = media()
         if k == 3 and vi < 2:
             open(os.path.join(cdir, f"{tag}-media.txt"), "w").write(adb("dumpsys media_session", 20))
-        if k % 2 == 1:
+        if True:
             nodes, ok = uidump(os.path.join(cdir, f"{tag}-{k:03d}-ui.xml"))
             txt = [(n.get("text") or n.get("content-desc") or "").strip() for n in nodes]
             txt = [x for x in txt if x]
@@ -361,11 +376,15 @@ def watch(cdir, vi, vid, cond):
             s["ad_txt"] = [x for x in txt if AD_TXT.search(x)][:8]
             s["err_txt"] = [x for x in txt if ERR_TXT.search(x)][:5]
             s["bot"] = any(BOT_TXT.search(x) for x in txt)
+            s["card"] = any(CARD_TXT.search(x) for x in txt)
+            s["prog"] = prog(txt)
             s["texts"] = txt[:40]
             s["ui_ids"] = sorted({n.get("resource-id", "").split("/")[-1] for n in nodes if AD_ID.search(n.get("resource-id", "").split("/")[-1] or "-")} - ALWAYS_IDS)[:20]
         s["focus"] = focus()[-90:]
         if s["ad_ids"] or s.get("ad_txt") or s.get("ui_ids"):
             ad_last = time.time()
+        if s.get("prog") and s["prog"][1] >= 120 and s["prog"][0] >= 40 and now - t0 > 30:
+            samples.append(s); break
         samples.append(s)
         time.sleep(0.5)
     p1 = pid(YT); c1 = cpu_ticks(p1)
@@ -384,6 +403,18 @@ def watch(cdir, vi, vid, cond):
     r["bot"] = sum(1 for x in samples if x.get("bot"))
     r["ad_txt_all"] = sorted({e for x in samples for e in x.get("ad_txt", [])})[:12]
     r["ad_ids_all"] = sorted({e for x in samples for e in x["ad_ids"]})[:12]
+    pr = [(x["t"], x["prog"]) for x in samples if x.get("prog")]
+    r["prog"] = pr
+    durs = collections.Counter(p[1] for _, p in pr)
+    cdur = max(durs) if durs else None
+    r["content_dur"] = cdur
+    r["inplayer_ad_t"] = [x["t"] for x in samples if x["ad_ids"] or x.get("ad_txt") or (x.get("prog") and cdur and x["prog"][1] != cdur)]
+    r["ad_durs"] = sorted({p[1] for _, p in pr if p[1] != cdur})
+    cp = [(t, p[0]) for t, p in pr if p[1] == cdur]
+    r["content_first"] = cp[0] if cp else None
+    r["content_last"] = cp[-1] if cp else None
+    r["card"] = sum(1 for x in samples if x.get("card"))
+    log(f"{cond} {tag}: INPLAYER_AD={len(r['inplayer_ad_t'])} ad_durs={r['ad_durs']} content={r['content_first']}->{r['content_last']} of {cdur} card={r['card']}")
     log(f"{cond} {tag}: ad_first={r['ad_first']} ad_last={r['ad_last']} playing={r['playing_samples']}/{len(samples)} "
         f"pos_max={r['pos_max']} black={r['black_samples']} bot={r['bot']} adtxt={r['ad_txt_all']} adids={r['ad_ids_all']} err={r['errors']} cpu={r['cpu_s']} metas={sorted({x['media'].get('meta','')[:60] for x in samples})[:4]}")
     return r
