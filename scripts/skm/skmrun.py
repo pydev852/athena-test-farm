@@ -431,22 +431,26 @@ def watch_open(td, arm, tag):
     return o
 
 
-def trial_off_on(td, arm, res):
-    """open 1: first open on the fresh emulator (primary sample). open 2: after pm clear of YouTube + warm-up
-    (secondary sample: a new visitor again, so another ad)"""
+def trial_off_on(td, xarm, res):
+    """open 1: first open on the fresh emulator (primary sample). Then after pm clear of YouTube + warm-up, more opens
+    (secondary samples: a new visitor again, so another ad): 1 more for off/on, 3 more for onx (on without the cost
+    phase, run to collect more skippable ads)"""
+    arm = "on" if xarm.startswith("on") else "off"
     hp = None
     if arm == "on":
         hp = helper_start("full", "helper.log")
         res["helper_pid"] = hp
     res["opens"] = [watch_open(td, arm, "o1")]
-    log("pm clear:", adb(f"am force-stop {YT}; pm clear {YT}; pm grant {YT} android.permission.POST_NOTIFICATIONS", 60))
-    warmup(td)
-    res["opens"].append(watch_open(td, arm, "o2"))
+    for k in range(2, (4 if xarm == "onx" else 2) + 1):
+        log("pm clear:", adb(f"am force-stop {YT}; pm clear {YT}; pm grant {YT} android.permission.POST_NOTIFICATIONS", 60))
+        warmup(td)
+        res["opens"].append(watch_open(td, arm, f"o{k}"))
     if arm == "on":
         helper_stop(hp)
         res["helper_log"] = adb(f"cat {DEV}/helper.log", 30)
         res["op_after_helper_stop"] = opmode()
-        cost_phase(td, res)
+        if xarm == "on":
+            cost_phase(td, res)
         res["op_end"] = opmode()
 
 
@@ -566,7 +570,7 @@ def main():
             else:
                 adb("logcat -c")
                 warmup(td)
-                if arm in ("off", "on"):
+                if arm in ("off", "on", "onx"):
                     trial_off_on(td, arm, res)
                 else:
                     trial_rob(td, (order or "home-ytkill-hterm").split("-"), res)

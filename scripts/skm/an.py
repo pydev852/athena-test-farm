@@ -29,6 +29,10 @@ def audio_events(path, uid):
     if not os.path.exists(path):
         return out
     yt_piids = set()
+    if not uid or not str(uid).isdigit():
+        # fall back: the app uid (>= 10000) that owns a USAGE_MEDIA AudioTrack
+        m = re.search(r"new player piid:\d+ uid/pid:(1\d{4})/\d+ type:android.media.AudioTrack attr:AudioAttributes: usage=USAGE_MEDIA", open(path, errors="replace").read())
+        uid = m.group(1) if m else "none"
     for ln in open(path, errors="replace"):
         m = re.match(r"(\d\d)-(\d\d) (\d\d):(\d\d):(\d\d):(\d\d\d) (.*)", ln.strip())
         if not m:
@@ -125,9 +129,9 @@ def main():
         if r.get("status") != "ok":
             continue
         hev, hstart = (None, None)
-        if r["arm"] == "on":
+        if r["arm"] in ("on", "onx"):
             hev, hstart = helper_events(r.get("helper_log", ""))
-        if r["arm"] in ("on", "off"):
+        if r["arm"] in ("on", "off", "onx"):
             ops = r["opens"]
             for i, o in enumerate(ops):
                 nxt = ops[i + 1]["t_open_cs"] if i + 1 < len(ops) else 10 ** 12
