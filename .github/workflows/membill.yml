@@ -1,0 +1,191 @@
+name: membill
+
+# Memory check of the Play billing / library cleanup (scripts/membill.py). Builds Athena twice on the runner, from
+# this repo's branches mem-billing-base (Kin69/Athena main b6c9334, "before") and mem-billing-src (the fix, "after"),
+# with the steps of Athena's own nightly-build.yml, then measures both on emulators.
+# Runs on a push of data/membill/run.json to this branch. Config lines: "variant|flavor|mode|api|run".
+#   mode mem:     google_apis image (root): HaGeZi Pro pushed as the Ad protection list, VPN on, open/close loops, meminfo
+#   mode billing: google_apis_playstore image (Play Store, no root, no account): billing connection lifecycle
+
+on:
+  push:
+    branches: [mem-billing]
+    paths: [data/membill/run.json]
+
+permissions:
+  contents: read
+
+jobs:
+  setup:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.m.outputs.matrix }}
+      max_parallel: ${{ steps.m.outputs.max_parallel }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: m
+        run: |
+          python3 - <<'EOF' >> "$GITHUB_OUTPUT"
+          import json
+          run = json.load(open("data/membill/run.json"))
+          print("max_parallel=" + str(min(12, int(run.get("max_parallel", 8)))))
+          inc = []
+          for c in run["configs"]:
+              variant, flavor, mode, api, n = c.split("|")
+              inc.append({"variant": variant, "flavor": flavor, "mode": mode, "api": api, "run": n,
+                          "id": f"{variant}-{flavor}-{mode}-api{api}-r{n}"})
+          assert 0 < len(inc) <= 30 and len({x["id"] for x in inc}) == len(inc), inc
+          print("matrix=" + json.dumps({"include": inc}))
+          EOF
+          cat "$GITHUB_OUTPUT"
+
+  build:
+    name: build-${{ matrix.variant }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - variant: before
+            ref: mem-billing-base
+          - variant: after
+            ref: mem-billing-src
+    steps:
+      - name: Check out Athena (${{ matrix.ref }})
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ matrix.ref }}
+          submodules: true
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v6
+        with:
+          java-version: 17
+          distribution: 'temurin'
+          cache: gradle
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: app/src/main/go/go.mod
+          cache: false
+
+      - name: Set up Android NDK and build tools
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;30.0.16248370" "build-tools;37.0.0"
+
+      - name: Build release APKs (both flavors, signed with the debug key)
+        run: |
+          chmod +x gradlew
+          git log --oneline -1
+          ./gradlew assemblePlaystoreRelease assembleFdroidRelease
+
+      - name: Sizes
+        run: |
+          mkdir -p dist
+          cp app/build/outputs/apk/playstore/release/app-playstore-release.apk dist/athena-playstore-${{ matrix.variant }}.apk
+          cp app/build/outputs/apk/fdroid/release/app-fdroid-release.apk dist/athena-fdroid-${{ matrix.variant }}.apk
+          cp app/build/outputs/mapping/playstoreRelease/mapping.txt dist/mapping-playstore-${{ matrix.variant }}.txt
+          cp app/build/outputs/mapping/fdroidRelease/mapping.txt dist/mapping-fdroid-${{ matrix.variant }}.txt
+          git log -1 --format='%H %s' > dist/commit-${{ matrix.variant }}.txt
+          python3 - <<'EOF'
+          import json, zipfile, os, glob
+          out = {}
+          for f in sorted(glob.glob("dist/*.apk")):
+              z = zipfile.ZipFile(f)
+              dex = [(i.filename, i.file_size, i.compress_size) for i in z.infolist() if i.filename.endswith(".dex")]
+              jna = [i for i in z.infolist() if i.filename.startswith("com/sun/jna/")]
+              out[os.path.basename(f)] = {"apk_bytes": os.path.getsize(f), "dex": dex,
+                                          "dex_bytes": sum(d[1] for d in dex), "dex_compressed_bytes": sum(d[2] for d in dex),
+                                          "jna_entries": len(jna), "jna_compressed_bytes": sum(i.compress_size for i in jna),
+                                          "entries": len(z.infolist())}
+          for f in sorted(glob.glob("dist/mapping-*.txt")):
+              cls = [l for l in open(f, errors="replace") if not l.startswith((" ", "#"))]
+              pk = {}
+              for l in cls:
+                  n = l.split(" -> ")[0]
+                  for p in ("okhttp3.", "okio.", "retrofit2.", "com.google.gson.", "org.pcap4j.", "com.sun.jna.", "org.xbill.dns.",
+                            "com.android.billingclient.", "kotlinx.serialization."):
+                      if n.startswith(p):
+                          pk[p] = pk.get(p, 0) + 1
+              out[os.path.basename(f)] = {"classes_in_mapping": len(cls), "by_package": pk}
+          json.dump(out, open("dist/sizes-${{ matrix.variant }}.json", "w"), indent=1)
+          print(json.dumps(out, indent=1))
+          EOF
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: apk-${{ matrix.variant }}
+          path: dist/
+
+  lists:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          mkdir -p lists
+          curl -fsSL --retry 4 -A "athena-test-farm (CI for github.com/Kin69/Athena)" -o lists/pro.txt https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/pro.txt
+          wc -l lists/pro.txt; sha256sum lists/pro.txt | tee lists/pro.sha256; head -12 lists/pro.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: lists
+          path: lists/
+
+  test:
+    needs: [setup, build, lists]
+    name: ${{ matrix.id }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      max-parallel: ${{ fromJSON(needs.setup.outputs.max_parallel) }}
+      matrix: ${{ fromJSON(needs.setup.outputs.matrix) }}
+    env:
+      OUT: out/${{ matrix.id }}
+      FARM_API: ${{ matrix.api }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+          mkdir -p "$OUT"
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: apk-${{ matrix.variant }}
+          path: apk
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: lists
+          path: lists
+
+      - name: Boot emulator
+        id: boot
+        run: |
+          TGT=google_apis; [ "${{ matrix.mode }}" = billing ] && TGT=google_apis_playstore
+          bash scripts/emu.sh "${{ matrix.api }}" x86_64 "$TGT" swiftshader_indirect latest 900 "$OUT" && echo "booted=1" >> "$GITHUB_OUTPUT" || echo "booted=0" >> "$GITHUB_OUTPUT"
+
+      - name: Measure
+        if: steps.boot.outputs.booted == '1'
+        run: |
+          python3 -I scripts/membill.py --apk apk/athena-${{ matrix.flavor }}-${{ matrix.variant }}.apk \
+            --mapping apk/mapping-${{ matrix.flavor }}-${{ matrix.variant }}.txt --variant ${{ matrix.variant }} \
+            --flavor ${{ matrix.flavor }} --mode ${{ matrix.mode }} --list lists/pro.txt --out "$OUT"
+
+      - name: Stop emulator
+        if: always()
+        run: adb emu kill >/dev/null 2>&1 || true
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: res-${{ matrix.id }}
+          path: out/
+          if-no-files-found: warn

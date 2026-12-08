@@ -1,0 +1,13 @@
+{
+ "configs": [
+  "before|playstore|mem|33|1", "before|playstore|mem|33|2", "before|playstore|mem|33|3",
+  "after|playstore|mem|33|1", "after|playstore|mem|33|2", "after|playstore|mem|33|3",
+  "before|playstore|mem|36|1", "before|playstore|mem|36|2", "before|playstore|mem|36|3",
+  "after|playstore|mem|36|1", "after|playstore|mem|36|2", "after|playstore|mem|36|3",
+  "before|playstore|billing|33|1", "after|playstore|billing|33|1",
+  "before|playstore|billing|36|1", "after|playstore|billing|36|1",
+  "before|fdroid|mem|36|1", "after|fdroid|mem|36|1"
+ ],
+ "max_parallel": 10,
+ "note": "round 1"
+}
