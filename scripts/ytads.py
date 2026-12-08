@@ -449,7 +449,7 @@ t_stop = time.time() + float(os.environ.get("YT_BUDGET_S", "4800"))
 for i, (vid, start, secs) in enumerate(vids):
     if time.time() > t_stop:
         log("time budget reached"); break
-    how = "fresh" if i % 3 == 0 else "warm"
+    how = "fresh" if (i % 3 == 0 or "fresh" in A.extra.split(",")) else "warm"
     if "clear" in A.extra.split(",") and i > 0:
         how = "clear"
         fresh_visitor()

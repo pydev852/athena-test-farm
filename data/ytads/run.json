@@ -1,113 +1,50 @@
 {
-"rev": 5,
+"rev": 6,
 "configs": [
 {
-"id": "ath-off-0",
+"id": "ath-quar4",
 "mode": "athena",
 "api": 33,
-"videos": "v:dQw4w9WgXcQ 0 100",
+"videos": "set-dqw.txt",
 "tag": "ytgate-84d24ed",
-"extra": "policy=off"
+"extra": "fresh,policy=quarantine:4"
 },
 {
-"id": "ath-quarantine4-0",
+"id": "ath-off",
 "mode": "athena",
 "api": 33,
-"videos": "v:dQw4w9WgXcQ 0 100",
+"videos": "set-dqw.txt",
 "tag": "ytgate-84d24ed",
-"extra": "policy=quarantine:4"
+"extra": "fresh,policy=off"
 },
 {
-"id": "ath-first20-0",
+"id": "raw-dqw1",
+"mode": "raw",
+"api": 33,
+"videos": "set-dqw.txt",
+"extra": "fresh"
+},
+{
+"id": "ath-quar10",
 "mode": "athena",
 "api": 33,
-"videos": "v:dQw4w9WgXcQ 0 100",
+"videos": "set-dqw.txt",
 "tag": "ytgate-84d24ed",
-"extra": "policy=first:20"
+"extra": "fresh,policy=quarantine:10"
 },
 {
-"id": "lab0",
+"id": "raw-dqw2",
+"mode": "raw",
+"api": 33,
+"videos": "set-dqw.txt",
+"extra": "fresh"
+},
+{
+"id": "mitm-dqw",
 "mode": "mitm",
 "api": 33,
-"videos": "v:dQw4w9WgXcQ 0 80"
-},
-{
-"id": "lab1",
-"mode": "mitm",
-"api": 33,
-"videos": "v:kJQP7kiw5Fk 0 80"
-},
-{
-"id": "lab2",
-"mode": "mitm",
-"api": 33,
-"videos": "v:JGwWNGJdvx8 0 80"
-},
-{
-"id": "ath-off-1",
-"mode": "athena",
-"api": 33,
-"videos": "v:kJQP7kiw5Fk 0 100",
-"tag": "ytgate-84d24ed",
-"extra": "policy=off"
-},
-{
-"id": "ath-quarantine4-1",
-"mode": "athena",
-"api": 33,
-"videos": "v:kJQP7kiw5Fk 0 100",
-"tag": "ytgate-84d24ed",
-"extra": "policy=quarantine:4"
-},
-{
-"id": "ath-first20-1",
-"mode": "athena",
-"api": 33,
-"videos": "v:kJQP7kiw5Fk 0 100",
-"tag": "ytgate-84d24ed",
-"extra": "policy=first:20"
-},
-{
-"id": "lab3",
-"mode": "mitm",
-"api": 33,
-"videos": "v:OPf0YbXqDm0 0 80"
-},
-{
-"id": "lab4",
-"mode": "mitm",
-"api": 33,
-"videos": "v:fJ9rUzIMcZQ 0 80"
-},
-{
-"id": "lab5",
-"mode": "mitm",
-"api": 33,
-"videos": "v:MCAPRAEG9wk 1500 120"
-},
-{
-"id": "ath-off-2",
-"mode": "athena",
-"api": 33,
-"videos": "v:RgKAFK5djSk 0 100",
-"tag": "ytgate-84d24ed",
-"extra": "policy=off"
-},
-{
-"id": "ath-quarantine4-2",
-"mode": "athena",
-"api": 33,
-"videos": "v:RgKAFK5djSk 0 100",
-"tag": "ytgate-84d24ed",
-"extra": "policy=quarantine:4"
-},
-{
-"id": "ath-first20-2",
-"mode": "athena",
-"api": 33,
-"videos": "v:RgKAFK5djSk 0 100",
-"tag": "ytgate-84d24ed",
-"extra": "policy=first:20"
+"videos": "set-dqw.txt",
+"extra": "fresh"
 }
 ]
 }
