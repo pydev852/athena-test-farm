@@ -1,7 +1,7 @@
 {
- "note": "final: ui-smooth without the measurement changes, for the S9",
+ "note": "final: ui-smooth 286abb5 without the measurement changes, for the S9",
  "variants": {
-  "final": {"ref": "ui-smooth-src-fix1", "measure": false, "emulator": false}
+  "final2": {"ref": "ui-smooth-src-final", "measure": false, "emulator": false}
  },
  "apis": [33],
  "reps": 1
