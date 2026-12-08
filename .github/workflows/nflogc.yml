@@ -1,0 +1,283 @@
+name: nflogc
+
+# Athena's root-mode nflog helper rewritten from Go to C (branch nflog-c, data/nflog-c/athena.patch on top of
+# Kin69/Athena main b6c9334). Builds both (fdroid + playstore release, the steps of Athena's nightly-build.yml; Go only
+# for the old one), then on rooted google_apis x86_64 emulators:
+#   diff  the Go and the C helper side by side on the same traffic (scripts/nflogc/diff.py), line by line
+#   e2e   Athena's root mode with packet logs on, with each build (scripts/nflogc_e2e.py, root.py + scenario nflog)
+# Runs on a push of data/nflog-c/run.json to this branch.
+
+on:
+  push:
+    branches: [nflog-c]
+    paths: [data/nflog-c/run.json]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  setup:
+    runs-on: ubuntu-latest
+    outputs:
+      diff: ${{ steps.m.outputs.diff }}
+      e2e: ${{ steps.m.outputs.e2e }}
+      apk_run: ${{ steps.m.outputs.apk_run }}
+      max_parallel: ${{ steps.m.outputs.max_parallel }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: m
+        run: |
+          python3 - <<'EOF' >> "$GITHUB_OUTPUT"
+          import json
+          run = json.load(open("data/nflog-c/run.json"))
+          print("apk_run=" + str(run.get("apk_run", "")))
+          print("max_parallel=" + str(min(12, int(run.get("max_parallel", 8)))))
+          d = [{"api": a, "id": f"diff-api{a}"} for a in run.get("diff", [])]
+          e = []
+          for c in run.get("e2e", []):
+              build, api, abi = c.split("|")
+              e.append({"build": build, "api": api, "abi": abi, "id": f"e2e-{build}-api{api}-{abi}"})
+          print("diff=" + json.dumps({"include": d or [{"api": "none", "id": "none"}]}))
+          print("e2e=" + json.dumps({"include": e or [{"build": "none", "api": "none", "abi": "none", "id": "none"}]}))
+          EOF
+          cat "$GITHUB_OUTPUT"
+
+  build:
+    needs: setup
+    if: needs.setup.outputs.apk_run == ''
+    name: build-${{ matrix.name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        name: [go, c]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: farm
+
+      - name: Check out Athena b6c9334
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: Kin69/Athena
+          ref: b6c933432e4d6c67aedda5128f70bd9bef71c8ce
+          path: athena
+          submodules: true
+
+      - name: Apply the C helper patch
+        if: matrix.name == 'c'
+        working-directory: athena
+        run: |
+          git -c user.name=farm -c user.email=farm@localhost am ../farm/data/nflog-c/athena.patch
+          git log --oneline -2
+          ls app/src/main/go 2>&1 | head -2
+
+      - name: Set up Java 17
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
+        with:
+          java-version: 17
+          distribution: 'temurin'
+
+      - name: Set up Go
+        if: matrix.name == 'go'
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: athena/app/src/main/go/go.mod
+          cache: false
+
+      - name: Set up Android NDK and build tools
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;30.0.16248370" "build-tools;37.0.0"
+
+      - name: Build release APKs (fdroid, playstore)
+        working-directory: athena
+        run: |
+          which go || echo "no go on PATH"
+          chmod +x gradlew
+          time ./gradlew assembleFdroidRelease assemblePlaystoreRelease
+          mkdir -p ../apk
+          cp app/build/outputs/apk/fdroid/release/app-fdroid-release.apk ../apk/${{ matrix.name }}-fdroid.apk
+          cp app/build/outputs/apk/playstore/release/app-playstore-release.apk ../apk/${{ matrix.name }}-playstore.apk
+          git rev-parse HEAD > ../apk/${{ matrix.name }}.sha
+
+      - name: Go helper for x86_64 (test only) and an fdroid APK with it
+        if: matrix.name == 'go'
+        working-directory: athena/app/src/main/go
+        run: |
+          TC="$ANDROID_HOME/ndk/30.0.16248370/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          mkdir -p ../../../libs/x86_64
+          GOOS=android GOARCH=amd64 CGO_ENABLED=1 CC="$TC/x86_64-linux-android21-clang" CGO_CFLAGS="-O2 -fPIC -DANDROID" \
+            CGO_LDFLAGS="-s -w -Wl,-z,max-page-size=16384" go build -ldflags="-s -w" -compiler gc -gcflags="-dwarf=false" \
+            -o ../../../libs/x86_64/libnflog.so .
+          cp ../../../libs/x86_64/libnflog.so ../../../../../apk/go-x86_64
+          cd ../../../..
+          ./gradlew assembleFdroidRelease
+          cp app/build/outputs/apk/fdroid/release/app-fdroid-release.apk ../apk/gox86-fdroid.apk
+
+      - name: Sizes
+        run: |
+          cd apk
+          for a in *.apk; do
+            echo "== $a $(stat -c %s $a) bytes"
+            unzip -lv "$a" | grep -E "lib/|classes" | awk '{print $1, $3, $8}'
+          done | tee sizes-${{ matrix.name }}.txt
+          ls -la
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: apk-${{ matrix.name }}
+          path: apk/
+
+  diff:
+    needs: [setup, build]
+    if: always() && needs.setup.outputs.diff != '' && !contains(needs.setup.outputs.diff, '"none"') && (needs.build.result == 'success' || needs.build.result == 'skipped')
+    name: ${{ matrix.id }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      max-parallel: ${{ fromJSON(needs.setup.outputs.max_parallel) }}
+      matrix: ${{ fromJSON(needs.setup.outputs.diff) }}
+    env:
+      OUT: out/${{ matrix.id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: apk-*
+          path: apk
+          merge-multiple: true
+          run-id: ${{ needs.setup.outputs.apk_run || github.run_id }}
+          github-token: ${{ github.token }}
+
+      - name: Helpers, tools, traffic
+        run: |
+          mkdir -p "$OUT" bins dumps
+          sha256sum apk/*.apk | tee "$OUT/apk.sha256"
+          unzip -p apk/go-fdroid.apk lib/arm64-v8a/libnflog.so > bins/go-arm64
+          unzip -p apk/c-fdroid.apk lib/arm64-v8a/libnflog.so > bins/c-arm64
+          unzip -p apk/c-fdroid.apk lib/x86_64/libnflog.so > bins/c-x86_64
+          cp apk/go-x86_64 bins/go-x86_64
+          NDK="${ANDROID_NDK_LATEST_HOME:-$ANDROID_NDK_HOME}"
+          CC="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/x86_64-linux-android30-clang"
+          for t in replay uidtraffic; do "$CC" -O2 -o bins/$t scripts/nflogc/$t.c; done
+          "$CC" -O2 -o bins/netprobe scripts/netprobe.c
+          ls -la bins; file bins/* | sed 's/,.*//'
+          for s in 11 12 13 14 15 16; do python3 -I scripts/nflogc/gen.py $s 6000 --dump dumps/dump-$s.bin --net android; done
+          python3 -I scripts/nflogc/gen.py 999 60000 --dump load.bin --net android
+          nohup python3 -m http.server 8080 --bind 0.0.0.0 --directory scripts > /dev/null 2>&1 &
+
+      - name: Boot emulator
+        id: boot
+        run: |
+          bash scripts/emu.sh "${{ matrix.api }}" x86_64 google_apis swiftshader_indirect latest 720 "$OUT" && echo "booted=1" >> "$GITHUB_OUTPUT" || echo "booted=0" >> "$GITHUB_OUTPUT"
+
+      - name: Differential test
+        if: steps.boot.outputs.booted == '1'
+        timeout-minutes: 40
+        run: python3 -I scripts/nflogc/diff.py --bins bins --dumps dumps --load load.bin --out "$OUT"
+
+      - name: Stop emulator
+        if: always()
+        run: adb emu kill >/dev/null 2>&1 || true
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: res-${{ matrix.id }}
+          path: out/
+
+  e2e:
+    needs: [setup, build]
+    if: always() && !contains(needs.setup.outputs.e2e, '"none"') && (needs.build.result == 'success' || needs.build.result == 'skipped')
+    name: ${{ matrix.id }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 80
+    strategy:
+      fail-fast: false
+      max-parallel: ${{ fromJSON(needs.setup.outputs.max_parallel) }}
+      matrix: ${{ fromJSON(needs.setup.outputs.e2e) }}
+    env:
+      OUT: out/${{ matrix.id }}
+      FARM_API: ${{ matrix.api }}
+      FARM_CFG: ${{ matrix.id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+
+      - name: HTTP target and LAN DNS on 203.0.113.1
+        run: |
+          sudo ip addr add 203.0.113.1/32 dev lo
+          mkdir -p "$RUNNER_TEMP/www"; echo hello > "$RUNNER_TEMP/www/index.html"
+          nohup python3 -m http.server 8080 --bind 203.0.113.1 --directory "$RUNNER_TEMP/www" > "$RUNNER_TEMP/http.log" 2>&1 &
+          sudo nohup python3 -I scripts/landns.py 203.0.113.1 > "$RUNNER_TEMP/landns.log" 2>&1 &
+          sleep 1; curl -sI http://203.0.113.1:8080/ | head -1
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: apk-*
+          path: apk
+          merge-multiple: true
+          run-id: ${{ needs.setup.outputs.apk_run || github.run_id }}
+          github-token: ${{ github.token }}
+
+      - name: Athena, probe apps, farmsu, netprobe
+        run: |
+          gcc -O2 -static -o scripts/netprobe scripts/netprobe.c
+          NDK="${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_HOME:-$ANDROID_NDK}}"
+          CC="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/x86_64-linux-android30-clang"
+          "$CC" -O2 -o scripts/farmsu scripts/farmsu.c
+          mkdir -p "$OUT"
+          cp apk/${{ matrix.build }}-fdroid.apk apk/app.apk
+          sha256sum apk/app.apk | tee "$OUT/apk.sha256"
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          JAR=$(ls -d "$ANDROID_HOME"/platforms/android-* | sort -V | tail -1)/android.jar
+          keytool -genkeypair -keystore p.jks -storepass android -keypass android -alias p -keyalg RSA -dname CN=probe -validity 3650 >/dev/null
+          mk() {  # mk <suffix> <label> <version>
+            printf '<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="org.athenafarm.%s" android:versionCode="%s" android:versionName="%s"><uses-sdk android:minSdkVersion="21" android:targetSdkVersion="30"/><uses-permission android:name="android.permission.INTERNET"/><application android:label="%s" android:hasCode="false"/></manifest>' "$1" "$3" "$3" "$2" > m.xml
+            "$BT/aapt2" link -o u.apk --manifest m.xml -I "$JAR"
+            "$BT/zipalign" -f 4 u.apk a.apk
+            "$BT/apksigner" sign --ks p.jks --ks-pass pass:android --out "apk/$1-v$3.apk" a.apk
+          }
+          mk pa ProbeA 1; mk pw ProbeW 1; mk pc ProbeC 1; mk pb ProbeB 1; mk pu ProbeU 1; mk pr ProbeR 1; mk pn ProbeN 1
+          ls apk
+
+      - name: Boot emulator
+        id: boot
+        run: |
+          bash scripts/emu.sh "${{ matrix.api }}" x86_64 google_apis swiftshader_indirect latest 720 "$OUT" && echo "booted=1" >> "$GITHUB_OUTPUT" || echo "booted=0" >> "$GITHUB_OUTPUT"
+
+      - name: Root mode with packet logs
+        if: steps.boot.outputs.booted == '1'
+        timeout-minutes: 60
+        run: |
+          ABI=""; [ "${{ matrix.abi }}" != x86_64 ] && ABI="--abi ${{ matrix.abi }}"
+          python3 -I scripts/nflogc_e2e.py --apk apk/app.apk $ABI --probe-dir apk --build ${{ matrix.build }} \
+            --scenario nflog --out "$OUT"
+
+      - name: Stop emulator
+        if: always()
+        run: adb emu kill >/dev/null 2>&1 || true
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: res-${{ matrix.id }}
+          path: out/
