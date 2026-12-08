@@ -1,0 +1,8 @@
+{
+ "configs": [
+  "leakhunt-5b1d70d|java|33|2|0.1",
+  "leakhunt-5b1d70d|native|33|2|0.1",
+  "leakhunt-5b1d70d|plain|33|2|0.1"
+ ],
+ "note": "smoke: scale 0.1, soak 2 min"
+}
