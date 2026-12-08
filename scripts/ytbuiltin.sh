@@ -27,7 +27,7 @@ run_case() { # name wait_s am-args...
 	adb shell dumpsys activity activities | grep -E "mResumedActivity|topResumedActivity" | head -3 > "$OUT/$name-resumed.txt"
 	adb logcat -d -v time -s AthenaYT:V AndroidRuntime:E ExoPlayerImplInternal:E > "$OUT/$name-log.txt"
 	log "  resumed: $(head -1 "$OUT/$name-resumed.txt")"
-	grep -E "extracted|first frame|state READY|failed|not a bot|error|progress|sponsorblock|pip=" "$OUT/$name-log.txt" | grep -v "^\s*at " | cut -c1-220 | tail -8 | sed 's/^/    /' | tee -a "$OUT/steps.txt"
+	grep -E "extracted|first frame|state READY|failed|not a bot|error|progress|sponsorblock|pip=|audio:|load " "$OUT/$name-log.txt" | grep -v "^\s*at " | cut -c1-220 | tail -8 | sed 's/^/    /' | tee -a "$OUT/steps.txt"
 }
 
 V1="https://www.youtube.com/watch?v=dQw4w9WgXcQ"
@@ -35,7 +35,8 @@ V2="https://youtu.be/jNQXAC9IVRw?si=abcdef"
 V3="https://www.youtube.com/shorts/tPEE9ZwTmy0"
 V4="https://m.youtube.com/watch?v=kJQP7kiw5Fk&t=30"
 
-run_case A-view 45 -a android.intent.action.VIEW -d "'$V1'" -n $ACT
+run_case A-view 45 -a android.intent.action.VIEW -d "'$V1&t=60'" -n $ACT
+log "  first progress after t=60: $(grep -m1 -o 'progress pos=[0-9]*' "$OUT/A-view-log.txt")"
 run_case B-share 30 -a android.intent.action.SEND -t text/plain --es android.intent.extra.TEXT "'Watch this $V2'" -n $ACT
 run_case C-shorts 30 -a android.intent.action.VIEW -d "'$V3'" -n $ACT
 
@@ -85,6 +86,27 @@ adb logcat -d -v time -s AthenaYT:V MediaSessionService:V > "$OUT/F-bg-log.txt"
 log "  session: $(grep -A12 "$PKG" "$OUT/F-bg-media_session.txt" | grep -m1 -o 'state=[A-Za-z(0-9)]*')  fgs: $(grep -c 'isForeground=true' "$OUT/F-bg-services.txt")  notif: $(grep -c "pkg=$PKG" "$OUT/F-bg-notification.txt")"
 grep -E "stop:|progress" "$OUT/F-bg-log.txt" | tail -3 | sed 's/^/    /' | tee -a "$OUT/steps.txt"
 adb shell cmd statusbar expand-notifications; sleep 3; shot F-bg-shade; adb shell cmd statusbar collapse
+
+# Notification tap (session activity: action SHOW, no link) while playing in the background: no error over the video
+adb logcat -c
+log "case I-show (notification tap)"
+adb shell am start -W -a com.kin.athena.youtube.SHOW -n $ACT > "$OUT/I-show-am.txt" 2>&1
+sleep 6; shot I-show
+adb logcat -d -v time -s AthenaYT:V > "$OUT/I-show-log.txt"
+log "  'No YouTube link' lines: $(grep -c 'no YouTube link' "$OUT/I-show-log.txt")  $(grep -o 'progress pos=[0-9]* .*playing=[a-z]*' "$OUT/I-show-log.txt" | tail -1)"
+# Media keys go through the system (a trusted controller) and must still work; controllers seen so far:
+adb shell input keyevent KEYCODE_MEDIA_PAUSE; sleep 6
+adb shell dumpsys media_session | grep -A12 "$PKG" | grep -m1 -o 'state=[A-Za-z(0-9)]*' > "$OUT/J-paused.txt"
+adb shell input keyevent KEYCODE_MEDIA_PLAY; sleep 6
+adb shell dumpsys media_session | grep -A12 "$PKG" | grep -m1 -o 'state=[A-Za-z(0-9)]*' > "$OUT/J-played.txt"
+adb logcat -d -v time -s AthenaYT:V > "$OUT/J-keys-log.txt"
+log "case J-media-keys: after PAUSE $(cat "$OUT/J-paused.txt"), after PLAY $(cat "$OUT/J-played.txt")"
+grep -h "controller " "$OUT"/*-log.txt | sed 's/.*controller /controller /' | sort | uniq -c | sed 's/^/    /' | tee -a "$OUT/steps.txt"
+
+# Share without a YouTube link: Athena should leave at once
+run_case K-share-nolink 8 -a android.intent.action.SEND -t text/plain --es android.intent.extra.TEXT "'just some text'" -n $ACT
+# Upper-case link
+run_case L-share-upper 30 -a android.intent.action.SEND -t text/plain --es android.intent.extra.TEXT "'look HTTPS://YOUTU.BE/dQw4w9WgXcQ'" -n $ACT
 
 # SponsorBlock: a video with a community sponsor segment at 14-21 s
 run_case G-sponsor 40 -a android.intent.action.VIEW -d "'https://www.youtube.com/watch?v=_ttEO6gzXC8'" -n $ACT
