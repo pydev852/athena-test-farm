@@ -69,8 +69,10 @@ EMUP = None
 
 def wait_boot(to=600):
     t = time.time()
-    adbx(["wait-for-device"], to)
+    adbx(["wait-for-device"], 240 if EMUP is not None else to)
     while time.time() - t < to:
+        if EMUP is not None and EMUP.poll() is not None:
+            log("emulator exited"); return False
         if adb("getprop sys.boot_completed", 10).strip() == "1":
             time.sleep(6)
             return True
