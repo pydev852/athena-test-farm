@@ -7,8 +7,11 @@ mode mem (google_apis, root): HaGeZi Pro (adblock) pushed as the "Ad protection"
   as adsvs.py does), the VPN switched on with the shield button, then:
   s0_bg       10 s after HOME
   s1_back10   after 10x (am start MainActivity, 4 s, BACK, 3 s)       <- the requested measurement
-  s2_finish10 the same 10x with always_finish_activities=1, so each BACK destroys the activity (re-created each start)
-  plus a heap dump (am dumpheap -g) of s2, with instance counts of MainActivity and the billing classes.
+  s2_rotate10 after 10 rotations with Athena in front (10 re-creations of the activity)
+  s3_removed10 after 10x (am start, then its task removed as by a swipe in Recents: the activity finishes)
+  heap dumps (am dumpheap -g) of s2/s3 with instance counts of MainActivity and the billing classes. On Android 12+
+  BACK only moves the root activity to the back (it stays alive), and always_finish_activities needs a reboot, hence
+  the rotation and task removal.
 mode billing (google_apis_playstore, no root, no Google account): the same loops without lists, and per snapshot the
   bindings of the Play billing service (com.android.vending InAppBillingService) held by Athena; then
   s3_fg (app in front) / s4_home (6 s after HOME), and a purchase attempt from Settings > Lifetime Premium.
@@ -302,6 +305,65 @@ def loop(tag, n=10, finish_each=False):
     time.sleep(10)
 
 
+def rotate(r):
+    adb("settings put system accelerometer_rotation 0"); adb(f"settings put system user_rotation {r}")
+    adb(f"wm fixed-to-user-rotation enabled 2>&1; wm user-rotation lock {r} 2>&1 || cmd window user-rotation lock {r} 2>&1")
+    time.sleep(3)
+
+
+def rotate_loop(n=5):
+    """2n re-creations of the activity by rotation, Athena in front"""
+    launch(); time.sleep(4)
+    for i in range(n):
+        if PKG not in focus():
+            log(f"rotate {i}: Athena not in front: {focus()}"); launch(); time.sleep(3)
+        rotate(1); rotate(0)
+    RES["rotation_check"] = adb("dumpsys input 2>/dev/null | grep -m1 -E 'SurfaceOrientation|orientation='")
+    adb("input keyevent KEYCODE_HOME"); time.sleep(10)
+
+
+def athena_tasks():
+    o = adb("am stack list 2>&1", 30)
+    ids = re.findall(r"taskId=(\d+): com\.kin\.athena/", o)
+    return ids, o
+
+
+def remove_loop(n=10):
+    """n times: open the activity, then remove its task (as swiping it away in Recents), so the activity finishes"""
+    how = []
+    for i in range(n):
+        launch(); time.sleep(4)
+        ids, o = athena_tasks()
+        if i == 0:
+            raw("am-stack-list.txt", o)
+        r = [adb(f"am stack remove {t} 2>&1", 30) for t in ids]
+        time.sleep(2)
+        if athena_tasks()[0]:
+            # fallback: Recents, swipe the card away
+            adb("input keyevent KEYCODE_APP_SWITCH"); time.sleep(2.5)
+            adb(f"input swipe {W // 2} {int(H * 0.5)} {W // 2} {int(H * 0.05)} 150"); time.sleep(2)
+            adb("input keyevent KEYCODE_HOME"); time.sleep(1)
+            how.append("recents" if not athena_tasks()[0] else "failed")
+        else:
+            how.append("stack remove")
+        time.sleep(2)
+    RES["remove_how"] = how
+    adb("input keyevent KEYCODE_HOME"); time.sleep(10)
+
+
+CANARY = ["pagead2.googlesyndication.com", "googleads.g.doubleclick.net", "www.wikipedia.org"]
+
+
+def canary(tag):
+    r = {}
+    for nm in CANARY:
+        o = adb(f"ping -c 1 -W 3 {nm} 2>&1", 20)
+        m = re.search(r"PING \S+ \(([^)]+)\)", o)
+        r[nm] = m.group(1) if m else o.splitlines()[0][:60] if o else ""
+    RES.setdefault("canary", {})[tag] = r
+    log(f"CANARY {tag} {r}")
+
+
 # ---------------- hprof ----------------
 def hprof_counts(path, names):
     """instances per class name in an Android hprof (no GC done here; dump taken with -g)"""
@@ -407,6 +469,13 @@ def goto_settings():
         if find(nodes, ["Settings"]) and (find(nodes, ["About"]) or find(nodes, ["Colors & Styles"])):
             return True
         tb = top_buttons(nodes)
+        if find(nodes, ["Tap the security icon"], prefix=True) and tb:
+            tap(tb[0], "first-run overlay: shield"); time.sleep(2)
+            nodes = dump()
+            n = find(nodes, ["Cancel"])
+            if n: tap(n, "keep the firewall on")
+            elif find(nodes, ["Use VPN"]): adb("input keyevent KEYCODE_BACK")
+            time.sleep(1.5); continue
         if find(nodes, ["Search"], prefix=True) and len(tb) >= 2:
             tap(tb[-1], "settings button"); time.sleep(2); continue
         adb("input keyevent KEYCODE_BACK"); time.sleep(1.5)
@@ -548,22 +617,32 @@ if A.mode == "mem":
         RES["events"].append(f"HaGeZi Pro not loaded ({n})")
 
 adb("input keyevent KEYCODE_HOME"); time.sleep(10)
+canary("start")
 snap("s0_bg")
 loop("back10")
 snap("s1_back10")
-loop("finish10", finish_each=True)
-snap("s2_finish10")
-heap("s2_finish10")
+canary("after_back10")
+rotate_loop()
+snap("s2_rotate10")
+heap("s2_rotate10")
+remove_loop()
+snap("s3_removed10")
+heap("s3_removed10")
+snap("s3b_after_gc")      # meminfo again, right after the GC of the heap dump
+time.sleep(60)
+heap_tag = "s3c_60s_later"
+RES["snaps"][heap_tag] = {}
+heap(heap_tag)
 
 if A.mode == "billing":
     launch(); time.sleep(6)
-    snap("s3_fg")
+    snap("s4_fg")
     adb("input keyevent KEYCODE_HOME"); time.sleep(6)
-    snap("s4_home")
+    snap("s5_home")
     RES["purchase_attempt"] = purchase_attempt()
     log(f"purchase attempt: {RES['purchase_attempt']}")
     adb("input keyevent KEYCODE_HOME"); time.sleep(6)
-    snap("s5_after_purchase_home")
+    snap("s6_after_purchase_home")
 
 launch(); time.sleep(3)
 RES["license_check"] = license_check()
