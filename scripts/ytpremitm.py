@@ -7,6 +7,8 @@ requests so the app's reaction can be measured:
   ab_drop  : /youtubei/v1/player/ad_break  -> held forever, never answered (silent drop)
   am_rst   : googlevideo media whose UMP MEDIA_HEADER video id is not the video being watched -> killed
   am_drop  : same, held forever
+  am2_rst / am2_drop : the FIRST ad media response passes (the ad starts), every later request for that ad stream is
+             killed / held (an ad that fails mid-way)
 googlevideo responses are buffered (not streamed) in every arm, so each one can be parsed (UMP parts, media headers,
 NextRequestPolicy backoff, SABR errors, context updates) before it is forwarded. The id= of an ad stream is remembered,
 so later requests for the same stream are acted on at request time.
@@ -187,7 +189,7 @@ class Yt:
         a = ctx.options.ytact
         if a.startswith("ab_") and r.pretty_host == "youtubei.googleapis.com" and path.startswith("/youtubei/v1/player/ad_break"):
             self.act(flow, "ad_break", "path")
-        elif a.startswith("am_") and r.pretty_host.endswith("googlevideo.com"):
+        elif a.startswith(("am_", "am2_")) and r.pretty_host.endswith("googlevideo.com"):
             q = dict(parse_qsl(urlsplit(r.url).query, keep_blank_values=True))
             ad = self.ad_ids.get(q.get("id"))
             if ad and ad != self.cur():
