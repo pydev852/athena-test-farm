@@ -310,6 +310,9 @@ def meminfo(tag):
         r["native_row"] = v
         r["native_pss"], r["native_private_dirty"] = v[0], v[1]
         r["native_heap_size"], r["native_heap_alloc"], r["native_heap_free"] = v[-3], v[-2], v[-1]
+    m = re.search(r"^\s*TOTAL\s+(\d+)\s+(\d+)\s+(\d+)", mi, re.M)
+    if m:
+        r["private_dirty"], r["private_clean"] = int(m.group(2)), int(m.group(3))
     m = re.search(r"^\s*Dalvik Heap\s+([\d\s]+)$", mi, re.M)
     if m:
         v = [int(x) for x in m.group(1).split()]
@@ -485,6 +488,8 @@ meminfo("bg")
 log("send-trim-memory: " + adb(f"am send-trim-memory {PKG} HIDDEN"))
 time.sleep(15)
 meminfo("trim")
+time.sleep(75)
+meminfo("trim90")
 
 # ---- 4. UI again: icons back, VPN still filtering ----
 adb(f"am start -W -n {PKG}/{ACT}", 60)
