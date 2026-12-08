@@ -156,7 +156,17 @@ def sample():
     s = {"ids": sorted(ids)[:80], "epos": epos, "adish": sorted(set(ad_ids + (["txt:" + t[:30] for t in ad_txt]))),
          "ps": int(st.group(1)) if st else None, "pos": int(st.group(2)) if st else None,
          "desc": desc.group(1)[:120] if desc else None, "companion": any(t.startswith("Sponsored - ") for t in txt),
-         "err": [t for t in txt if re.search(r"went wrong|tap to retry|no connection|offline|error|try again", t, re.I)][:3]}
+         "err": [t for t in txt if re.search(r"went wrong|tap to retry|no connection|offline|error|try again|not a bot|isn.t responding", t, re.I)][:3]}
+    if any(re.search(r"isn.t responding", t) for t in txt):
+        # a system ANR dialog over YouTube (System UI on the emulator): Wait
+        for m in re.finditer(r"<node ([^>]*?)/?>", x):
+            at = dict(re.findall(r'([\w-]+)="([^"]*)"', m.group(1)))
+            b = re.match(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", at.get("bounds", ""))
+            if at.get("text") == "Wait" and b and at.get("package") == "android":
+                x1, y1, x2, y2 = (int(v) for v in b.groups())
+                adb(f"input tap {(x1 + x2) // 2} {(y1 + y2) // 2}")
+                log("TAP Wait on an ANR dialog")
+                break
     SN[0] += 1
     if SN[0] <= 3 or (s["adish"] and SN[0] % 5 == 0):
         open(os.path.join(OUT, "ui", f"s{SN[0]:05d}.xml"), "w").write(x)

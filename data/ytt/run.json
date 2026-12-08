@@ -2,33 +2,21 @@
  "apk_url": "https://data.winudf.com/APK/Y29tLmdvb2dsZS5hbmRyb2lkLnlvdXR1YmVfMTU2MTMxOTU3Nl8zNDM0NmE4ZA?_p=Y29tLmdvb2dsZS5hbmRyb2lkLnlvdXR1YmU%3D&filename=YouTube_21.49.124_APKPure.apk&full_size=217753961&is_hot=true&k=62bcf317d9ea8a80876f32b1de698c406b19da2c&package_name=com.google.android.youtube&source=web&token=1796683564-9c47883620-0-e5644e71a2b13f7c546443e045956134",
  "max_parallel": 3,
  "configs": [
-  "base|35|1|pre1|90||",
-  "reopen_ad|35|1|pre1|90||",
-  "athena:log|35|1|pre1|90|ytt-proto-73c5f1e|",
-  "athena:gvkill|35|1|pre1|90|ytt-proto-73c5f1e|",
-  "athena:gvhold|35|1|pre1|90|ytt-proto-73c5f1e|",
-  "athena:apirst|35|1|pre1|90|ytt-proto-73c5f1e|",
-  "quicoff|35|1|pre1|90||",
-  "base|35|2|pre1|90||",
-  "reopen_ad|35|2|pre1|90||",
-  "athena:log|35|2|pre1|90|ytt-proto-73c5f1e|",
-  "athena:gvkill|35|2|pre1|90|ytt-proto-73c5f1e|",
-  "athena:gvhold|35|2|pre1|90|ytt-proto-73c5f1e|",
-  "athena:apirst|35|2|pre1|90|ytt-proto-73c5f1e|",
-  "quicoff|35|2|pre1|90||",
-  "base|35|3|pre1|90||",
-  "reopen_ad|35|3|pre1|90||",
-  "athena:log|35|3|pre1|90|ytt-proto-73c5f1e|",
-  "athena:gvkill|35|3|pre1|90|ytt-proto-73c5f1e|",
-  "athena:gvhold|35|3|pre1|90|ytt-proto-73c5f1e|",
-  "athena:apirst|35|3|pre1|90|ytt-proto-73c5f1e|",
-  "quicoff|35|3|pre1|90||"
+  "athena:log|35|1|longA|600|ytt-proto-73c5f1e|",
+  "athena:h1burst|35|1|longA|600|ytt-proto-73c5f1e|",
+  "athena:log|35|1|longB|600|ytt-proto-73c5f1e|",
+  "athena:h1burst|35|1|longB|600|ytt-proto-73c5f1e|",
+  "athena:log|35|1|longC|600|ytt-proto-73c5f1e|",
+  "athena:h1burst|35|1|longC|600|ytt-proto-73c5f1e|"
  ],
  "sets": {
   "music": "dQw4w9WgXcQ,kJQP7kiw5Fk,JGwWNGJdvx8,9bZkp7q19f0,OPf0YbXqDm0,RgKAFK5djSk,hT_nvWreIhg,CevxZvSJLk8,60ItHLz5WEA,YQHsXMglC9A",
   "long": "L_Guz73e6fw@1500,JN3KPFbWCy8@1500,cdiD-9MMpb0@1500,gbQFSMayJxk@1500,0e3GPea1Tyg@300,DxL2HoqLbyA@300,pTn6Ewhb27k@240,iSNsgj1OCLA@240,h4T_LlK1VE4@300,9bqk6ZUsKyA@120",
   "music5": "dQw4w9WgXcQ,kJQP7kiw5Fk,JGwWNGJdvx8,9bZkp7q19f0,OPf0YbXqDm0",
-  "pre1": "dQw4w9WgXcQ"
+  "pre1": "dQw4w9WgXcQ",
+  "longA": "L_Guz73e6fw@1500",
+  "longB": "gbQFSMayJxk@1500",
+  "longC": "cdiD-9MMpb0@1500"
  },
  "athena_confs": {
   "log": "uid=$UID\nlog=1\n",
@@ -36,6 +24,7 @@
   "gvhold": "uid=$UID\nlog=1\nquic=1\ngv_hold=8000\ngv_win=3000\n",
   "gvrst": "uid=$UID\nlog=1\nquic=1\ngv_rst=1\n",
   "apirst": "uid=$UID\nlog=1\nquic=1\napi_rst=30000\napi_gap=10000\n",
-  "gvkill": "uid=$UID\nlog=1\nquic=1\ngv_kill=20000\n"
+  "gvkill": "uid=$UID\nlog=1\nquic=1\ngv_kill=20000\n",
+  "h1burst": "uid=$UID\nlog=1\nquic=1\nh1_idle=8000\nh1_after=10000\napi_refuse=3000\n"
  }
 }
