@@ -135,11 +135,18 @@ def put_file(rel, local):
 
 
 def kill():
-    p = pid()
-    if p:
+    # Not in front first: Android restarts a killed process whose activity is on top (seen on API 36), and that one
+    # would hold the settings and write them back over the file edited here
+    adb("input keyevent KEYCODE_HOME")
+    time.sleep(1)
+    first = p = pid()
+    for _ in range(10):
+        if not p:
+            break
         root(f"kill -9 {p}")
         time.sleep(2)
-    log(f"killed pid={p}, now {pid()}")
+        p = pid()
+    log(f"killed pid={first}, now {p}")
 
 
 # ---------------- DataStore (Preferences protobuf: entries appended to the file win) ----------------

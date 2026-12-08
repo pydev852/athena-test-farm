@@ -1,1 +1,1 @@
-{"builds": {"before": "b6c933432e4d6c67aedda5128f70bd9bef71c8ce", "after": "bc138e6f77abd443a2a959af8b945ad59453f0d8"}, "apis": [36], "reps": 3, "sched": false, "max_parallel": 6}
+{"builds": {"before": "b6c933432e4d6c67aedda5128f70bd9bef71c8ce", "after": "bc138e6f77abd443a2a959af8b945ad59453f0d8"}, "apis": [36], "reps": 0, "sched": true, "max_parallel": 4}
