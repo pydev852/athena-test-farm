@@ -26,8 +26,8 @@ jobs:
           run = json.load(open("data/leakhunt/run.json"))
           inc = []
           for c in run["configs"]:
-              tag, mode, api, soak, scale = c.split("|")
-              inc.append({"tag": tag, "mode": mode, "api": api, "soak": soak, "scale": scale, "id": f"{mode}-api{api}"})
+              tag, mode, api, soak, scale, logs = c.split("|")
+              inc.append({"tag": tag, "mode": mode, "api": api, "soak": soak, "scale": scale, "logs": logs, "id": f"{mode}-api{api}-logs{logs}"})
           assert 0 < len(inc) <= 8 and len({x["id"] for x in inc}) == len(inc), inc
           print("matrix=" + json.dumps({"include": inc}))
           PY
@@ -90,7 +90,7 @@ jobs:
           emulator-boot-timeout: 900
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
           disable-animations: true
-          script: python3 -I scripts/leakhunt.py --mode ${{ matrix.mode }} --apk apk/app.apk --libdir lib --out ${{ env.OUT }} --soak ${{ matrix.soak }} --scale ${{ matrix.scale }} --dummies dummies --probeapp data/leakhunt/probeapp.apk --adprobe probe/adprobe
+          script: python3 -I scripts/leakhunt.py --mode ${{ matrix.mode }} --apk apk/app.apk --libdir lib --out ${{ env.OUT }} --soak ${{ matrix.soak }} --scale ${{ matrix.scale }} --logs ${{ matrix.logs }} --dummies dummies --probeapp data/leakhunt/probeapp.apk --adprobe probe/adprobe
 
       - name: Upload results
         if: always()

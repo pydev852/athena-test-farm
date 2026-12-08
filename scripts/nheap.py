@@ -83,9 +83,12 @@ def symbolize(frames, libdir, symbolizer):
     return res
 
 
-def first_app(frames):
+WRAP = ("ng_malloc", "ng_calloc", "ng_realloc", "ng_strdup", "ng_add_alloc")
+
+
+def first_app(frames, sym=None):
     for f in frames:
-        if f.startswith("libathena.so+"):
+        if f.startswith("libathena.so+") and not (sym or {}).get(f, "").startswith(WRAP):
             return f
     for f in frames:
         if not f.startswith(SKIP):
@@ -107,14 +110,14 @@ def report(out, libdir, symbolizer, files):
     frames = set()
     for _, k, _, _ in rows[:60] + rows[-15:]:
         frames |= set(k.split())
+    for k in keys:
+        frames |= {f for f in k.split() if f.startswith("libathena.so+")}
+    sym = symbolize(frames, libdir, symbolizer)
     roll = defaultdict(lambda: [[0] * len(js), [0] * len(js)])
     for k in keys:
-        fa = first_app(k.split())
-        frames.add(fa)
-        r = roll[fa]
+        r = roll[first_app(k.split(), sym)]
         for i, j in enumerate(js):
             v = j["sites"].get(k, [0, 0]); r[0][i] += v[0]; r[1][i] += v[1]
-    sym = symbolize(frames, libdir, symbolizer)
     S = lambda f: f"{f} {sym.get(f, '')}".strip()
     with open(out, "w") as o:
         o.write("# Native heap: live allocations by backtrace (malloc debug)\n\n")

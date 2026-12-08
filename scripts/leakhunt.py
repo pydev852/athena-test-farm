@@ -49,6 +49,7 @@ ap.add_argument("--dummies", default="")
 ap.add_argument("--probeapp", default="")
 ap.add_argument("--adprobe", default="")
 ap.add_argument("--scale", type=float, default=1.0)
+ap.add_argument("--logs", default="off", choices=["on", "off"], help="Athena's packet logs (Settings > Behavior > Logs)")
 ap.add_argument("--budget", type=float, default=320, help="minutes; later phases are skipped past it")
 A = ap.parse_args()
 MODE = A.mode
@@ -58,7 +59,7 @@ for d in ("", "ui", "ck", "logs"):
 TL = open(os.path.join(OUT, "timeline.txt"), "a")
 SAMPLES = open(os.path.join(OUT, "samples.jsonl"), "a")
 T0 = time.time()
-INFO = {"mode": MODE, "api": os.environ.get("FARM_API"), "gh_run": os.environ.get("GITHUB_RUN_ID"), "phases": [], "checkpoints": []}
+INFO = {"mode": MODE, "logs": A.logs, "api": os.environ.get("FARM_API"), "gh_run": os.environ.get("GITHUB_RUN_ID"), "phases": [], "checkpoints": []}
 PHASE = ["setup"]
 LOCK = threading.Lock()
 
@@ -284,7 +285,11 @@ def tc_set(extra, why, timeout=600):
         time.sleep(3)
         st = tc_status()
         if st.get("ready"):
-            log(f"SET {extra} ({why}) ready after {time.time() - t:.0f} s")
+            if A.logs == "off":  # SET turns the packet logs on; the hook turns them off as the Behavior switch does
+                lo = bcast(LH, "com.kin.athena.leakhunt.LOGS", "--ez on false")
+            else:
+                lo = "on"
+            log(f"SET {extra} ({why}) ready after {time.time() - t:.0f} s; logs {lo}")
             return True
         s = st.get("set") or {}
         if s.get("state") == "failed":
@@ -298,7 +303,7 @@ MI_ROWS = {"native_pss": r"^\s*Native Heap\s+(\d+)", "dalvik_pss": r"^\s*Dalvik 
 
 
 def meminfo(p):
-    mi = adb(f"dumpsys meminfo {p}", 90)
+    mi = adb(f"dumpsys meminfo {p}", 180)
     r = {}
     for k, rx in (("java_heap_kb", r"Java Heap:\s+(\d+)"), ("native_heap_kb", r"Native Heap:\s+(\d+)"),
                   ("code_kb", r"Code:\s+(\d+)"), ("graphics_kb", r"Graphics:\s+(\d+)"), ("stack_kb", r"Stack:\s+(\d+)"),
@@ -514,7 +519,7 @@ def checkpoint(label, quiet=60):
             log(f"hprof {label}: no file ({o[-200:]})")
     if MODE == "native":
         f = f"{D}/n-{label}.txt"
-        o = adb(f"am dumpheap -n {p} {f}", 600)
+        o = adb(f"am dumpheap -n {p} {f}", 1500)
         time.sleep(3)
         lp = os.path.join(d, "native.txt")
         adbx(["pull", f, lp], 600)
@@ -582,14 +587,16 @@ def ph_warm(r, secs=300):
 
 
 def ph_vpn(r, cycles):
+    """VPN off/on through FirewallManager.stopFirewall/startFirewall (TestControl SET, the shield's path), each step
+    waited for (tun down, then up and ONLINE)"""
     ok = 0
     for i in range(cycles):
-        am_client(A_STOP)
-        d = wait_tun(False, 15); time.sleep(random.uniform(0.5, 1.5))
-        am_client(A_START)
-        u = wait_tun(True, 25); time.sleep(random.uniform(3, 5))
+        d = tc_set("--es lists ad --ez vpn false", f"vpn off {i}", 120)
+        time.sleep(random.uniform(0.5, 2))
+        u = tc_set("--es lists ad --ez vpn true --ez restart false", f"vpn on {i}", 120)
+        time.sleep(random.uniform(2, 4))
         ok += d and u
-        if i % 10 == 9 and not vpn_up():
+        if not u:
             ensure_vpn(f"vpn cycle {i}")
     r.update(cycles=cycles, clean=ok)
 
@@ -639,6 +646,26 @@ def ui_path(i):
         adb("input keyevent KEYCODE_BACK"); time.sleep(1.2)
     adb("input keyevent KEYCODE_HOME"); time.sleep(1)
     return steps
+
+
+def dismiss_help():
+    """the first-run overlay 'Tap the security icon to continue': a tap on the shield (VPN on: the Disable dialog,
+    then Cancel) sets dontShowHelp"""
+    adb(f"am start -W -n {PKG}/{ACT}", 90); time.sleep(3)
+    for _ in range(4):
+        nodes = uidump()
+        if not any("Tap the security icon" in (x.get("text") or "") for x in nodes):
+            if any("Disable Firewall" in (x.get("text") or "") for x in nodes):
+                c, _ = find(nodes, ["Cancel"])
+                if c: tap(c, "Cancel"); time.sleep(1.5); continue
+            adb("input keyevent KEYCODE_HOME"); return True
+        s = shield_node(nodes)
+        if s: tap(s, "shield (help overlay)"); time.sleep(2)
+        nodes = uidump()
+        c, _ = find(nodes, ["Cancel"])
+        if c: tap(c, "Cancel"); time.sleep(1.5)
+    adb("input keyevent KEYCODE_HOME")
+    return False
 
 
 def ph_ui(r, cycles):
@@ -707,7 +734,7 @@ def ph_installs(r, cycles):
 def ph_rules(r, cycles):
     for i in range(cycles):
         allowed = "true" if i % 2 else "false"
-        root(f"am broadcast -n {PKG}/{RECEIVER} -a {A_TWIFI} -d package:com.android.shell --ez {X_ALLOWED} {allowed}", 30)
+        root(f"am broadcast -n {PKG}/{RECEIVER} -a {A_TWIFI} -d package:{INFO.get('probe_pkg') or 'com.android.shell'} --ez {X_ALLOWED} {allowed}", 30)
         time.sleep(random.uniform(0.5, 1.5))
     r.update(cycles=cycles)
 
@@ -804,7 +831,10 @@ if not ok:
 time.sleep(5)
 INFO["wrap_check"] = root(f"cat /proc/{pid()}/environ 2>/dev/null | tr '\\0' '\\n' | grep -i malloc")
 log(f"pid {pid()} environ malloc: {INFO['wrap_check']}")
-INFO["set_lists"] = tc_set("--es lists ad --ez restart true", "initial lists", 900)
+INFO["set_lists"] = tc_set("--es lists ad --ez restart false", "initial lists", 900)
+if A.logs == "off":
+    INFO["logs_off"] = bcast(LH, "com.kin.athena.leakhunt.LOGS", "--ez on false")
+INFO["help_dismissed"] = dismiss_help()
 nets = vpns()
 vd = [d for k, v in nets.items() if v["owner"] in (UID, "") for d in v["dns"] if re.match(r"^\d+\.\d+\.\d+\.\d+$", d)]
 VDNS = vd[0] if vd else "198.18.0.1"

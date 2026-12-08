@@ -1,8 +1,9 @@
 {
  "configs": [
-  "leakhunt-5b1d70d|java|33|2|0.1",
-  "leakhunt-5b1d70d|native|33|2|0.1",
-  "leakhunt-5b1d70d|plain|33|2|0.1"
+  "leakhunt-d2fa4c7|java|33|60|1|off",
+  "leakhunt-d2fa4c7|native|33|60|1|off",
+  "leakhunt-d2fa4c7|plain|33|60|1|off",
+  "leakhunt-d2fa4c7|plain|33|40|0.3|on"
  ],
- "note": "smoke: scale 0.1, soak 2 min"
+ "note": "full run 1: packet logs off (java, native, plain) and on (plain, shorter)"
 }
