@@ -407,6 +407,10 @@ def system_dialog(nodes, f):
                     return n
     def tapn(n, why):
         x1, y1, x2, y2 = n["b"]; adb(f"input tap {(x1 + x2) // 2} {(y1 + y2) // 2}"); log(f"TAP {why} ({f})")
+    if "Application Not Responding" in f or any("isn't responding" in (n.get("text") or "") for n in nodes):
+        n = find(["Wait"])
+        if n: tapn(n, "Wait on an ANR dialog")
+        return True
     if "com.android.vpndialogs" in f:
         n = find(["OK", "Allow"])
         if n: tapn(n, "vpn consent")
@@ -513,7 +517,20 @@ def drop_system_yt():
     adb("input keyevent KEYCODE_WAKEUP; wm dismiss-keyguard")
 
 
+def anr_clear():
+    for i in range(5):
+        n = uidump(f"anr-{i}")
+        if not any("isn't responding" in (x.get("text") or "") for x in n):
+            return
+        for x in n:
+            if x.get("text") == "Wait":
+                x1, y1, x2, y2 = x["b"]; adb(f"input tap {(x1 + x2) // 2} {(y1 + y2) // 2}"); log("TAP Wait on an ANR dialog")
+                break
+        time.sleep(3)
+
+
 drop_system_yt()
+anr_clear()
 log("install YouTube: " + adbx(["install", "-r", "-g", A.yt], 600)[-300:])
 adb(f"pm grant {YT} android.permission.POST_NOTIFICATIONS")
 uid = yt_uid()

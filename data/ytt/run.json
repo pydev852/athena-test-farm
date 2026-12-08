@@ -26,5 +26,6 @@
   "apirst": "uid=$UID\nlog=1\nquic=1\napi_rst=30000\napi_gap=10000\n",
   "gvkill": "uid=$UID\nlog=1\nquic=1\ngv_kill=20000\n",
   "h1burst": "uid=$UID\nlog=1\nquic=1\nh1_idle=8000\nh1_after=10000\napi_refuse=3000\n"
- }
+ },
+ "rerun": 2
 }
