@@ -24,4 +24,7 @@ interface BillingInterface {
     fun getAllProductPrices(): Map<String, String>
     fun checkExistingPurchases(onPremiumOwned: () -> Unit)
     fun isProductOwned(productId: String): Boolean
+
+    /** Ends the connection to the store; called when the activity it was made for finishes. */
+    fun release()
 }

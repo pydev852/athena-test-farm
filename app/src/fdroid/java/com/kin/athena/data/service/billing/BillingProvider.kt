@@ -34,6 +34,14 @@ class BillingProvider @Inject constructor() {
         }
     }
     
+    /** Drops [activity]'s billing interface when it finishes, so neither stays alive after it. */
+    fun clearActivity(activity: Activity) {
+        if (currentActivity !== activity) return
+        currentBillingInterface?.release()
+        currentBillingInterface = null
+        currentActivity = null
+    }
+
     fun getBillingInterface(): BillingInterface? {
         return currentBillingInterface
     }

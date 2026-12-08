@@ -97,4 +97,6 @@ class FDroidBillingManager @Inject constructor(
         Logger.info("F-Droid: No product ownership tracking")
         return false
     }
+
+    override fun release() {}
 }

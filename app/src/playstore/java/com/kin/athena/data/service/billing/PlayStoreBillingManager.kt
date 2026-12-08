@@ -32,6 +32,8 @@ class PlayStoreBillingManager @Inject constructor(
     private val productDetailsMap = mutableMapOf<String, ProductDetails>()
     private var pendingSuccessCallback: (() -> Unit)? = null
     private val ownedProducts = mutableSetOf<String>()
+    private val retryHandler = Handler(Looper.getMainLooper())
+    private var released = false
 
     init {
         setupBillingClient()
@@ -69,7 +71,14 @@ class PlayStoreBillingManager @Inject constructor(
     }
 
     private fun retryConnection() {
-        Handler(Looper.getMainLooper()).postDelayed({ startConnection() }, 5000)
+        if (released) return
+        retryHandler.postDelayed({ if (!released) startConnection() }, 5000)
+    }
+
+    override fun release() {
+        released = true
+        retryHandler.removeCallbacksAndMessages(null)
+        billingClient.endConnection()
     }
 
     private fun queryProducts() {

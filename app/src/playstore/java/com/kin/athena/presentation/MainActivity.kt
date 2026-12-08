@@ -199,6 +199,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         hiddenHandler.removeCallbacks(finishWhileHidden)
+        if (isFinishing && ::billingProvider.isInitialized) billingProvider.clearActivity(this)
         if (closedWhileHidden) {
             // The removed window's renderer is freed by its cleaner after a collection, and an idle process may not
             // collect for a long time
