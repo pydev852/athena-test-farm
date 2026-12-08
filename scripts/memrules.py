@@ -212,7 +212,7 @@ def jobs():
     lines = o.splitlines()
     out = []
     for i, l in enumerate(lines):
-        if PKG in l and ("JOB #" in l or "SystemJobService" in l):
+        if PKG in l and (re.match(r"\s*JOB (#|\S+:)", l) or "SystemJobService" in l):
             out.append("\n".join(lines[i:i + 6]))
     return out
 
@@ -224,7 +224,7 @@ def sched_snapshot(tag):
     live = [r for r in w if r.get("state") in ("ENQUEUED", "RUNNING", "BLOCKED")]
     periodic = [r for r in live if r.get("interval_min")]
     s = {"work": w, "live": len(live), "periodic": [{"interval_min": r["interval_min"], "names": r["names"]} for r in periodic],
-         "jobscheduler_jobs": len([x for x in j if "JOB #" in x])}
+         "jobscheduler_jobs": len([x for x in j if re.match(r"\s*JOB (#|\S+:)", x)])}
     RES.setdefault("sched", {})[tag] = s
     log(f"SCHED {tag}: periodic={s['periodic']} live={len(live)} jobs={s['jobscheduler_jobs']} "
         f"work={[(r.get('worker'), r.get('state'), r.get('interval_min'), r.get('names')) for r in w]}")
@@ -405,7 +405,9 @@ def reload(conf, k, u):
     jump_time(25)
     s = Sampler(f"reload-{conf}-{k}")
     time.sleep(1.5)
-    r = root(f"cmd jobscheduler run -f {PKG} {job}", 30) if job is not None else "no job"
+    # WorkManager puts its jobs in a JobScheduler namespace on Android 14 and later
+    ns = "-n androidx.work.systemjobscheduler " if int(RES["api"] or 0) >= 34 else ""
+    r = root(f"cmd jobscheduler run -f {ns}{PKG} {job}", 30) if job is not None else "no job"
     log(f"reload {conf} #{k}: auto-update job {job}: {r[-160:]}")
     time.sleep(40)
     peak = s.end()
