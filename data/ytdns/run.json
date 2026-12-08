@@ -1,39 +1,33 @@
 {
+ "round": 7,
  "configs": [
   {
-   "id": "base-mitm",
-   "mode": "mitm",
-   "api": 33,
-   "videos": "safe.txt"
-  },
-  {
-   "id": "moderate-mitm",
+   "id": "farjp-mitm",
    "mode": "mitm",
    "api": 33,
    "videos": "safe.txt",
    "hosts": [
-    "216.239.38.119 youtubei.googleapis.com",
-    "216.239.38.119 www.youtube.com",
-    "216.239.38.119 m.youtube.com",
-    "216.239.38.119 youtube.googleapis.com",
-    "216.239.38.119 youtubei-att.googleapis.com",
-    "216.239.38.119 youtube.com"
+    "142.250.23.138 youtubei.googleapis.com",
+    "142.250.23.138 www.youtube.com",
+    "142.250.23.138 m.youtube.com",
+    "142.250.23.138 youtube.googleapis.com",
+    "142.250.23.138 youtubei-att.googleapis.com",
+    "142.250.23.138 youtube.com"
    ]
   },
   {
-   "id": "strict-mitm",
+   "id": "farau-mitm",
    "mode": "mitm",
    "api": 33,
    "videos": "safe.txt",
    "hosts": [
-    "216.239.38.120 youtubei.googleapis.com",
-    "216.239.38.120 www.youtube.com",
-    "216.239.38.120 m.youtube.com",
-    "216.239.38.120 youtube.googleapis.com",
-    "216.239.38.120 youtubei-att.googleapis.com",
-    "216.239.38.120 youtube.com"
+    "192.178.187.100 youtubei.googleapis.com",
+    "192.178.187.100 www.youtube.com",
+    "192.178.187.100 m.youtube.com",
+    "192.178.187.100 youtube.googleapis.com",
+    "192.178.187.100 youtubei-att.googleapis.com",
+    "192.178.187.100 youtube.com"
    ]
   }
- ],
- "round": 6
+ ]
 }
