@@ -18,7 +18,8 @@ run_case() { # name wait_s am-args...
 	local name=$1 wait=$2; shift 2
 	adb shell am force-stop $PKG; adb logcat -c
 	log "case $name: am start $*"
-	adb shell am start -W "$@" > "$OUT/$name-am.txt" 2>&1
+	# am start -W can wait forever on old Android when the activity finishes at once (case K)
+	timeout 40 adb shell am start -W "$@" > "$OUT/$name-am.txt" 2>&1
 	local t=0
 	for s in 8 15 30 $wait; do
 		[ "$s" -le "$t" ] && continue
