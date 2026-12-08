@@ -22,6 +22,7 @@ jobs:
       watch: ${{ steps.m.outputs.watch }}
       yt_tag: ${{ steps.m.outputs.yt_tag }}
       videos: ${{ steps.m.outputs.videos }}
+      fs: ${{ steps.m.outputs.fs }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - id: m
@@ -31,8 +32,10 @@ jobs:
           run = json.load(open("data/ytadb/run.json"))
           inc = []
           for c in run["configs"]:
-              api, exp = c.split("|")[:2]
-              inc.append({"api": api, "exp": exp, "id": f"{exp}-api{api}"})
+              f = c.split("|")
+              api, exp = f[0], f[1]
+              rep = f[2] if len(f) > 2 else "r1"
+              inc.append({"api": api, "exp": exp, "id": f"{exp}-api{api}-{rep}"})
           assert 0 < len(inc) <= 12 and len({x["id"] for x in inc}) == len(inc), inc
           print("matrix=" + json.dumps({"include": inc}))
           print("max_parallel=" + str(min(3, int(run.get("max_parallel", 3)))))
@@ -40,6 +43,7 @@ jobs:
           print("watch=" + str(run.get("watch", 45)))
           print("yt_tag=" + run.get("yt_tag", ""))
           print("videos=" + run.get("videos", "data/ytadb/videos.txt"))
+          print("fs=" + str(run.get("fs", 1)))
           PY
           cat "$GITHUB_OUTPUT"
 
@@ -85,7 +89,7 @@ jobs:
           emulator-boot-timeout: 900
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -writable-system
           disable-animations: true
-          script: python3 -I scripts/ytadb.py --exp ${{ matrix.exp }} --videos ${{ needs.setup.outputs.videos }} --n ${{ needs.setup.outputs.n }} --watch ${{ needs.setup.outputs.watch }} --apk yt --out ${{ env.OUT }}
+          script: python3 -I scripts/ytadb.py --exp ${{ matrix.exp }} --videos ${{ needs.setup.outputs.videos }} --n ${{ needs.setup.outputs.n }} --watch ${{ needs.setup.outputs.watch }} --fs ${{ needs.setup.outputs.fs }} --apk yt --out ${{ env.OUT }}
 
       - name: Thumbnails
         if: always()

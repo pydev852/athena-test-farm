@@ -1,9 +1,10 @@
 {
- "configs": ["35|base", "35|skip", "35|netcut", "35|mute", "35|mediakeys", "35|netcut5", "35|pmclear", "35|comp", "35|appops", "35|locale", "35|datasaver", "35|webview"],
+ "configs": ["35|base|r1", "35|pmclear|r1", "35|appops|r1", "35|base|r2", "35|pmclear|r2", "35|appops|r2", "35|cacheclear|r1", "35|freshonce|r1", "35|skip|r1", "35|netcut|r1", "35|seek|r1", "35|seekfwd|r1"],
  "videos": "data/ytadb/yt1.txt",
  "n": 10,
- "watch": 45,
+ "watch": 40,
+ "fs": 1,
  "yt_tag": "/apk/google-inc/youtube/youtube-21-47-484-release/youtube-21-47-484-3-android-apk-download/",
  "max_parallel": 3,
- "note": "round 1: 10 plays of dQw4w9WgXcQ x 45 s per arm, API 35"
+ "note": "round 2: force-stop before every video; replicates of base/pmclear/appops; cache-only clear, clear once, seek arms"
 }

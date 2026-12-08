@@ -15,6 +15,7 @@ ap.add_argument("--exp", required=True)
 ap.add_argument("--videos", required=True)
 ap.add_argument("--watch", type=int, default=45)
 ap.add_argument("--n", type=int, default=10)
+ap.add_argument("--fs", type=int, default=1, help="force-stop YouTube before every video (fresh process, fresh /player)")
 ap.add_argument("--apk", default="")
 ap.add_argument("--out", required=True)
 A = ap.parse_args()
@@ -236,6 +237,23 @@ class _(Base):
     desc = "pm clear YouTube (data + cache) before every video"
     def before(self, vid):
         log("pm clear: " + adb(f"am force-stop {YT}; pm clear {YT}", 60))
+
+
+@exp("cacheclear")
+class _(Base):
+    desc = "pm clear --cache-only YouTube (cache only, data kept) before every video"
+    def before(self, vid):
+        log("cache clear: " + adb(f"am force-stop {YT}; pm clear --cache-only {YT}", 60))
+
+
+@exp("freshonce")
+class _(Base):
+    desc = "pm clear YouTube once, before the first video only"
+    n = 0
+    def before(self, vid):
+        if self.n == 0:
+            log("pm clear once: " + adb(f"am force-stop {YT}; pm clear {YT}", 60))
+        self.n += 1
 
 
 @exp("trimcache")
@@ -545,6 +563,9 @@ def main():
     shot("home")
     uidump("home")
     for i, vid in enumerate(vids):
+        if A.fs:
+            adb(f"am force-stop {YT}")
+            time.sleep(1)
         E.before(vid)
         log(f"VIDEO {i} {vid}: " + start_video(vid)[-200:])
         t0 = time.time()
