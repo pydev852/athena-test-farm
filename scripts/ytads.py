@@ -168,7 +168,6 @@ DISMISS = ["Not now", "NOT NOW", "No thanks", "NO THANKS", "Dismiss", "Skip tria
 
 def clear_dialogs(tag):
     """stop events, dump, tap a known dismiss button in YouTube or the permission controller, restart events"""
-    EV.stop()
     acted = []
     for _ in range(3):
         nodes = uidump(tag)
@@ -191,7 +190,6 @@ def clear_dialogs(tag):
                 if tap(YT, n, "yt " + t):
                     acted.append(t); time.sleep(1.5); continue
         break
-    EV.start()
     return acted
 
 
@@ -239,6 +237,42 @@ def load_videos():
     return vs
 
 
+POS = re.compile(r"(?:(\d+) hours? )?(\d+) minutes? (\d+) seconds? of (?:(\d+) hours? )?(\d+) minutes? (\d+) seconds?")
+ADW = ("Sponsored", "Visit advertiser", "Skip ad", "Skip Ad", "LIKE AD", "My Ad Center", "Video will play after ad")
+ADF = open(os.path.join(OUT, "adstate.jsonl"), "a", buffering=1)
+
+
+def adstate(i):
+    """one UI dump: ad shown?, player position text, bot wall"""
+    t = time.time()
+    adb("rm -f /sdcard/ui.xml; uiautomator dump /sdcard/ui.xml >/dev/null 2>&1", 20)
+    x = adb("cat /sdcard/ui.xml 2>/dev/null", 15)
+    texts = re.findall(r'(?:text|content-desc)="([^"]+)"', x)
+    ad = [w for w in ADW if any(w in tx for tx in texts)]
+    pos = None
+    for tx in texts:
+        m = POS.search(tx)
+        if m:
+            g = [int(v or 0) for v in m.groups()]
+            pos = [g[0] * 3600 + g[1] * 60 + g[2], g[3] * 3600 + g[4] * 60 + g[5]]
+            break
+    d = {"t": t, "t_end": time.time(), "i": i, "ad": ad, "pos": pos, "ok": bool(x and "<hierarchy" in x),
+         "bot": any("not a bot" in tx for tx in texts), "ids": sorted(set(re.findall(r'resource-id="com.google.android.youtube:id/([^"]*ad[^"]*)"', x)))[:12]}
+    ADF.write(json.dumps(d) + "\n")
+    return d
+
+
+def fresh_visitor():
+    """forget YouTube's visitor state: pm clear, then a first launch through any first-run screens"""
+    adb(f"am force-stop {YT}; pm clear {YT}", 30)
+    adb(f"pm grant {YT} android.permission.POST_NOTIFICATIONS")
+    adb(f"monkey -p {YT} -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1", 30)
+    time.sleep(8)
+    for k in range(2):
+        if not clear_dialogs(f"-clr{k}"):
+            break
+
+
 def play(i, vid, start, secs, how):
     url = f"https://www.youtube.com/watch?v={vid}" + (f"&t={start}s" if start else "")
     log(f"VIDEO_START {i} {vid} start={start} secs={secs} how={how}")
@@ -250,16 +284,20 @@ def play(i, vid, start, secs, how):
     shot(f"v{i}-a")
     t_end = time.time() + secs
     k = 0
+    last_media = 0
     while time.time() < t_end:
-        time.sleep(5)
         k += 1
-        m = media()
-        rec["media"].append(m)
-        log(f"MEDIA {i} {m['state']} {m['meta'][:1]}")
-        if k % 4 == 0:
+        st = adstate(i)
+        if st.get("bot"):
+            rec["bot"] = True
+        if time.time() - last_media > 10:
+            last_media = time.time()
+            m = media()
+            rec["media"].append(m)
+            log(f"MEDIA {i} {m['state']} {m['meta'][:1]} ad={st.get('ad')} pos={st.get('pos')}")
+        if k % 8 == 0:
             shot(f"v{i}-{k}")
-        if k == 3 and not m["state"]:
-            rec["dialogs"] += clear_dialogs(f"-v{i}b")
+        time.sleep(1.5)
     rec["t1"] = time.time()
     shot(f"v{i}-z")
     log(f"VIDEO_END {i} {vid}")
@@ -393,7 +431,6 @@ for i in range(3):
     if not clear_dialogs(f"-first{i}"):
         break
 shot("first")
-EV.start()
 
 vids = load_videos()
 INFO["video_list"] = vids
@@ -402,13 +439,15 @@ for i, (vid, start, secs) in enumerate(vids):
     if time.time() > t_stop:
         log("time budget reached"); break
     how = "fresh" if i % 3 == 0 else "warm"
-    if how == "fresh":
+    if "clear" in A.extra.split(",") and i > 0:
+        how = "clear"
+        fresh_visitor()
+    elif how == "fresh":
         adb(f"am force-stop {YT}")
         time.sleep(1)
     try:
         play(i, vid, start, secs, how)
     except Exception as e:  # noqa
         log(f"play {i} error {e}")
-EV.stop()
 LC.terminate()
 finish("ok")

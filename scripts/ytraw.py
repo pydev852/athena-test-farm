@@ -1,6 +1,6 @@
 """What a VPN sees: per-connection table from a ytads job's packets.tsv.gz (guest capture), per video, with the ad
 intervals from the UI events (uievents.txt). Usage: python3 ytraw.py <job out dir> [--all]"""
-import collections, gzip, os, re, sys
+import collections, os, re, sys
 
 D = sys.argv[1]
 ALL = "--all" in sys.argv
@@ -38,50 +38,17 @@ def ad_spans(v):
     return [(a - t0, b - t0) for a, b in spans]
 
 
-H = None
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import pcapflows
+pc = os.path.join(D, "guest.pcap.gz") if os.path.exists(os.path.join(D, "guest.pcap.gz")) else os.path.join(D, "guest.pcap")
 streams = {}
-dns = collections.defaultdict(set)
-for l in gzip.open(os.path.join(D, "packets.tsv.gz"), "rt", errors="replace"):
-    c = l.rstrip("\n").split("\t")
-    if H is None:
-        H = {k: i for i, k in enumerate(c)}
-        continue
-    g = lambda k: c[H[k]] if H[k] < len(c) else ""
-    t = float(g("frame.time_epoch") or 0)
-    src = g("ip.src") or g("ipv6.src"); dst = g("ip.dst") or g("ipv6.dst")
-    if g("dns.qry.name") and g("dns.a"):
-        for a in g("dns.a").split(","):
-            dns[a].add(g("dns.qry.name"))
-    if g("tcp.stream"):
-        k = ("tcp", g("tcp.stream")); sp, dp = g("tcp.srcport"), g("tcp.dstport"); ln = int(g("tcp.len") or 0)
-    elif g("udp.stream"):
-        k = ("udp", g("udp.stream")); sp, dp = g("udp.srcport"), g("udp.dstport"); ln = int(g("udp.length") or 0)
-    else:
-        continue
-    up = bool(GUEST.match(src))
-    srv, sport = (dst, dp) if up else (src, sp)
-    s = streams.get(k)
-    if s is None:
-        s = streams[k] = {"k": k, "t0": t, "srv": srv, "port": sport, "sni": "", "up": 0, "down": 0, "pk_up": 0, "pk_down": 0,
-                          "t_last": t, "quic": False, "first_up": [], "first_down": [], "down_ts": []}
-    s["t_last"] = t
-    if g("tls.handshake.extensions_server_name") and not s["sni"]:
-        s["sni"] = g("tls.handshake.extensions_server_name").split(",")[0]
-    if g("quic.header_form"):
-        s["quic"] = True
-    if up:
-        s["up"] += ln; s["pk_up"] += 1
-        if ln and len(s["first_up"]) < 8:
-            s["first_up"].append(ln)
-    else:
-        s["down"] += ln; s["pk_down"] += 1
-        if ln and len(s["first_down"]) < 8:
-            s["first_down"].append(ln)
-        s["down_ts"].append((t, ln))
-
-for s in streams.values():
+for x in pcapflows.flows(pc):
+    s = {"k": (x["proto"], x["cport"]), "t0": x["t0"], "srv": x["srv"], "port": str(x["port"]), "sni": x["sni"] or "",
+         "up": x["up"], "down": x["down"], "t_last": x["t1"], "quic": x["quic"], "first_up": [l for _, l in x["tx"][:8]],
+         "down_ts": x["rx"], "rst": x["rst"]}
     if not s["sni"]:
-        s["sni"] = "dns:" + ",".join(sorted(dns.get(s["srv"], [])))[:60]
+        s["sni"] = "dns:" + (x["dns"] or "")
+    streams[(x["proto"], x["cport"], x["srv"], x["port"])] = s
 
 print(f"{len(streams)} streams, {len(admarks)} ad UI marks")
 for v in videos:

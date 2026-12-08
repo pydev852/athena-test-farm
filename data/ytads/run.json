@@ -1,5 +1,5 @@
-{"rev": 3, "configs": [
- {"id": "mitm-a-api33", "mode": "mitm", "api": 33, "videos": "set-a.txt"},
- {"id": "raw-a-api33", "mode": "raw", "api": 33, "videos": "set-a.txt"},
- {"id": "mitm-b-api33", "mode": "mitm", "api": 33, "videos": "set-b.txt"}
+{"rev": 4, "configs": [
+ {"id": "mitm-a-clear", "mode": "mitm", "api": 33, "videos": "set-a.txt", "extra": "clear"},
+ {"id": "raw-b-clear", "mode": "raw", "api": 33, "videos": "set-b.txt", "extra": "clear"},
+ {"id": "mitm-c-clear", "mode": "mitm", "api": 33, "videos": "set-c.txt", "extra": "clear"}
 ]}

@@ -7,7 +7,7 @@ search:podcast full episode|0 70;1500 100
 fJ9rUzIMcZQ 0 75
 hT_nvWreIhg 0 75
 RgKAFK5djSk 0 75
-search:documentary full movie|0 60;1200 100
+search:official music video vevo|0 75
 60ItHLz5WEA 0 75
 CevxZvSJLk8 0 75
 YQHsXMglC9A 0 75

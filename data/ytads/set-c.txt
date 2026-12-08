@@ -1,0 +1,5 @@
+# long videos: pre-roll then a start inside the video (mid-roll attempts)
+search:podcast full episode|0 60;1500 120
+search:mrbeast|0 60;600 120
+search:lex fridman podcast|0 60;2400 120
+search:joe rogan experience|0 60;1800 120
