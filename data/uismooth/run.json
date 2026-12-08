@@ -1,9 +1,8 @@
 {
- "note": "upper bound of any baseline profile: fix1 compiled with -m speed (APKs of run 48067668809)",
- "apk_run": 48067668809,
+ "note": "final: ui-smooth without the measurement changes, for the S9",
  "variants": {
-  "fix1speed": {"ref": "ui-smooth-src-fix1", "apk": "fix1", "args": "--compile speed --skip jank,logs,traces,back"}
+  "final": {"ref": "ui-smooth-src-fix1", "measure": false, "emulator": false}
  },
- "apis": [33, 36],
- "reps": 2
+ "apis": [33],
+ "reps": 1
 }
