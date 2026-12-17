@@ -1,0 +1,398 @@
+{
+ "athena": "e60330d325d599ad58f7fbcd75971b7f9b7972dd",
+ "apk_run": "",
+ "max_parallel": 19,
+ "jobs": {
+  "a28-base": {
+   "api": 28,
+   "passes": [
+    {
+     "name": "cutout-tall",
+     "cutout": "tall"
+    },
+    {
+     "name": "tiny480",
+     "size": "480x800",
+     "density": 240
+    },
+    {
+     "name": "cutout-tall-land-dark",
+     "cutout": "tall",
+     "land": true,
+     "night": true
+    }
+   ]
+  },
+  "a28-lang": {
+   "api": 28,
+   "passes": [
+    {
+     "name": "de-DE-sys",
+     "sysloc": "de-DE"
+    },
+    {
+     "name": "pt-BR-sys-font15",
+     "sysloc": "pt-BR",
+     "font": 1.5
+    },
+    {
+     "name": "zh-CN-sys-dark",
+     "sysloc": "zh-CN",
+     "night": true
+    }
+   ]
+  },
+  "a29-split": {
+   "api": 29,
+   "passes": [
+    {
+     "name": "split",
+     "split": true
+    },
+    {
+     "name": "split-dark-font15",
+     "split": true,
+     "night": true,
+     "font": 1.5
+    },
+    {
+     "name": "cutout-double",
+     "cutout": "double"
+    }
+   ]
+  },
+  "a29-a11y": {
+   "api": 29,
+   "passes": [
+    {
+     "name": "font15",
+     "font": 1.5
+    },
+    {
+     "name": "dalt-tritan",
+     "dalt": 13
+    },
+    {
+     "name": "greyscale-dark",
+     "dalt": 0,
+     "night": true
+    }
+   ]
+  },
+  "a31-fold": {
+   "api": 31,
+   "passes": [
+    {
+     "name": "fold-inner",
+     "size": "1768x2208",
+     "density": 420
+    },
+    {
+     "name": "fold-inner-land",
+     "size": "1768x2208",
+     "density": 420,
+     "land": true
+    },
+    {
+     "name": "fold-outer-hole",
+     "size": "1080x2092",
+     "density": 420,
+     "cutout": "hole"
+    }
+   ]
+  },
+  "a31-lang": {
+   "api": 31,
+   "passes": [
+    {
+     "name": "zh-CN-sys",
+     "sysloc": "zh-CN"
+    },
+    {
+     "name": "de-DE-sys-tiny540",
+     "size": "540x960",
+     "density": 240,
+     "sysloc": "de-DE"
+    },
+    {
+     "name": "pt-BR-sys-land",
+     "sysloc": "pt-BR",
+     "land": true
+    }
+   ]
+  },
+  "a31-small": {
+   "api": 31,
+   "passes": [
+    {
+     "name": "tiny480",
+     "size": "480x800",
+     "density": 240
+    },
+    {
+     "name": "tiny480-font15",
+     "size": "480x800",
+     "density": 240,
+     "font": 1.5
+    },
+    {
+     "name": "tiny540-land",
+     "size": "540x960",
+     "density": 240,
+     "land": true
+    }
+   ]
+  },
+  "a31-split": {
+   "api": 31,
+   "passes": [
+    {
+     "name": "split",
+     "split": true
+    },
+    {
+     "name": "split-bold-contrast",
+     "split": true,
+     "bold": true,
+     "contrast": true
+    },
+    {
+     "name": "anim-on",
+     "anim": 1
+    }
+   ]
+  },
+  "a32-tablet7": {
+   "api": 32,
+   "passes": [
+    {
+     "name": "tab7",
+     "size": "1200x1920",
+     "density": 320
+    },
+    {
+     "name": "tab7-land",
+     "size": "1200x1920",
+     "density": 320,
+     "land": true
+    },
+    {
+     "name": "tab7-font15-dark",
+     "size": "1200x1920",
+     "density": 320,
+     "font": 1.5,
+     "night": true
+    }
+   ]
+  },
+  "a32-a11y": {
+   "api": 32,
+   "passes": [
+    {
+     "name": "split",
+     "split": true
+    },
+    {
+     "name": "greyscale",
+     "dalt": 0
+    },
+    {
+     "name": "bold-contrast-font15",
+     "bold": true,
+     "contrast": true,
+     "font": 1.5
+    }
+   ]
+  },
+  "a34-contrast": {
+   "api": 34,
+   "passes": [
+    {
+     "name": "contrast0-dark",
+     "contrast_level": 0.0,
+     "night": true
+    },
+    {
+     "name": "contrast05-light",
+     "contrast_level": 0.5,
+     "night": false
+    },
+    {
+     "name": "contrast1-dark-bold",
+     "contrast_level": 1.0,
+     "night": true,
+     "bold": true
+    }
+   ]
+  },
+  "a34-lang": {
+   "api": 34,
+   "passes": [
+    {
+     "name": "de-DE",
+     "locale": "de-DE"
+    },
+    {
+     "name": "pt-BR",
+     "locale": "pt-BR"
+    },
+    {
+     "name": "zh-CN",
+     "locale": "zh-CN"
+    }
+   ]
+  },
+  "a34-tablet10": {
+   "api": 34,
+   "passes": [
+    {
+     "name": "tab10",
+     "size": "1600x2560",
+     "density": 320
+    },
+    {
+     "name": "tab10-land",
+     "size": "1600x2560",
+     "density": 320,
+     "land": true
+    },
+    {
+     "name": "tab10-de-font15",
+     "size": "1600x2560",
+     "density": 320,
+     "locale": "de-DE",
+     "font": 1.5
+    }
+   ]
+  },
+  "a34-split": {
+   "api": 34,
+   "passes": [
+    {
+     "name": "split",
+     "split": true
+    },
+    {
+     "name": "split-land",
+     "split": true,
+     "land": true
+    },
+    {
+     "name": "cutout-hole-land",
+     "cutout": "hole",
+     "land": true
+    }
+   ]
+  },
+  "a34-pseudo": {
+   "api": 34,
+   "passes": [
+    {
+     "name": "zh-CN-tiny480",
+     "size": "480x800",
+     "density": 240,
+     "locale": "zh-CN"
+    },
+    {
+     "name": "en-XA-tab7",
+     "size": "1200x1920",
+     "density": 320,
+     "locale": "en-XA",
+     "pseudo": true
+    },
+    {
+     "name": "en-XA-tiny480",
+     "size": "480x800",
+     "density": 240,
+     "locale": "en-XA",
+     "pseudo": true
+    }
+   ]
+  },
+  "a35-contrast": {
+   "api": 35,
+   "passes": [
+    {
+     "name": "contrast0-light",
+     "contrast_level": 0.0,
+     "night": false
+    },
+    {
+     "name": "contrast1-light",
+     "contrast_level": 1.0,
+     "night": false
+    },
+    {
+     "name": "contrast1-dark",
+     "contrast_level": 1.0,
+     "night": true
+    }
+   ]
+  },
+  "a35-lang": {
+   "api": 35,
+   "passes": [
+    {
+     "name": "de-DE-tiny480",
+     "size": "480x800",
+     "density": 240,
+     "locale": "de-DE"
+    },
+    {
+     "name": "pt-BR-font15",
+     "locale": "pt-BR",
+     "font": 1.5
+    },
+    {
+     "name": "en-XA-fold-outer",
+     "size": "1080x2092",
+     "density": 420,
+     "locale": "en-XA",
+     "pseudo": true
+    }
+   ]
+  },
+  "a35-fold": {
+   "api": 35,
+   "passes": [
+    {
+     "name": "fold-inner",
+     "size": "1768x2208",
+     "density": 420
+    },
+    {
+     "name": "fold-inner-land-dark",
+     "size": "1768x2208",
+     "density": 420,
+     "land": true,
+     "night": true
+    },
+    {
+     "name": "fold-outer-font15",
+     "size": "1080x2092",
+     "density": 420,
+     "font": 1.5
+    }
+   ]
+  },
+  "a35-a11y": {
+   "api": 35,
+   "passes": [
+    {
+     "name": "font15",
+     "font": 1.5
+    },
+    {
+     "name": "invert",
+     "invert": true
+    },
+    {
+     "name": "dalt-deut-contrast-bold",
+     "dalt": 12,
+     "contrast": true,
+     "bold": true
+    }
+   ]
+  }
+ }
+}
