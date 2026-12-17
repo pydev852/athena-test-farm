@@ -1,0 +1,11 @@
+{
+ "athena": "e60330d325d599ad58f7fbcd75971b7f9b7972dd",
+ "apk_run": "",
+ "max_parallel": 4,
+ "jobs": {
+  "a34-light": {"api": 34, "apk": "play", "passes": [{"name": "light", "deny_vpn_first": true}]},
+  "a35-dark": {"api": 35, "apk": "play", "passes": [{"name": "dark", "night": true, "deny_notif": true}]},
+  "a30-fdroid": {"api": 30, "apk": "fdroid", "passes": [{"name": "light-fdroid"}]},
+  "a34-gplay": {"api": 34, "target": "google_apis_playstore", "apk": "play", "passes": [{"name": "gplay", "root": false, "tasks": ["t1", "t8", "t9", "t10"]}]}
+ }
+}

@@ -1,0 +1,184 @@
+name: uxwalk
+
+# First-time-user UX walkthrough of Athena (scripts/uxwalk.py): ten user tasks, a screenshot + uiautomator dump after
+# every user step, taps counted per task. Athena is built here from Kin69/Athena at the commit in data/uxwalk/run.json
+# with the steps of its nightly-build.yml (JDK 17, NDK + build-tools) as in uiaudit.yml: F-Droid and Play Store debug
+# APKs (package com.kin.athena.debug). Runs on a push of data/uxwalk/run.json to this branch.
+
+on:
+  push:
+    branches: [ux-walkthrough]
+    paths: [data/uxwalk/run.json]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  setup:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.m.outputs.matrix }}
+      athena: ${{ steps.m.outputs.athena }}
+      apk_run: ${{ steps.m.outputs.apk_run }}
+      max_parallel: ${{ steps.m.outputs.max_parallel }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: m
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json
+          run = json.load(open("data/uxwalk/run.json"))
+          print("athena=" + run["athena"])
+          # "apk_run": the APKs of an earlier run of this workflow, instead of building them again
+          print("apk_run=" + str(run.get("apk_run", "")))
+          print("max_parallel=" + str(min(30, int(run.get("max_parallel", 20)))))
+          inc = []
+          for jid, j in run["jobs"].items():
+              names = [p["name"] for p in j["passes"]]
+              assert len(set(names)) == len(names), jid
+              inc.append({"id": jid, "api": str(j["api"]), "target": j.get("target", "google_apis"), "apk": j.get("apk", "play"),
+                          "passes": json.dumps(j["passes"], separators=(",", ":"))})
+          assert 0 < len(inc) <= 8, len(inc)
+          print("matrix=" + json.dumps({"include": inc}))
+          PY
+          cat "$GITHUB_OUTPUT"
+
+  build:
+    needs: setup
+    if: needs.setup.outputs.apk_run == ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Check out Athena
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: Kin69/Athena
+          ref: ${{ needs.setup.outputs.athena }}
+          path: athena
+          submodules: true
+
+      - name: Set up Java 17
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
+        with:
+          java-version: 17
+          distribution: 'temurin'
+          cache: gradle
+          cache-dependency-path: athena/**/*.gradle*
+
+      # As Athena's nightly-build.yml: must match the default ndkVersion in app/build.gradle.kts
+      - name: Set up Android NDK and build tools
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;30.0.16248370" "build-tools;37.0.0"
+
+      - name: Build F-Droid debug APK
+        working-directory: athena
+        run: |
+          git log -1 --format='%H %s'
+          chmod +x gradlew
+          ./gradlew assembleFdroidDebug
+          mkdir -p ../apk
+          cp app/build/outputs/apk/fdroid/debug/app-fdroid-debug.apk ../apk/athena-debug.apk
+          git rev-parse HEAD > ../apk/athena.sha
+
+      - name: Build Play Store debug APK
+        working-directory: athena
+        run: |
+          ./gradlew assemblePlaystoreDebug
+          cp app/build/outputs/apk/playstore/debug/app-playstore-debug.apk ../apk/athena-play-debug.apk
+
+      - name: Check the APKs
+        run: |
+          BT="$ANDROID_HOME/build-tools/37.0.0"
+          for a in apk/*.apk; do echo "== $a"; "$BT/aapt2" dump badging "$a" | grep -E "^package:|^locales:|^native-code:"; done
+          ls -la apk; sha256sum apk/*.apk
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: apk-athena
+          path: apk/
+
+  ui:
+    needs: [setup, build]
+    if: always() && needs.setup.result == 'success' && (needs.build.result == 'success' || needs.build.result == 'skipped')
+    name: ${{ matrix.id }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 110
+    strategy:
+      fail-fast: false
+      max-parallel: ${{ fromJSON(needs.setup.outputs.max_parallel) }}
+      matrix: ${{ fromJSON(needs.setup.outputs.matrix) }}
+    env:
+      OUT: out/${{ matrix.id }}
+      FARM_API: ${{ matrix.api }}
+      FARM_CFG: ${{ matrix.id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm; nproc; free -g; df -h / | tail -1
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: apk-athena
+          path: apk
+          run-id: ${{ needs.setup.outputs.apk_run || github.run_id }}
+          github-token: ${{ github.token }}
+
+      - name: Probe apps
+        run: |
+          mkdir -p "$OUT"
+          sha256sum apk/*.apk | tee "$OUT/apk.sha256"; cat apk/athena.sha | tee "$OUT/athena.sha"
+          # probe apps with INTERNET (the google_apis image has no user app with network access, so Home would be
+          # empty): a short name, a long name with a long package id, a Chinese name
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          JAR=$(ls -d "$ANDROID_HOME"/platforms/android-* | sort -V | tail -1)/android.jar
+          keytool -genkeypair -keystore p.jks -storepass android -keypass android -alias p -keyalg RSA -dname CN=probe -validity 3650 >/dev/null
+          python3 - <<'PY'
+          probes = [("org.athenafarm.probe", "FarmProbe"),
+                    ("com.example.averyveryverylongpackagename.withmanysegments.forlayouttesting", "Ein sehr langer Anwendungsname für Layout-Tests mit Umbruch"),
+                    ("org.athenafarm.zh", "测试应用网络")]
+          for i, (pkg, lab) in enumerate(probes):
+              open(f"pm{i}.xml", "w", encoding="utf-8").write(f'<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="{pkg}" android:versionCode="1" android:versionName="1"><uses-sdk android:minSdkVersion="21" android:targetSdkVersion="30"/><uses-permission android:name="android.permission.INTERNET"/><application android:label="{lab}" android:hasCode="false"/></manifest>')
+          PY
+          for i in 0 1 2; do
+            "$BT/aapt2" link -o u$i.apk --manifest pm$i.xml -I "$JAR"
+            "$BT/zipalign" -f 4 u$i.apk a$i.apk
+            "$BT/apksigner" sign --ks p.jks --ks-pass pass:android --out apk/probe$i.apk a$i.apk
+          done
+          ls -l apk
+          python3 -m pip install --quiet --user --break-system-packages pillow || sudo apt-get install -y -qq python3-pil || true
+
+      - name: Boot emulator
+        id: boot
+        run: |
+          bash scripts/emu.sh "${{ matrix.api }}" x86_64 "${{ matrix.target }}" swiftshader_indirect latest 900 "$OUT" && echo "booted=1" >> "$GITHUB_OUTPUT" || echo "booted=0" >> "$GITHUB_OUTPUT"
+
+      - name: UX walkthrough
+        if: steps.boot.outputs.booted == '1'
+        env:
+          PASSES: ${{ matrix.passes }}
+        run: |
+          APK=apk/athena-debug.apk
+          [ "${{ matrix.apk }}" = play ] && APK=apk/athena-play-debug.apk
+          python3 scripts/uxwalk.py --apk "$APK" --out "$OUT" --passes "$PASSES" --job ${{ matrix.id }} --build "$(cat apk/athena.sha | cut -c1-7)" \
+            --probes apk/probe0.apk,apk/probe1.apk,apk/probe2.apk
+
+      - name: Stop emulator
+        if: always()
+        run: adb emu kill >/dev/null 2>&1 || true
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: uxwalk-${{ matrix.id }}
+          path: out/
+          if-no-files-found: warn
+          retention-days: 14
