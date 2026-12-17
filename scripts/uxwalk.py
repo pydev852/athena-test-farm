@@ -401,6 +401,16 @@ def notif_shade(name):
 
 def open_settings_from_home():
     """Home -> Settings (gear, or the menu sheet when Logs are on). Counted."""
+    for attempt in range(2):
+        if _open_settings_from_home():
+            return True
+        log("open_settings_from_home failed, retry")
+    stuck("Settings not reached from Home")
+    snap("settings-not-reached")
+    return False
+
+
+def _open_settings_from_home():
     nodes = goto_home()
     tb = top_buttons(nodes)
     if len(tb) < 2:
@@ -433,7 +443,9 @@ def tap_row(title, tries=6, why=None, exact=False):
 
 def app_row(nodes, name):
     """(label node, row bounds, [toggle nodes]) for app `name` on Home."""
-    ln = find(nodes, [name], exact=True)
+    cand = [n for n in nodes if n.get("class") != "android.widget.EditText" and n.get("package") == PKG
+            and label(n).lower() == name.lower() and n["b"][1] > H[0] * 0.12]
+    ln = cand[0] if cand else None
     if not ln:
         return None, None, []
     cx, cy = center(ln)
@@ -866,7 +878,10 @@ def t3_logs():
             else:
                 stuck("no log entry to open")
             for tab in ("DNS", "Stats"):
-                t = find(dump(), [tab], exact=True)
+                nd = dump()
+                cands = [x for x in nd if x.get("package") == PKG and label(x) == tab]
+                cands.sort(key=lambda x: x["b"][1])
+                t = cands[0] if cands else None
                 if t:
                     ut(t, f"tab {tab}")
                     snap(f"logs-tab-{tab.lower()}")
@@ -1247,17 +1262,17 @@ def t9_onoff():
     setup(f"QS tile added for the walkthrough (a user would edit Quick Settings): {o[-80:]}")
     adb("cmd statusbar expand-settings"); time.sleep(2.5)
     nodes = snap("quick-settings")
-    tile = find(nodes, ["DNS Protection"], pkg=None)
+    tile = find(nodes, ["DNS Blocking", "DNS Protection"], pkg=None)
     if not tile:
         adb(f"input swipe {W[0]//2} {int(H[0]*0.6)} {W[0]//8} {int(H[0]*0.6)} 300"); time.sleep(1.5)
-        nodes = snap("quick-settings-page2"); tile = find(nodes, ["DNS Protection"], pkg=None)
+        nodes = snap("quick-settings-page2"); tile = find(nodes, ["DNS Blocking", "DNS Protection"], pkg=None)
     if tile:
         T["tile_desc"] = [label(x) for x in nodes if "DNS" in label(x)]
         ut(tile, "QS tile DNS Protection")
         time.sleep(2); nodes = snap("tile-tapped")
         T["tile_after"] = [label(x) for x in nodes if "DNS" in label(x)]
         T["tile_vpn"] = vpn_up()
-        tile = find(nodes, ["DNS Protection"], pkg=None)
+        tile = find(nodes, ["DNS Blocking", "DNS Protection"], pkg=None)
         if tile:
             ut(tile, "QS tile again"); time.sleep(2); snap("tile-tapped-again")
     adb("cmd statusbar collapse"); time.sleep(1)
