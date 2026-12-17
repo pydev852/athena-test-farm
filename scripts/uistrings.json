@@ -228,6 +228,10 @@
 "pt-BR": "Novos aplicativos bloqueados em dados móveis por padrão",
 "zh-CN": "默认阻止新应用通过移动网络连接"
 },
+"behavior_block_cellular_default_desc_shizuku": {
+"en": "New apps blocked on mobile data and metered Wi-Fi (hotspots) by default",
+"zh-CN": "新应用在移动数据网络和按流量计费的 Wi-Fi（热点）环境下默认被阻止"
+},
 "behavior_block_wifi_default": {
 "de": "WLAN standardmäßig blockieren",
 "en": "Block Wi-Fi by default",
@@ -243,6 +247,10 @@
 "fr": "Nouvelles apps bloquées sur Wi-Fi par défaut",
 "pt-BR": "Novos aplicativos bloqueados no Wi-Fi por padrão",
 "zh-CN": "默认阻止新应用通过 Wi-Fi 连接"
+},
+"behavior_block_wifi_default_desc_shizuku": {
+"en": "New apps blocked on Wi-Fi by default. They can be briefly blocked on mobile data while switching networks",
+"zh-CN": "新应用在 Wi-Fi 环境下默认被阻止。在切换网络时，这些应用可能会在移动数据网络上被短暂阻止"
 },
 "behavior_logs_desc": {
 "de": "Protokollierung von Verbindungen aktivieren",
@@ -291,10 +299,8 @@
 "zh-CN": "请先禁用防火墙以更改 Root 设置。"
 },
 "behavior_shizuku_needs_android13": {
-"en": "Needs Android 13 or newer"
-},
-"behavior_shizuku_networks": {
-"en": "Shizuku mode can't separate Wi-Fi and mobile data: an app blocked on either is blocked on both"
+"en": "Needs Android 13 or newer",
+"zh-CN": "需要 Android 13 或更高版本"
 },
 "behavior_show_offline_apps": {
 "de": "Offline-Apps anzeigen",
@@ -811,6 +817,10 @@
 "pt-BR": "Registros",
 "zh-CN": "日志"
 },
+"common_restore": {
+"en": "Restore",
+"zh-CN": "恢复"
+},
 "common_retry": {
 "de": "Erneut versuchen",
 "en": "Retry",
@@ -927,6 +937,14 @@
 "en": "App is pinned to the top of the list",
 "fr": "L’app est épinglée en haut de la liste",
 "zh-CN": "应用已固定在列表顶部"
+},
+"details_shizuku_cellular_hint": {
+"en": "Blocked on mobile data and on metered Wi-Fi, such as hotspots",
+"zh-CN": "在移动数据网络和按流量计费的 Wi-Fi（热点）环境下被阻止"
+},
+"details_shizuku_wifi_hint": {
+"en": "Can be briefly blocked on mobile data while switching networks, and while a Wi-Fi without internet is connected",
+"zh-CN": "在切换网络以及连接到无互联网的 Wi-Fi 时，可以在移动数据网络上被短暂阻止"
 },
 "details_title": {
 "de": "Details",
@@ -1110,6 +1128,14 @@
 "pt-BR": "Listas de atualização automática",
 "zh-CN": "自动更新列表"
 },
+"dns_automatic": {
+"en": "Automatic (network DNS)",
+"zh-CN": "自动（网络 DNS）"
+},
+"dns_automatic_desc": {
+"en": "Use the DNS servers of the Wi-Fi or mobile network you are on",
+"zh-CN": "使用当前连接的 Wi-Fi 或移动网络的 DNS 服务器"
+},
 "dns_block_adult": {
 "de": "Inhalt für Erwachsene blockieren",
 "en": "Block adult content",
@@ -1136,7 +1162,7 @@
 },
 "dns_block_trackers_desc": {
 "de": "Tracking-Domains blockieren",
-"en": "Block tracking domains",
+"en": "Block tracking domains and apps' own encrypted DNS",
 "es": "Bloquear dominios de rastreo",
 "fr": "Bloquer les domaines de suivi",
 "pt-BR": "Domínios de rastreamento de bloqueio",
@@ -1165,6 +1191,14 @@
 "fr": "Liste noire",
 "pt-BR": "Lista de bloqueio",
 "zh-CN": "屏蔽列表"
+},
+"dns_captive_portal": {
+"en": "Use network DNS on captive portals",
+"zh-CN": "在强制门户上使用网络 DNS"
+},
+"dns_captive_portal_desc": {
+"en": "Use the Wi-Fi's own DNS until you sign in to the network (hotels, airports), so the sign-in page can load.",
+"zh-CN": "在您登录到网络（酒店、机场）之前，使用 Wi-Fi 自身的 DNS，以便可以加载登录页面。"
 },
 "dns_custom": {
 "de": "Benutzerdefiniertes DNS",
@@ -1289,6 +1323,18 @@
 "fr": "Anti-rebinding DNS",
 "pt-BR": "Proteção contra DNS rebinding",
 "zh-CN": "DNS 重绑定保护"
+},
+"dns_root_hosts_count": {
+"en": "%1$s domains in the hosts file. Wildcard and regex rules work in VPN mode only",
+"zh-CN": "hosts 文件中包含 %1$s 个域名。通配符和正则表达式规则仅在 VPN 模式下生效"
+},
+"dns_root_hosts_failed": {
+"en": "Root ad blocking not available: %1$s",
+"zh-CN": "Root 广告拦截不可用：%1$s"
+},
+"dns_root_server_desc": {
+"en": "Root mode uses your network's DNS. Set another server with Android's Private DNS",
+"zh-CN": "Root 模式使用您网络的 DNS。使用 Android 的私人 DNS 设置其他服务器"
 },
 "dns_set_custom": {
 "de": "Lege deinen eigenen DNS-Server fest",
@@ -1488,6 +1534,46 @@
 "pt-BR": "Preparando comandos de firewall…",
 "zh-CN": "正在准备防火墙命令…"
 },
+"home_restore_hosts": {
+"en": "Restore the hosts file",
+"zh-CN": "恢复 hosts 文件"
+},
+"home_restore_hosts_desc": {
+"en": "An older version of Athena left its blocklist in your hosts file. Restore the original with root",
+"zh-CN": "较旧的 Athena 版本将其屏蔽列表保留在您的 hosts 文件中。使用 Root 权限恢复原始文件"
+},
+"home_root_always_on": {
+"en": "Athena is the Always-on VPN. Turn it off in Settings > VPN, or apps lose internet in root mode",
+"zh-CN": "Athena 是始终开启的 VPN。请在“设置”>“VPN”中将其关闭，否则应用在 Root 模式下将无法连接到互联网"
+},
+"home_root_apply_failed": {
+"en": "Could not apply the rules. Tap to retry",
+"zh-CN": "无法应用规则。点击重试"
+},
+"home_root_denied": {
+"en": "Root access was denied. Allow Athena in your root manager, then tap to retry",
+"zh-CN": "Root 访问权限被拒绝。请在您的 Root 权限管理器中允许 Athena，然后点击重试"
+},
+"home_root_ipv6_failed": {
+"en": "IPv6 rules could not be applied. Apps can still use IPv6. Tap to retry",
+"zh-CN": "无法应用 IPv6 规则。应用程序仍可使用 IPv6。点击重试"
+},
+"home_root_missing": {
+"en": "Root is not available. Allow Athena in your root manager, then tap to retry",
+"zh-CN": "Root 不可用。请在您的 Root 权限管理器中允许 Athena，然后点击重试"
+},
+"home_root_netd_missing": {
+"en": "An older Athena version removed Android's own network rules. Restart the phone to restore Data Saver and data limits",
+"zh-CN": "较旧的 Athena 版本移除了 Android 自身的网络规则。请重启手机以恢复流量节省程序和数据流量上限"
+},
+"home_root_stop_failed": {
+"en": "Some blocks could not be removed. Tap to retry",
+"zh-CN": "部分阻止无法移除。点击重试"
+},
+"home_root_timeout": {
+"en": "The root request was not answered. Tap to retry",
+"zh-CN": "Root 权限请求未获响应。点击重试"
+},
 "home_rules_applied": {
 "de": "Firewall-Regeln erfolgreich angewendet",
 "en": "Firewall rules applied successfully",
@@ -1505,55 +1591,92 @@
 "zh-CN": "防火墙设置可能需要一些时间，请稍候…"
 },
 "home_shizuku_applying": {
-"en": "Applying rules…"
+"en": "Applying rules…",
+"zh-CN": "正在应用规则…"
+},
+"home_shizuku_blocked_split": {
+"en": "Apps blocked on all networks: %1$d, on mobile data and hotspots: %2$d, on Wi-Fi: %3$d",
+"zh-CN": "在所有网络上被阻止的应用：%1$d，在移动数据网络和热点上被阻止的应用：%2$d，在 Wi-Fi 上被阻止的应用：%3$d"
 },
 "home_shizuku_failed": {
-"en": "Could not apply the rules. Tap to retry"
+"en": "Could not apply the rules. Tap to retry",
+"zh-CN": "无法应用规则。点击重试"
 },
 "home_shizuku_failed_api": {
-"en": "This Android version can't block apps through Shizuku"
+"en": "This Android version can't block apps through Shizuku",
+"zh-CN": "此 Android 版本无法通过 Shizuku 阻止应用"
 },
 "home_shizuku_failed_chain": {
-"en": "Android's firewall did not turn on. Tap to retry"
+"en": "Android's firewall did not turn on. Tap to retry",
+"zh-CN": "Android 的防火墙未开启。点击重试"
 },
 "home_shizuku_failed_permission": {
-"en": "Shizuku is not allowed to change the firewall. Tap to retry"
+"en": "Shizuku is not allowed to change the firewall. Tap to retry",
+"zh-CN": "不允许 Shizuku 更改防火墙。点击重试"
 },
 "home_shizuku_failed_stopped": {
-"en": "Athena's Shizuku service stopped. Tap to retry"
+"en": "Athena's Shizuku service stopped. Tap to retry",
+"zh-CN": "Athena 的 Shizuku 服务已停止。点击重试"
 },
 "home_shizuku_failed_timeout": {
-"en": "Shizuku did not start Athena's service. Tap to retry"
+"en": "Shizuku did not start Athena's service. Tap to retry",
+"zh-CN": "Shizuku 未启动 Athena 的服务。点击重试"
 },
 "home_shizuku_frozen": {
-"en": "Shizuku stopped. The blocks stay on until the phone restarts, and changes wait until Shizuku runs again"
+"en": "Shizuku stopped. The blocks stay on until the phone restarts, and changes wait until Shizuku runs again",
+"zh-CN": "Shizuku 已停止。阻止状态会一直持续到手机重启，更改将等待 Shizuku 再次运行后生效"
 },
 "home_shizuku_needs_android13": {
-"en": "Shizuku mode needs Android 13 or newer"
+"en": "Shizuku mode needs Android 13 or newer",
+"zh-CN": "Shizuku 模式需要 Android 13 或更高版本"
 },
 "home_shizuku_not_responding": {
-"en": "Shizuku is not responding. Tap to retry"
+"en": "Shizuku is not responding. Tap to retry",
+"zh-CN": "Shizuku 没有响应。点击重试"
 },
 "home_shizuku_permission": {
-"en": "Allow Athena in Shizuku. Tap to ask"
+"en": "Allow Athena in Shizuku. Tap to ask",
+"zh-CN": "在 Shizuku 中允许 Athena。点击请求"
 },
 "home_shizuku_release_permission": {
-"en": "Allow Athena in Shizuku to remove the blocks. Tap to ask"
+"en": "Allow Athena in Shizuku to remove the blocks. Tap to ask",
+"zh-CN": "在 Shizuku 中允许 Athena 以移除阻止。点击请求"
 },
 "home_shizuku_release_waiting": {
-"en": "Start or restart Shizuku to remove the blocks"
+"en": "Start or restart Shizuku to remove the blocks",
+"zh-CN": "启动或重启 Shizuku 以移除阻止"
 },
 "home_shizuku_releasing": {
-"en": "Removing blocks…"
+"en": "Removing blocks…",
+"zh-CN": "正在移除阻止…"
 },
 "home_shizuku_stop_failed": {
-"en": "Some blocks could not be removed. Tap to retry"
+"en": "Some blocks could not be removed. Tap to retry",
+"zh-CN": "部分阻止无法移除。点击重试"
+},
+"home_shizuku_unconfirmed": {
+"en": "(this Android can't confirm it)",
+"zh-CN": "（此 Android 无法确认）"
 },
 "home_shizuku_update_shizuku": {
-"en": "Update Shizuku to use it with Athena"
+"en": "Update Shizuku to use it with Athena",
+"zh-CN": "更新 Shizuku 以与 Athena 一起使用"
 },
 "home_shizuku_waiting": {
-"en": "Start or restart Shizuku to turn the firewall on"
+"en": "Start or restart Shizuku to turn the firewall on",
+"zh-CN": "启动或重启 Shizuku 以开启防火墙"
+},
+"home_shizuku_watcher_allowing": {
+"en": "Wi-Fi blocks are paused on mobile data",
+"zh-CN": "Wi-Fi 阻止在移动数据网络上已暂停"
+},
+"home_shizuku_watcher_blocking": {
+"en": "Wi-Fi blocks are on",
+"zh-CN": "Wi-Fi 阻止已开启"
+},
+"home_shizuku_watcher_failed": {
+"en": "Wi-Fi blocks could not be applied. Tap to retry",
+"zh-CN": "无法应用 Wi-Fi 阻止。点击重试"
 },
 "home_warning_title": {
 "de": "Wichtige Warnung",
@@ -1707,20 +1830,6 @@
 "pt-BR": "Atividade total",
 "zh-CN": "总活动"
 },
-"magisk_steps": {
-"de": "Befolge diese Schritte, um das Magisk-Modul zu installieren",
-"en": "Follow these steps to install the Magisk module",
-"fr": "Suivez ces étapes pour installer le module Magisk",
-"pt-BR": "Siga estes passos para instalar o módulo Magisk",
-"zh-CN": "请按照以下步骤安装 Magisk 模块"
-},
-"magisk_title": {
-"de": "Magisk-Modul",
-"en": "Magisk Module",
-"fr": "Module Magisk",
-"pt-BR": "Módulo Magisk",
-"zh-CN": "Magisk 模块"
-},
 "method_use_vpn": {
 "de": "VPN verwenden",
 "en": "Use VPN",
@@ -1728,6 +1837,10 @@
 "fr": "Utiliser le VPN",
 "pt-BR": "Usar VPN",
 "zh-CN": "使用 VPN"
+},
+"network_allowed": {
+"en": "Allowed",
+"zh-CN": "允许"
 },
 "network_always_allow": {
 "de": "Lokale IPs erlauben",
@@ -1777,6 +1890,10 @@
 "pt-BR": "Desativar o Wi-Fi quando a tela desligar",
 "zh-CN": "屏幕关闭时禁用 Wi-Fi"
 },
+"network_blocked": {
+"en": "Blocked",
+"zh-CN": "阻止"
+},
 "network_bypass_vpn": {
 "de": "VPN umgehen",
 "en": "Bypass VPN",
@@ -1791,6 +1908,14 @@
 "fr": "Données mobiles",
 "pt-BR": "Celular",
 "zh-CN": "移动网络"
+},
+"network_cellular_shizuku": {
+"en": "Cellular + hotspots",
+"zh-CN": "移动网络 + 热点"
+},
+"network_cellular_shizuku_desc": {
+"en": "Mobile data and metered Wi-Fi (hotspots)",
+"zh-CN": "移动数据和按流量计费的 Wi-Fi（热点）"
 },
 "network_interface_ipv4": {
 "de": "Schnittstelle IPv4",
@@ -1823,6 +1948,14 @@
 "fr": "Interface réseau IPv6",
 "pt-BR": "Interface de rede IPv6",
 "zh-CN": "IPv6 网络接口"
+},
+"network_ipv6": {
+"en": "IPv6",
+"zh-CN": "IPv6"
+},
+"network_ipv6_desc": {
+"en": "Let apps use IPv6, with the same rules",
+"zh-CN": "允许应用使用 IPv6，并遵循相同的规则"
 },
 "network_kill_switch": {
 "de": "Kill Switch",
@@ -2324,6 +2457,14 @@
 "pt-BR": "Proxy",
 "zh-CN": "代理"
 },
+"root_cleanup_failed": {
+"en": "Some firewall rules could not be removed. Restart the phone to remove them",
+"zh-CN": "部分防火墙规则无法移除。请重启手机以将其移除"
+},
+"root_not_started": {
+"en": "Root firewall not started: no root access. Allow Athena in your root manager",
+"zh-CN": "Root 防火墙未启动：无 Root 访问权限。请在您的 Root 权限管理器中允许 Athena"
+},
 "root_permission_description": {
 "de": "Gewähre Root-Zugriff, um den Netzwerkverkehr mit iptables zu verwalten. Dadurch kann die App steuern, welche Apps auf das Internet zugreifen können",
 "en": "Grant root access to manage network traffic using iptables. This allows the app to control which apps can access the internet",
@@ -2332,6 +2473,9 @@
 "pt-BR": "Permita o acesso root para gerenciar o tráfego de rede usando o iptables. Isso permite ao app controlar quais apps podem acessar a internet",
 "zh-CN": "授予 Root 权限以使用 iptables 管理网络流量。这允许应用控制哪些应用可以访问互联网"
 },
+"rule_download_cut_off": {
+"en": "Download cut off after %1$d of %2$d bytes, the last copy is kept"
+},
 "rule_file_not_found": {
 "de": "Datei nicht gefunden",
 "en": "File not found",
@@ -2339,6 +2483,9 @@
 "fr": "Fichier non trouvé",
 "pt-BR": "Arquivo não encontrado",
 "zh-CN": "未找到文件"
+},
+"rule_https_only": {
+"en": "Only https:// lists can be downloaded"
 },
 "rule_invalid_url": {
 "de": "Ungültige URL: %s",
@@ -2362,6 +2509,9 @@
 "fr": "Requête expirée",
 "pt-BR": "A solicitação expirou",
 "zh-CN": "请求超时"
+},
+"rule_too_few_rules": {
+"en": "Download has only %1$d rules instead of %2$d, the last copy is kept"
 },
 "rule_unknown_error": {
 "de": "Unbekannter Fehler: %s",
@@ -2598,7 +2748,7 @@
 "en": "In VPN mode, Android will also ask about nearby devices. Athena only uses this so apps can reach your local network, like your router.",
 "es": "En el modo VPN, Android también te preguntará por los dispositivos cercanos. Athena solo lo usa para que las apps puedan acceder a tu red local, como tu router.",
 "fr": "En mode VPN, Android vous demandera aussi l'accès aux appareils à proximité. Athena l'utilise uniquement pour que les applis accèdent à votre réseau local, comme votre routeur.",
-"zh-CN": "在 VPN 模式下，Android 还会询问附近的设备。Athena 仅使用此权限，以便应用可以像路由器一样访问您的本地网络。"
+"zh-CN": "在 VPN 模式下，Android 还会请求附近的设备权限。Athena 仅使用此权限，以便应用可以像路由器一样访问您的本地网络。"
 },
 "vpn_only_description": {
 "de": "Athena benötigt die Berechtigung, ein VPN zu verwenden, um deinen Netzwerkverkehr zu filtern.",
