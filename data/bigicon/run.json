@@ -1,0 +1,8 @@
+{
+ "builds": {
+  "v180": {"ref": "cc93c25926e743d07ce1cee4756a5f3a55f2a173", "old": true, "pkg": "com.kin.athena"},
+  "current": {"ref": "1df6f9fd42605c9d3f9830ff86a9ade3f1d59750", "old": false, "pkg": "com.kin.athena.debug"}
+ },
+ "apis": [29, 33, 36],
+ "try": 1
+}
