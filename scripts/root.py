@@ -1682,8 +1682,9 @@ def hosts_view():
              "ls /data/adb/athena/hosts 2>/dev/null")
     parts = (o + "\n@@\n@@").split("@@")
     roots = [l.split(" ")[3] for l in parts[0].splitlines() if len(l.split(" ")) > 4 and l.split(" ")[4] == "/system/etc/hosts"]
-    return {"mounts": roots, "athena": sum(r.endswith("/athena/hosts") for r in roots),
-            "top_athena": bool(roots) and roots[-1].endswith("/athena/hosts"), "first": parts[1].strip(),
+    ours = lambda r: r.endswith("/athena/hosts") or r.endswith("/athena/hosts//deleted")
+    return {"mounts": roots, "athena": sum(ours(r) for r in roots),
+            "top_athena": bool(roots) and ours(roots[-1]), "first": parts[1].strip(),
             "file": parts[2].strip() != ""}
 
 
