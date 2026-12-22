@@ -2066,6 +2066,15 @@ def hosts_diag(why, name):
     if os.path.exists(os.path.join(here, "gai")):
         adbx(["push", os.path.join(here, "gai"), f"{D}/gai"], 60); adb(f"chmod 755 {D}/gai")
         d["gai"] = gai(name)
+    # The watcher's own unmount, by hand, with its errors (it sends them to /dev/null)
+    d["tools"] = root("ls -l /system/bin/nsenter /system/bin/umount 2>&1; toybox --version 2>&1; id; cat /proc/self/attr/current")
+    d["by_hand_nsenter"] = root("nsenter -t 1 -m -- umount /system/etc/hosts; echo rc=$?")
+    d["after_nsenter"] = root("grep -F ' /system/etc/hosts ' /proc/1/mountinfo")
+    if d["after_nsenter"].strip():
+        d["by_hand_lazy"] = root("nsenter -t 1 -m -- umount -l /system/etc/hosts; echo rc=$?")
+        d["by_hand_plain"] = root("umount /system/etc/hosts; echo rc=$?")
+        d["after_all"] = root("grep -F ' /system/etc/hosts ' /proc/1/mountinfo")
+    d["ping_after_umount"] = resolve("pa", name)[0]
     for wait in (30, 60):
         time.sleep(wait)
         d[f"ping_after_{wait}s_more"] = resolve("pa", name)[0]
