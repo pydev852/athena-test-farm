@@ -2099,6 +2099,15 @@ def sc_defaults(mode):
         ds_set({"useRootMode": None, "useShizukuMode": True})
         ok = start_mode("shizuku", "defaults start")
     time.sleep(10)
+    open_athena()
+    if mode != "root" and any("Tap the security icon" in t for t in texts(uidump("overlay"))):
+        # the firewall came on without the method sheet, which ends the first-start overlay: it would cover Settings
+        INFO["first_start_overlay_left"] = True
+        log("first-start overlay still shown after the start: isFirstTimeRunning=false, start again")
+        ds_set({"isFirstTimeRunning": False})
+        ok = start_mode(mode, "defaults start after the overlay")
+        time.sleep(10)
+    adb("input keyevent KEYCODE_HOME")
     check("start", f"{mode} mode on", ok, f"fw={fw_status_log()}", expect="firewall on")
     rec = state("on", paths=paths, names=names)
     rows0 = {p: rec["db"].get(p) for p in DEF_ROWS}
