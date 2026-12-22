@@ -12,10 +12,13 @@ on:
     inputs:
       images:
         description: 'JSON list of images, "<api>" (google_apis) or "<api>:<target>"'
-        default: '["28","29","30","31","33","34","35","36","37.0","37.2","36:google_apis_playstore"]'
+        default: '["29","31","33","34","36","37.0"]'
       max_parallel:
         description: "Maximum emulator jobs at once"
         default: "10"
+      which:
+        description: "probe (adbprobe.sh), vpn (adbvpn.sh) or both"
+        default: "vpn"
 
 permissions:
   contents: read
@@ -29,7 +32,7 @@ jobs:
       fail-fast: false
       max-parallel: ${{ fromJSON(inputs.max_parallel || '10') }}
       matrix:
-        img: ${{ fromJSON(inputs.images || '["28","29","30","31","33","34","35","36","37.0","37.2","36:google_apis_playstore"]') }}
+        img: ${{ fromJSON(inputs.images || '["29","31","33","34","36","37.0"]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -71,9 +74,14 @@ jobs:
           bash scripts/emu.sh "$API" x86_64 "$TGT" swiftshader_indirect latest 900 "out/api-$(echo "$IMG" | tr ':' '-')" && echo "booted=1" >> "$GITHUB_OUTPUT" || echo "booted=0" >> "$GITHUB_OUTPUT"
 
       - name: Probe
-        if: steps.boot.outputs.booted == '1'
+        if: steps.boot.outputs.booted == '1' && (inputs.which || 'vpn') != 'vpn'
         timeout-minutes: 40
         run: bash scripts/adbprobe.sh "${{ steps.boot.outputs.out }}" b/dq/classes.dex b/dv.apk b/ov2.apk b/aon/classes.dex
+
+      - name: VPN follow-up
+        if: steps.boot.outputs.booted == '1' && (inputs.which || 'vpn') != 'probe'
+        timeout-minutes: 25
+        run: bash scripts/adbvpn.sh "${{ steps.boot.outputs.out }}" b/dq/classes.dex b/dv.apk
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
