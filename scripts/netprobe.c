@@ -8,7 +8,8 @@
 //   netprobe ping6x2 <ip6>               the same with two ICMPv6 ping sockets
 //   netprobe conn <ip|ip6> <port> <ms>   non-blocking TCP connect, IPv4 or IPv6: OPEN (connected), SENT (no answer in
 //                                        <ms>: the SYN left), BLOCKED (refused/unreachable/not permitted at once)
-//   netprobe dnsa <server> <name>        UDP A query to <server>:53: prints the answer addresses (ANSWER=a,b or NONE)
+//   netprobe dnsa <server> <name>        UDP A query to <server>:53 (IPv4 or IPv6) on a connected socket: prints the
+//                                        answer addresses (ANSWER=a,b or NONE)
 #define _GNU_SOURCE
 #include <arpa/inet.h>
 #include <errno.h>
@@ -145,8 +146,12 @@ int main(int argc, char **argv) {
         char name[256]; strncpy(name, argv[3], 255); name[255] = 0;
         for (char *t = strtok(name, "."); t; t = strtok(NULL, ".")) { q[n++] = strlen(t); memcpy(q + n, t, strlen(t)); n += strlen(t); }
         q[n++] = 0; q[n++] = 0; q[n++] = 1; q[n++] = 0; q[n++] = 1;
-        struct sockaddr_in a = sa(argv[2], 53); uint8_t r[4096]; int rn = -1; double t0 = now();
-        int fd = socket(AF_INET, SOCK_DGRAM, 0); connect(fd, (void *) &a, sizeof(a));
+        struct sockaddr_storage st = {0}; socklen_t al; int fam = strchr(argv[2], ':') ? AF_INET6 : AF_INET;
+        if (fam == AF_INET) { *(struct sockaddr_in *) &st = sa(argv[2], 53); al = sizeof(struct sockaddr_in); }
+        else { struct sockaddr_in6 *b = (struct sockaddr_in6 *) &st; b->sin6_family = AF_INET6; b->sin6_port = htons(53);
+               inet_pton(AF_INET6, argv[2], &b->sin6_addr); al = sizeof(*b); }
+        uint8_t r[4096]; int rn = -1; double t0 = now();
+        int fd = socket(fam, SOCK_DGRAM, 0); connect(fd, (struct sockaddr *) &st, al);
         for (int t = 0; t < 2 && rn < 0; t++) { send(fd, q, n, 0); if (rdwait(fd, 3000) > 0) rn = recv(fd, r, sizeof(r), 0); }
         char ans[256] = ""; int al2 = 0;
         if (rn >= 12 && (r[0] << 8 | r[1]) == id) {

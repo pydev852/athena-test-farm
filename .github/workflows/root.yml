@@ -110,6 +110,8 @@ jobs:
           CC="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/x86_64-linux-android30-clang"
           if [ -x "$CC" ]; then "$CC" -O2 -o scripts/farmsu scripts/farmsu.c; else echo "::warning::no NDK, farmsu built with glibc"; gcc -O2 -static -o scripts/farmsu scripts/farmsu.c; fi
           file scripts/farmsu || true
+          # gai asks netd's resolver like an app does; a glibc build would read /etc/resolv.conf instead
+          if [ -x "$CC" ]; then "$CC" -O2 -o scripts/gai scripts/gai.c; else echo "::warning::no NDK, no gai"; fi
           mkdir -p apk "$OUT"
           gh release download "$TAG" -R "$GITHUB_REPOSITORY" -p '*.apk' -D apk
           mv apk/*.apk apk/app.apk

@@ -42,6 +42,10 @@ Scenarios
              mount and one root watcher; then adb uninstall: rules, mount and /data/adb/athena gone within seconds
              (Athena's root watcher), apps and names open, netd intact; a reinstall adopts nothing
   clear      root ON with a hosts list, then Clear storage (pm clear): the same clean-up as an uninstall
+  dnsfilter  root mode's DNS filter (libdnsfilter.so on NFQUEUE): subdomains of ||x^ blocked through the resolver and
+             on IPv4/IPv6 server paths, allow rules, Private DNS opportunistic/strict, program killed / stopped (fail
+             open, watchdog), stop and uninstall leave no raw-table rule
+  dnsbig     lookup cost with HaGeZi Pro: no Athena / hosts file + filter / hosts file only / filter only
   uninstallksu / clearksu   the same with farmsu's DIR/su.inplace: root processes join the app's cgroup, as with
              KernelSU and APatch (their su raises the app's own process), so only a watcher that leaves the cgroup survives
 """
@@ -2141,10 +2145,332 @@ def sc_abp():
     clean_check(state("abp-stopped", paths=V4 + V6), "after the adblock-list stop")
 
 
+# ================= root DNS filter (libdnsfilter.so on NFQUEUE) =================
+DF_LIST = "! farm adblock-format list\n||googlesyndication.com^\n||doubleclick.net^\n||2mdn.net^\n@@||g.doubleclick.net^\n"
+DF_PARENT = ["googlesyndication.com", "doubleclick.net"]  # listed names: in the hosts file too
+DF_SUB = ["pagead2.googlesyndication.com", "ad.doubleclick.net", "s0.2mdn.net"]  # subdomains: only the filter blocks them
+DF_ALLOW = {"tpc.googlesyndication.com": "an allow exception (exact name)",
+            "s1.2mdn.net": "an ALLOW list item (exact name)",
+            "googleads.g.doubleclick.net": "@@||g.doubleclick.net^ (the name and its subdomains)"}
+DF_CTRL = ["www.wikipedia.org", "www.mozilla.org", "www.debian.org", "www.kernel.org", "www.python.org", "www.gnu.org",
+           "www.apache.org", "www.php.net", "www.ietf.org", "www.w3.org", "www.ubuntu.com", "www.fedoraproject.org"]
+DF_DIR = "/data/adb/athena"
+DF_QUEUE = 5853
+PRO_URL = "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/adblock/pro.txt"
+_ctrl = [0]
+
+
+def ctrl():
+    """a control name not looked up before in this run (the resolver caches answers)"""
+    n = DF_CTRL[_ctrl[0] % len(DF_CTRL)]; _ctrl[0] += 1
+    return n
+
+
+def gai(name, n=1, uid=None):
+    """getaddrinfo through netd as an app (scripts/gai.c)"""
+    o = adb(f"su {who(uid or uid_of('pa'))} {D}/gai {name} {n} 2>&1", 180)
+    m = re.search(r"gai \S+: (.*?) first_us=(\d+) avg_us=(\d+) min_us=(\d+) max_us=(\d+)", o)
+    if not m:
+        return {"addr": None, "err": "no output", "first_us": None, "avg_us": None, "raw": o.strip()[-200:]}
+    res = m.group(1).strip()
+    addr = None if res.startswith("error") else res
+    return {"addr": addr, "err": "" if addr else res, "first_us": int(m.group(2)), "avg_us": int(m.group(3)),
+            "min_us": int(m.group(4)), "max_us": int(m.group(5)), "raw": o.strip()[-200:]}
+
+
+def g_blocked(g):
+    """blocked: no address and a quick NODATA (the filter's answer), or only 0.0.0.0 / :: (the hosts file)"""
+    if g["addr"]:
+        return all(a in BLOCKED for a in g["addr"].split(","))
+    return "error" in g["err"] and g["first_us"] is not None and g["first_us"] < 2_000_000
+
+
+def g_open(g):
+    return bool(g["addr"]) and not all(a in BLOCKED for a in g["addr"].split(","))
+
+
+def g_txt(name, g):
+    return f"{name} -> {g['addr'] or g['err']} ({(g['first_us'] or 0) // 1000} ms)"
+
+
+def sys_dns():
+    o = adb("dumpsys connectivity 2>/dev/null | grep -o 'DnsAddresses: \\[[^]]*\\]' | head -5")
+    for ip in re.findall(r"/(\d+\.\d+\.\d+\.\d+)", o):
+        return ip
+    return "10.0.2.3"
+
+
+def dnsa(uid, server, name):
+    o = adb(f"su {who(uid)} {D}/netprobe dnsa {server} {name} 2>&1", 30).strip()
+    m = re.search(r": (answer|no answer) in (\d+) ms, rcode (-?\d+), ANSWER=(\S+)", o)
+    if not m:
+        return {"answered": False, "raw": o[-160:]}
+    return {"answered": m.group(1) == "answer", "ms": int(m.group(2)), "rcode": int(m.group(3)), "answer": m.group(4), "raw": o[-160:]}
+
+
+def df_state(tag):
+    o = root(f"echo @@r4; iptables -w -t raw -S 2>&1; echo @@r6; ip6tables -w -t raw -S 2>&1; echo @@pid; cat {DF_DIR}/dnsfilter.pid 2>/dev/null; "
+             f"echo @@ps; ps -A -o PID,ARGS 2>/dev/null | grep '[l]ibdnsfilter'; echo @@files; ls {DF_DIR} 2>/dev/null; "
+             f"echo @@queue; cat /proc/net/netfilter/nfnetlink_queue 2>&1; echo @@cg; p=$(cat {DF_DIR}/dnsfilter.pid 2>/dev/null); "
+             f"[ -n \"$p\" ] && grep . /proc/$p/cgroup 2>/dev/null | head -3", 60)
+    sec = ipt_sections(o)
+    r4 = [l for l in sec.get("r4", []) if "EasyApps" in l]
+    r6 = [l for l in sec.get("r6", []) if "EasyApps" in l]
+    q = [l.split() for l in sec.get("queue", []) if l.split() and l.split()[0] == str(DF_QUEUE)]
+    st = {"tag": tag, "t": round(time.time() - T0, 1), "raw4": r4, "raw6": r6,
+          "nfq4": any("NFQUEUE" in l and f"--queue-num {DF_QUEUE}" in l and "--queue-bypass" in l for l in r4) and "-A OUTPUT -j EasyApps-dns" in r4,
+          "nfq6": any("NFQUEUE" in l and f"--queue-num {DF_QUEUE}" in l and "--queue-bypass" in l for l in r6) and "-A OUTPUT -j EasyApps-dns" in r6,
+          "pid": " ".join(sec.get("pid", [])), "procs": len(sec.get("ps", [])), "files": " ".join(sec.get("files", [])),
+          "rules_file": "dns_rules" in sec.get("files", []), "queue": " ".join(q[0]) if q else "",
+          "queue_dropped": int(q[0][5]) if q and len(q[0]) > 6 else None, "user_dropped": int(q[0][6]) if q and len(q[0]) > 6 else None,
+          "cgroup": " ".join(sec.get("cg", []))}
+    INFO.setdefault("df_states", []).append(st)
+    log(f"DNSFILTER {st}")
+    return st
+
+
+def df_wait(tag, budget=45, pid_not=None):
+    t0 = time.time()
+    while True:
+        st = df_state(tag)
+        if (st["nfq4"] and st["procs"] == 1 and st["queue"] and (pid_not is None or st["pid"] != pid_not)) or time.time() - t0 > budget:
+            st["wait_s"] = round(time.time() - t0, 1)
+            return st
+        time.sleep(3)
+
+
+def df_clean(st):
+    return not st["raw4"] and not st["raw6"] and st["procs"] == 0 and not st["queue"]
+
+
+def df_files(text, items, exceptions):
+    """an adblock-format DENY list (and other items) in Athena's files, as the abp scenario does"""
+    www = os.path.join(os.environ.get("RUNNER_TEMP", OUT), "www")
+    if os.path.isdir(www):
+        open(os.path.join(www, "farm-abp.txt"), "w").write(text)
+    lp = os.path.join(OUT, "farm-abp.txt"); open(lp, "w").write(text)
+    adbx(["push", lp, f"{D}/farm-abp.txt"], 120)
+    hj = json.dumps({"hosts": {"enabled": True, "automaticRefresh": False, "items": [
+        {"title": "farm-abp", "location": ABP_URL, "state": "DENY"}] + items, "exceptions": exceptions}})
+    lh = os.path.join(OUT, "hosts.json"); open(lh, "w").write(hj)
+    adbx(["push", lh, f"{D}/hosts.json"], 30)
+    adb(f"am force-stop {PKG}")
+    from urllib.parse import quote
+    fn = quote(ABP_URL, safe="")
+    own = root(f"stat -c %u:%g /data/data/{PKG}/files").strip()
+    log("list files: " + root(f"cp {D}/hosts.json /data/data/{PKG}/files/hosts.json && cp {D}/farm-abp.txt '/data/data/{PKG}/files/{fn}' && "
+                              f"chown {own} /data/data/{PKG}/files/hosts.json '/data/data/{PKG}/files/{fn}' && "
+                              f"restorecon /data/data/{PKG}/files/hosts.json '/data/data/{PKG}/files/{fn}'; ls -l /data/data/{PKG}/files", 120))
+
+
+def df_push_gai():
+    here = os.path.dirname(os.path.abspath(__file__))
+    if not os.path.exists(os.path.join(here, "gai")):
+        save("fail: no gai (NDK)"); sys.exit(0)
+    adbx(["push", os.path.join(here, "gai"), f"{D}/gai"], 60)
+    adb(f"chmod 755 {D}/gai")
+
+
+def df_logcat():
+    return [l[-220:] for l in adb("logcat -d -v time 2>/dev/null | grep -E 'RootDnsFilter|RootDns\\]|HostsManager' | tail -30", 60).splitlines()]
+
+
+def sc_dnsfilter():
+    """root mode's DNS filter: subdomains of listed names blocked through the resolver (v4 network DNS) and on IPv4 and
+    IPv6 server paths as the resolver's uids, allow rules respected, Private DNS opportunistic and strict, the program
+    killed and stopped (fail open), stop and uninstall leave no raw-table rule"""
+    setup()
+    df_push_gai()
+    baseline_paths()
+    srv = sys_dns()
+    INFO["sys_dns"] = srv
+    pa = uid_of("pa")
+    names = DF_PARENT + DF_SUB + list(DF_ALLOW)
+    base = {n: dnsa(pa, srv, n) for n in names}
+    INFO["df_before"] = {n: v.get("answer") for n, v in base.items()}
+    check("before", "the test names exist at the network's DNS server (harness, raw queries: nothing cached)",
+          all(v.get("answered") and v.get("answer", "NONE") != "NONE" for v in base.values()), json.dumps(INFO["df_before"])[:400],
+          expect="addresses for every test name")
+    c0 = ctrl(); g0 = gai(c0)
+    check("before", "the system resolver works before Athena (harness)", g_open(g0), g_txt(c0, g0), expect="an address")
+    df_files(DF_LIST, [{"title": "farm-allow-item", "location": "s1.2mdn.net", "state": "ALLOW"}],
+             [{"title": "farm-allow-exc", "hostname": "tpc.googlesyndication.com", "state": "ALLOW"}])
+    r = first_start()
+    enforce_checks(r)
+    hv = hosts_wait()
+    st = df_wait("on")
+    lines = root("grep -E 'googlesyndication|doubleclick|2mdn' /proc/1/root/system/etc/hosts | head -8")
+    INFO["df_on"] = {"hosts": hv, "hosts_lines": lines, "state": st, "log": df_logcat()}
+    check("on", "the DNS filter runs: one program on the queue, the raw-table rule in IPv4 and IPv6",
+          st["nfq4"] and st["nfq6"] and st["procs"] == 1 and bool(st["queue"]), json.dumps({k: st[k] for k in ("raw4", "raw6", "procs", "queue", "wait_s")})[:500],
+          expect=f"-A OUTPUT -j EasyApps-dns + NFQUEUE --queue-num {DF_QUEUE} --queue-bypass in both families, libdnsfilter.so bound")
+    check("on", "the filter's program is outside Athena's cgroup", f"uid_{UID}" not in st["cgroup"], st["cgroup"][:200],
+          expect="not in uid_<athena> (a frozen or force-stopped app must not hold DNS)")
+    check("on", "the hosts file is still mounted next to the filter", hv["top_athena"] and "googlesyndication.com" in lines,
+          f"{json.dumps(hv)[:160]}; {lines[:160]}", expect="Athena's hosts file with the listed names")
+    # The resolver (getaddrinfo as an app), network DNS over IPv4
+    res = {n: gai(n) for n in names}
+    INFO["df_resolver"] = {n: g_txt(n, g) for n, g in res.items()}
+    check("resolver", "listed names are blocked", all(g_blocked(res[n]) for n in DF_PARENT), "; ".join(g_txt(n, res[n]) for n in DF_PARENT),
+          expect="0.0.0.0 (hosts) or no address")
+    check("resolver", "subdomains of listed names are blocked (||x^, as in VPN mode)", all(g_blocked(res[n]) for n in DF_SUB),
+          "; ".join(g_txt(n, res[n]) for n in DF_SUB), expect="no address, at once (the filter's NOERROR/no records answer)")
+    for n, why in DF_ALLOW.items():
+        check("resolver", f"not blocked: {why}", g_open(res[n]), g_txt(n, res[n]), expect="its real address")
+    c1 = ctrl(); g1 = gai(c1)
+    check("resolver", "an unlisted name resolves with the filter on", g_open(g1), g_txt(c1, g1), expect="an address")
+    # An app's own DNS to the network's server
+    b = dnsa(pa, srv, "ad.doubleclick.net"); a = dnsa(pa, srv, "www.example.org")
+    INFO["df_app_dns"] = {"blocked": b, "open": a}
+    check("app-dns", "an app's own DNS query for a blocked subdomain gets the filter's answer", b.get("answered") and b.get("rcode") == 0 and b.get("answer") == "NONE",
+          b.get("raw", ""), expect="answer, rcode 0, no records")
+    check("app-dns", "an app's own DNS query for an unlisted name reaches the server", a.get("answered") and a.get("answer", "NONE") != "NONE",
+          a.get("raw", ""), expect="the server's addresses")
+    # The resolver's uids (root 0, dns 1051) to servers on dummy paths, where nothing answers: only the filter can
+    paths = {}
+    for u in ("0", "1051"):
+        for fam, s in (("v4", "198.51.100.53"), ("v6", "2001:db8:9::53")):
+            paths[f"{u}-{fam}"] = {"blocked": dnsa(u, s, "pagead2.googlesyndication.com"), "open": dnsa(u, s, "www.example.org")}
+    INFO["df_paths"] = paths
+    for fam in ("v4", "v6"):
+        ok = all(paths[f"{u}-{fam}"]["blocked"].get("answered") and paths[f"{u}-{fam}"]["blocked"].get("answer") == "NONE" and
+                 not paths[f"{u}-{fam}"]["open"].get("answered") for u in ("0", "1051"))
+        check("paths", f"resolver uids, server over {'IPv4' if fam == 'v4' else 'IPv6'}: a blocked subdomain is answered here, an unlisted name goes on to the server",
+              ok, json.dumps({k: {x: y.get("raw", "")[-70:] for x, y in v.items()} for k, v in paths.items() if k.endswith(fam)})[:600],
+              expect="blocked: answer rcode 0 no records; unlisted: no answer (sent to the dummy server)")
+    # Private DNS opportunistic (the default)
+    adb("settings put global private_dns_mode opportunistic"); time.sleep(8)
+    time.sleep(6)  # the filter's negative answers live 5 s in the resolver's cache
+    go = gai("s0.2mdn.net"); co = ctrl(); gc = gai(co)
+    INFO["df_opportunistic"] = [g_txt("s0.2mdn.net", go), g_txt(co, gc)]
+    check("private-dns", "Private DNS automatic (opportunistic): subdomains blocked, other names resolve", g_blocked(go) and g_open(gc),
+          "; ".join(INFO["df_opportunistic"]), expect="no address for s0.2mdn.net, an address for the control")
+    # Private DNS strict: DoT, which the filter can't see
+    adb("settings put global private_dns_specifier dns.google; settings put global private_dns_mode hostname"); time.sleep(20)
+    cs = ctrl(); gs = gai(cs); gp = gai("doubleclick.net"); time.sleep(6); gsub = gai("ad.doubleclick.net")
+    INFO["df_strict"] = [g_txt(cs, gs), g_txt("doubleclick.net", gp), g_txt("ad.doubleclick.net", gsub)]
+    check("private-dns", "strict Private DNS keeps working with the filter on", g_open(gs), INFO["df_strict"][0], expect="an address")
+    check("private-dns", "strict Private DNS: listed names still blocked by the hosts file", g_blocked(gp), INFO["df_strict"][1], expect="0.0.0.0")
+    INFO["df_strict_subdomain_note"] = "a subdomain under strict Private DNS: " + INFO["df_strict"][2] + " (DoT is not filtered: expected to resolve)"
+    adb("settings put global private_dns_mode opportunistic"); time.sleep(10)
+    # The program killed: DNS goes on unfiltered, then the filter starts again
+    st = df_state("before-kill"); pid = st["pid"]
+    root(f"kill -9 {pid}")
+    k1 = dnsa(pa, srv, "ad.doubleclick.net"); kc = ctrl(); kg = gai(kc)
+    INFO["df_killed"] = {"pid": pid, "app_dns": k1, "resolver": g_txt(kc, kg)}
+    check("killed", "the filter's program killed: DNS keeps working (fail open)", k1.get("answered") and g_open(kg),
+          f"{k1.get('raw', '')[-80:]}; {g_txt(kc, kg)}", expect="answers from the server, nothing hangs")
+    st = df_wait("after-kill", budget=40, pid_not=pid)
+    time.sleep(6)
+    k2 = dnsa(pa, srv, "ad.doubleclick.net")
+    INFO["df_restarted"] = {"state": st, "app_dns": k2}
+    check("killed", "the program is started again and filters again", st["procs"] == 1 and st["pid"] != pid and k2.get("answer") == "NONE",
+          f"pid {pid} -> {st['pid']} after {st.get('wait_s')} s; {k2.get('raw', '')[-80:]}", expect="a new pid within ~10 s, the subdomain blocked again")
+    # The program stopped (SIGSTOP): queries wait for it until Athena's watchdog kills it
+    st = df_state("before-stop-signal"); pid = st["pid"]
+    root(f"kill -STOP {pid}")
+    t0 = time.time(); tries = []
+    while time.time() - t0 < 90:
+        n = ctrl(); g = gai(n)
+        tries.append({"s": round(time.time() - t0, 1), "r": g_txt(n, g)})
+        if g_open(g):
+            break
+        time.sleep(2)
+    held = round(time.time() - t0, 1)
+    root(f"kill -CONT {pid} 2>/dev/null")
+    st = df_wait("after-stop-signal", budget=40, pid_not=pid)
+    INFO["df_stalled"] = {"held_s": held, "tries": tries, "state": st, "log": df_logcat()}
+    check("stalled", "a stopped program holds DNS at most until the watchdog kills it (~35 s), then DNS works",
+          held <= 45 and g_open(g), f"resolved after {held} s; {tries[-2:]}", expect="an address within 45 s")
+    check("stalled", "the watchdog's kill is followed by a new program", st["procs"] == 1 and st["pid"] != pid,
+          f"pid {pid} -> {st['pid']}", expect="a new pid")
+    # Stop: no rule, no program, no rules file
+    stop_root("dnsfilter stop"); time.sleep(5)
+    st = df_state("stopped")
+    time.sleep(6)
+    gsub = gai("pagead2.googlesyndication.com")
+    INFO["df_stopped"] = {"state": st, "resolver": g_txt("pagead2.googlesyndication.com", gsub)}
+    check("stop", "after stop: no raw-table rule (v4, v6), no program, no queue, no rules file",
+          df_clean(st) and not st["rules_file"], json.dumps({k: st[k] for k in ("raw4", "raw6", "procs", "queue", "files")}),
+          expect="EasyApps-dns gone from both raw tables, libdnsfilter.so ended")
+    check("stop", "after stop a subdomain resolves again", g_open(gsub), INFO["df_stopped"]["resolver"], expect="its real address")
+    clean_check(state("df-stopped", paths=V4 + V6), "after the DNS filter stop")
+    # Uninstall while on: the root watcher removes the raw rule and ends the program
+    ok = start_root("before uninstall")
+    st = df_wait("before-uninstall")
+    check("uninstall", "on again before the uninstall", ok and st["nfq4"], json.dumps({k: st[k] for k in ("raw4", "procs")}))
+    log(f"UNINSTALL: {adbx(['uninstall', PKG], 120)}")
+    t0 = time.time()
+    while True:
+        st = df_state("after-uninstall"); c = easy_count()
+        if (df_clean(st) and c[2] == 0) or time.time() - t0 > 40:
+            break
+        time.sleep(2)
+    gone_s = round(time.time() - t0, 1)
+    INFO["df_uninstall"] = {"s": gone_s, "state": st, "easy": c, "watch": [l[-200:] for l in watch_log()[-4:]]}
+    check("uninstall", "after an uninstall: no raw-table rule, no filter program, no Athena rule (root watcher)",
+          df_clean(st) and c[2] == 0 and gone_s <= 30, f"after {gone_s} s: raw4 {st['raw4']} raw6 {st['raw6']} procs {st['procs']} easy {c}",
+          expect="all gone within 30 s")
+    time.sleep(6)
+    gu = gai("ad.doubleclick.net")
+    check("uninstall", "after an uninstall subdomains resolve again", g_open(gu), g_txt("ad.doubleclick.net", gu), expect="its real address")
+    save_logcat("dnsfilter")
+
+
+def dnsbig_measure(tag, reps=3):
+    """per-lookup cost of a cached name (the resolver answers it from its cache; the hosts file is read first), and the
+    answer time for new blocked subdomains"""
+    name = "www.wikipedia.org"
+    runs = [gai(name, 51) for _ in range(reps)]
+    avgs = sorted(r["avg_us"] for r in runs if r["avg_us"] is not None)
+    sub = [gai(f"x{len(INFO.get('dnsbig', []))}{i}.doubleclick.net") for i in range(3)]
+    row = {"tag": tag, "cached_avg_us": avgs[len(avgs) // 2] if avgs else None, "cached_runs_us": avgs,
+           "cached_addr": runs[0]["addr"], "new_sub_first_us": [s["first_us"] for s in sub], "new_sub": [s["addr"] or s["err"] for s in sub],
+           "hosts_lines": root("wc -l < /proc/1/root/system/etc/hosts").strip(), "raw4": df_state(tag)["nfq4"]}
+    INFO.setdefault("dnsbig", []).append(row)
+    log(f"DNSBIG {row}")
+    return row
+
+
+def sc_dnsbig():
+    """lookup cost with HaGeZi Pro (adblock format, ~240k names): no Athena; hosts file + filter; hosts file only; filter
+    only. The hosts file is read on every lookup; the filter only sees queries that go to DNS."""
+    import urllib.request
+    setup()
+    df_push_gai()
+    pro = urllib.request.urlopen(PRO_URL, timeout=120).read().decode("utf-8", "replace")
+    INFO["pro_rules"] = sum(1 for l in pro.splitlines() if l.startswith("||"))
+    dnsbig_measure("no-athena")
+    df_files(pro, [], [])
+    r = first_start()
+    hv = hosts_wait(120); st = df_wait("on", budget=120)
+    check("on", "the big list is in the hosts file and the filter runs", hv["top_athena"] and st["nfq4"],
+          f"{json.dumps(hv)[:160]}; nfq4 {st['nfq4']} procs {st['procs']}", expect="both on")
+    full = dnsbig_measure("hosts+filter")
+    # Hosts file only: the filter's rules taken out of the raw table by hand
+    root("iptables -w -t raw -F EasyApps-dns; ip6tables -w -t raw -F EasyApps-dns")
+    hosts_only = dnsbig_measure("hosts-only")
+    # Filter only: Athena's hosts mount taken off (init's namespace), the rule put back
+    root("nsenter -t 1 -m -- umount /system/etc/hosts 2>&1 || umount /system/etc/hosts")
+    for t in ("iptables", "ip6tables"):
+        root(f"{t} -w -t raw -A EasyApps-dns -p udp -m udp --dport 53 -j NFQUEUE --queue-num {DF_QUEUE} --queue-bypass")
+    filter_only = dnsbig_measure("filter-only")
+    INFO["dnsbig_table"] = {r["tag"]: {"cached_avg_us": r["cached_avg_us"], "new_sub_first_us": r["new_sub_first_us"],
+                                       "hosts_lines": r["hosts_lines"], "filter": r["raw4"]} for r in INFO["dnsbig"]}
+    check("dnsbig", "lookup cost measured (no Athena / hosts+filter / hosts only / filter only)",
+          all(r["cached_avg_us"] for r in INFO["dnsbig"]), json.dumps(INFO["dnsbig_table"])[:700],
+          expect="numbers for each (information)")
+    check("dnsbig", "with the filter only, new subdomains are answered at once", all(u is not None and u < 200_000 for u in filter_only["new_sub_first_us"]),
+          f"{filter_only['new_sub_first_us']} us; {filter_only['new_sub']}", expect="under 200 ms each, no address")
+    stop_root("dnsbig stop")
+    save_logcat("dnsbig")
+
+
 SC = {"rootinfo": sc_rootinfo, "basic": sc_basic, "lifecycle": sc_lifecycle, "dns": sc_dns, "profile": sc_profile,
       "modeswitch": sc_modeswitch, "sudeny": sc_sudeny,
       "logs": sc_logs, "abp": sc_abp,
-      "uninstall": sc_uninstall, "uninstallksu": lambda: sc_uninstall(True), "clear": sc_clear, "clearksu": lambda: sc_clear(True)}
+      "uninstall": sc_uninstall, "uninstallksu": lambda: sc_uninstall(True), "clear": sc_clear, "clearksu": lambda: sc_clear(True),
+      "dnsfilter": sc_dnsfilter, "dnsbig": sc_dnsbig}
 
 try:
     SC[A.scenario]()
