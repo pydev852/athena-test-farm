@@ -57,7 +57,7 @@ PROBES = {"pa": "ProbeA", "pw": "ProbeW", "pc": "ProbeC", "pb": "ProbeB", "pu": 
 M50 = [f"m{i:02d}" for i in range(1, 51)]  # bulk
 # probes installed at setup besides pa/pw/pc/pb/pu, per scenario
 SC_EXTRA = {"bulk": M50, "reinstall": [], "sharedchain": ["po"], "upgrade": ["pn"], "shizukudeath": ["pn"],
-            "softreboot": ["pn"], "profile": [], "bindfail": [], "pdns": [], "pdnsrm": [], "pdnspreset": [], "pdnsvpn": [], "pdnsfrozen": [], "pdnsnogrant": []}
+            "softreboot": ["pn"], "profile": [], "bindfail": [], "pdns": [], "pdnsrm": [], "pdnspreset": [], "pdnsvpn": [], "pdnsfrozen": [], "pdnsnogrant": [], "pdnsoutage": []}
 # Home status line of the reconcile fix (Athena shizuku-reconcile strings.xml home_shizuku_*), plus generic words
 STATUS_RE = (r"enforced|unverified|failed|partial|applying rules|start shizuku|shizuku stopped|could not be blocked|"
              r"did not start|not responding|waiting for shizuku|stopping|allow athena in shizuku|needs android 1[3-9]|"
@@ -2324,23 +2324,17 @@ def sc_pdns():
     start_shizuku_mode("pdns-5")
     ok, dt = wait_pdns(lambda m, sp: m == "hostname" and sp == PDNS_HOST, 60, "strict again")
     wait_log(r"state .* -> Active", 40)
+    # A Wi-Fi that blocks DoT as the only network: with mobile data on, Android keeps the validated mobile network
+    adb("svc data disable"); time.sleep(3)
     root("iptables -I OUTPUT -p tcp --dport 853 -j DROP; ip6tables -I OUTPUT -p tcp --dport 853 -j DROP")
-    t5 = time.time()
-    # Android revalidates on its own schedule (network change, data stall); a reevaluate makes it look now
-    net = dq("net")
-    nid = re.search(r"netId=(\d+)", net[-1] if net else "")
-    log(f"reevaluate {nid.group(1) if nid else '?'}: {adb(f'cmd connectivity reevaluate {nid.group(1)} 2>&1') if nid else ''}")
-    ok, dt = wait_pdns(lambda m, sp: m == "opportunistic", 75, "fallback to Automatic with 853 blocked")
-    if not ok:
-        # A new network that blocks 853: Wi-Fi off and on again
-        set_wifi(False); time.sleep(3); set_wifi(True)
-        ok, dt2 = wait_pdns(lambda m, sp: m == "opportunistic", 90, "fallback after a network change")
-        dt = f"75+{dt2} (after a Wi-Fi reconnect)"
+    adb("svc wifi disable"); time.sleep(4); adb("svc wifi enable")
+    ok, dt = wait_pdns(lambda m, sp: m == "opportunistic", 120, "fallback on a Wi-Fi that blocks 853")
     check("5-block853", "strict mode falls back to Automatic when the server stops answering", ok, f"after {dt} s {pdns_get()}", expect="opportunistic")
     r = resolve(OKH)
     check("5-block853", "DNS works during the fallback", resolves_real(r), r[:120], expect="real address")
     pdns_snap("5-fallback")
     root("iptables -D OUTPUT -p tcp --dport 853 -j DROP; ip6tables -D OUTPUT -p tcp --dport 853 -j DROP")
+    adb("svc data enable")
     set_wifi(False); time.sleep(5); set_wifi(True)
     ok, dt = wait_pdns(lambda m, sp: m == "hostname" and sp == PDNS_HOST, 90, "strict again on a network where it answers")
     check("5-block853", "the filter comes back once the server answers on a new network", ok, f"after {dt} s {pdns_get()}", expect="hostname")
@@ -2623,6 +2617,26 @@ def sc_pdnsnogrant():
     check("2-stop", "nothing left after stop", (m, sp) == ("null", "null"), f"{m}/{sp}", expect="null/null")
 
 
+def sc_pdnsoutage():
+    """The server stops answering on a network Android already validated (no reconnect): the watchdog's self-check"""
+    pdns_setup()
+    adb("svc data disable"); time.sleep(3)
+    ds_set({"privateDnsCustomHost": PDNS_HOST})
+    start_shizuku_mode("pdnsoutage-1")
+    ok, dt = wait_pdns(lambda m, sp: m == "hostname" and sp == PDNS_HOST, 60, "strict")
+    check("1-strict", "strict Private DNS", ok, f"{pdns_get()}", expect="hostname")
+    adb("input keyevent KEYCODE_HOME"); time.sleep(20)
+    root("iptables -I OUTPUT -p tcp --dport 853 -j DROP; ip6tables -I OUTPUT -p tcp --dport 853 -j DROP")
+    t = time.time()
+    ok, dt = wait_pdns(lambda m, sp: m == "opportunistic", 420, "fallback after an outage on the same network")
+    check("2-outage", "an outage on a validated network ends in Automatic within the self-check interval", ok, f"after {dt} s {pdns_get()}", expect="opportunistic within 5.5 min")
+    r = resolve(OKH)
+    check("2-outage", "DNS works after the fallback", resolves_real(r), r[:120], expect="real address")
+    log(f"watchdog lines: {[l[-160:] for l in adb('logcat -d -v time | grep watchdog', 60).splitlines()][-8:]}")
+    root("iptables -D OUTPUT -p tcp --dport 853 -j DROP; ip6tables -D OUTPUT -p tcp --dport 853 -j DROP")
+    adb("svc data enable")
+
+
 try:
     if A.scenario == "imageinfo":
         sc_imageinfo(); sys.exit(0)
@@ -2631,7 +2645,7 @@ try:
      "softreboot": sc_softreboot, "bulk": sc_bulk, "reinstall": sc_reinstall, "profile": sc_profile,
      "sharedchain": sc_sharedchain, "upgrade": sc_upgrade, "shizukudeath": sc_shizukudeath,
      "bindfail": sc_bindfail, "pdns": sc_pdns, "pdnsrm": sc_pdnsrm, "pdnspreset": sc_pdnspreset, "pdnsvpn": sc_pdnsvpn,
-     "pdnsfrozen": sc_pdnsfrozen, "pdnsnogrant": sc_pdnsnogrant}[A.scenario]()
+     "pdnsfrozen": sc_pdnsfrozen, "pdnsnogrant": sc_pdnsnogrant, "pdnsoutage": sc_pdnsoutage}[A.scenario]()
     if A.scenario not in ("pdnsrm", "pdnsfrozen"):
         INFO["datastore_end"] = ds_decode(ds_read())
     save_logcat("end")
