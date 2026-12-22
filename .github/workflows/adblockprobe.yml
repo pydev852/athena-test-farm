@@ -5,6 +5,9 @@ name: adblockprobe
 # appops pre-consent, Always-on/other-VPN interplay. No Athena APK. One job per image. scripts/adbprobe.sh.
 
 on:
+  push:
+    branches: [adblock-shz]
+    paths: [".github/workflows/adblockprobe.yml", "scripts/adbprobe.sh", "scripts/adb/**"]
   workflow_dispatch:
     inputs:
       images:
@@ -24,9 +27,9 @@ jobs:
     timeout-minutes: 75
     strategy:
       fail-fast: false
-      max-parallel: ${{ fromJSON(inputs.max_parallel) }}
+      max-parallel: ${{ fromJSON(inputs.max_parallel || '10') }}
       matrix:
-        img: ${{ fromJSON(inputs.images) }}
+        img: ${{ fromJSON(inputs.images || '["28","29","30","31","33","34","35","36","37","36:google_apis_playstore"]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
