@@ -1,0 +1,86 @@
+name: uismoke
+
+# Screens touched by the dead-code cleanup of Athena, through the UI (scripts/uismoke.py): Settings, About and the
+# Debug screen (debug builds only), the custom blocklist add dialog, Privacy & Security. Runs on a push of
+# data/uismoke/run.json to this branch.
+
+on:
+  push:
+    branches: [dead-code]
+    paths: [data/uismoke/run.json]
+
+permissions:
+  contents: read
+
+jobs:
+  setup:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.m.outputs.matrix }}
+      max_parallel: ${{ steps.m.outputs.max_parallel }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: m
+        run: |
+          python3 - <<'EOF' >> "$GITHUB_OUTPUT"
+          import json, os
+          inc = []
+          run = json.load(open("data/uismoke/run.json"))
+          for c in run["configs"]:
+              tag, api = c.split("|")
+              inc.append({"tag": tag, "api": api, "id": f"{tag}-api{api}"})
+          print("matrix=" + json.dumps({"include": inc}))
+          print("max_parallel=" + str(run.get("max_parallel", 6)))
+          EOF
+          cat "$GITHUB_OUTPUT"
+
+  uismoke:
+    needs: setup
+    name: ${{ matrix.id }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      max-parallel: ${{ fromJSON(needs.setup.outputs.max_parallel) }}
+      matrix: ${{ fromJSON(needs.setup.outputs.matrix) }}
+    env:
+      OUT: out/${{ matrix.id }}
+      FARM_API: ${{ matrix.api }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+
+      - name: APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p apk/a "$OUT"
+          gh release download "${{ matrix.tag }}" -R "$GITHUB_REPOSITORY" -p '*.apk' -D apk/a
+          mv apk/a/*.apk apk/app.apk
+          sha256sum apk/app.apk | tee "$OUT/apk.sha256"
+
+      - name: Boot emulator
+        id: boot
+        run: |
+          bash scripts/emu.sh "${{ matrix.api }}" x86_64 google_apis swiftshader_indirect latest 720 "$OUT" && echo "booted=1" >> "$GITHUB_OUTPUT" || echo "booted=0" >> "$GITHUB_OUTPUT"
+
+      - name: UI smoke
+        if: steps.boot.outputs.booted == '1'
+        timeout-minutes: 20
+        run: python3 -I scripts/uismoke.py --apk apk/app.apk --build "${{ matrix.tag }}" --out "$OUT"
+
+      - name: Stop emulator
+        if: always()
+        run: adb emu kill >/dev/null 2>&1 || true
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: uismoke-${{ matrix.id }}
+          path: out/
