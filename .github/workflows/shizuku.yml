@@ -14,6 +14,8 @@ name: shizuku
 # Reconcile scenarios (Shizuku reconcile fix; see scripts/shizuku.py): softreboot, bulk (50 apps), reinstall, profile,
 #   sharedchain, upgrade (from the upgrade_from release to the config's tag, in place), shizukudeath, bindfail.
 #   imageinfo: only the image's Connectivity module facts (cmd verbs, binder methods, root).
+#   pdns: Private DNS filtering in Shizuku mode (own hostname, restore at stop, the user's own Private DNS, unreachable
+#   server, port 853 blocked, a change in Android's settings, VPN mode untouched).
 # api may name another image target: "34-ext12:google_apis_playstore" (default target google_apis).
 
 on:
@@ -141,6 +143,9 @@ jobs:
           # chain 9 through IConnectivityManager binder calls (app_process), for images without the cmd verbs
           mkdir -p c9 && javac --release 8 -d c9 scripts/Chain9.java && "$BT/d8" --min-api 26 --output c9 c9/Chain9.class \
             && mv c9/classes.dex scripts/chain9.dex && ls -l scripts/chain9.dex || echo "chain9.dex not built"
+          # Android's resolver and the active network's Private DNS state as the shell uid (pdns scenario)
+          mkdir -p dq && javac --release 8 -nowarn -cp "$JAR" -d dq scripts/adb/Dq.java && "$BT/d8" --min-api 26 --lib "$JAR" --output dq dq/*.class \
+            && mv dq/classes.dex scripts/dq.dex && ls -l scripts/dq.dex || echo "dq.dex not built"
 
       - name: Boot emulator
         id: boot

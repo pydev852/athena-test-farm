@@ -57,7 +57,7 @@ PROBES = {"pa": "ProbeA", "pw": "ProbeW", "pc": "ProbeC", "pb": "ProbeB", "pu": 
 M50 = [f"m{i:02d}" for i in range(1, 51)]  # bulk
 # probes installed at setup besides pa/pw/pc/pb/pu, per scenario
 SC_EXTRA = {"bulk": M50, "reinstall": [], "sharedchain": ["po"], "upgrade": ["pn"], "shizukudeath": ["pn"],
-            "softreboot": ["pn"], "profile": [], "bindfail": []}
+            "softreboot": ["pn"], "profile": [], "bindfail": [], "pdns": []}
 # Home status line of the reconcile fix (Athena shizuku-reconcile strings.xml home_shizuku_*), plus generic words
 STATUS_RE = (r"enforced|unverified|failed|partial|applying rules|start shizuku|shizuku stopped|could not be blocked|"
              r"did not start|not responding|waiting for shizuku|stopping|allow athena in shizuku|needs android 1[3-9]|"
@@ -739,8 +739,11 @@ def ds_set(changes):
     b = ds_read()
     ent = [(k, v) for k, v in pb_entries(b) if k not in changes]
     for k, v in changes.items():
-        if v is not None:
+        if isinstance(v, bool):
             ent.append((k, b"\x08" + (b"\x01" if v else b"\x00")))
+        elif isinstance(v, str):
+            vb = v.encode()
+            ent.append((k, b"\x2a" + enc_varint(len(vb)) + vb))
     lp = os.path.join(OUT, "sp.new"); open(lp, "wb").write(pb_build(ent))
     adbx(["push", lp, f"{D}/sp.new"], 30)
     o = root(f"am force-stop {PKG}; cat {D}/sp.new > {ds_path()} && restorecon {ds_path()}; am force-stop {PKG}")
@@ -2129,6 +2132,238 @@ def sc_imageinfo():
     save("ok")
 
 
+# ================= Private DNS filtering in Shizuku mode (pdns) =================
+AD = "pagead2.googlesyndication.com"
+AD2 = "googleads.g.doubleclick.net"
+OKH = "example.com"
+PDNS_HOST = "dns.adguard-dns.com"
+OWN_HOST = "dns.quad9.net"
+BOGUS = "nonexistent-farm-host.invalid"
+
+
+def dq(args, to=150):
+    """scripts/adb/Dq.java as the shell uid: Android's resolver, the active network's Private DNS state"""
+    return [l for l in adb(f"CLASSPATH={D}/dq.dex app_process /system/bin Dq {args} 2>&1", to).splitlines() if l.startswith("DQ")]
+
+
+def pdns_get():
+    return adb("settings get global private_dns_mode"), adb("settings get global private_dns_specifier")
+
+
+def resolve(h):
+    r = dq(f"resolve {h}")
+    return r[-1][len(f"DQ resolve {h} "):] if r else "no output"
+
+
+def resolves_real(r):
+    return r.startswith("ok") and "0.0.0.0" not in r
+
+
+def pdns_state_lines(n=4):
+    return athena_log_lines(r"\[PrivateDns\]", 40)[-n:]
+
+
+def pdns_snap(tag):
+    m, sp = pdns_get()
+    net = dq("net")
+    snap = {"tag": tag, "t": round(time.time() - T0, 1), "mode": m, "spec": sp, "net": (net[-1] if net else "")[:400],
+            "ad": resolve(AD)[:120], "ok": resolve(OKH)[:120], "log": pdns_state_lines(6)}
+    INFO.setdefault("pdns", []).append(snap)
+    log(f"PDNS {tag}: mode={m} spec={sp} ad={snap['ad'][:60]} ok={snap['ok'][:60]}")
+    log(f"   net {snap['net'][:220]}")
+    for l in snap["log"]:
+        log(f"   {l[-200:]}")
+    save("running")
+    return snap
+
+
+def wait_pdns(pred, secs, why):
+    t = time.time()
+    while time.time() - t < secs:
+        m, sp = pdns_get()
+        if pred(m, sp):
+            log(f"WAIT {why}: true after {time.time() - t:.1f} s (mode={m} spec={sp})")
+            return True, round(time.time() - t, 1)
+        time.sleep(2)
+    m, sp = pdns_get()
+    log(f"WAIT {why}: timeout {secs} s (mode={m} spec={sp})")
+    return False, secs
+
+
+def wait_log(pat, secs):
+    t = time.time()
+    while time.time() - t < secs:
+        l = athena_log_lines(pat, 3)
+        if l:
+            return l[-1]
+        time.sleep(2)
+    return None
+
+
+def open_filtering(tag):
+    """Athena -> Settings -> Filtering; screenshot and texts"""
+    open_athena()
+    for i in range(8):
+        nodes = uidump(f"nav-{tag}")
+        f = focus()
+        if handle_common(nodes, f):
+            time.sleep(2); continue
+        if any((n.get("text") or "") == "Private DNS" for n in nodes) or any("In Shizuku mode" == (n.get("text") or "") for n in nodes):
+            break
+        n, t = find(nodes, ["Filtering"])
+        if n:
+            tapn(n, "Filtering"); time.sleep(3); continue
+        n, t = find(nodes, ["Settings"])
+        if n:
+            tapn(n, "Settings"); time.sleep(3); continue
+        n, t = find(nodes, ["More options"])
+        if n:
+            tapn(n, "More options"); time.sleep(2); continue
+        adb("input keyevent KEYCODE_BACK"); time.sleep(1.5)
+        if PKG not in focus():
+            open_athena()
+    time.sleep(2)
+    nodes = uidump(f"filtering-{tag}")
+    p = shot(f"filtering-{tag}")
+    tx = texts(nodes)
+    INFO.setdefault("pdns_ui", {})[tag] = {"png": os.path.basename(p), "texts": tx[:40]}
+    log(f"FILTERING {tag}: {tx[:30]}")
+    return nodes
+
+
+def pdns_permission():
+    o = adb(f"dumpsys package {PKG} | grep -m2 'WRITE_SECURE_SETTINGS'")
+    return "granted=true" in o, o.strip()[:160]
+
+
+def sc_pdns():
+    dex = os.path.join(os.path.dirname(os.path.abspath(__file__)), "dq.dex")
+    log(f"push dq.dex: {adbx(['push', dex, f'{D}/dq.dex'], 60)}")
+    adb("settings delete global private_dns_mode; settings delete global private_dns_specifier")
+    b = pdns_snap("0-baseline")
+    check("0-baseline", "an ad name resolves before filtering", resolves_real(b["ad"]), b["ad"], expect="real address")
+    perm0 = pdns_permission()
+    check("0-baseline", "WRITE_SECURE_SETTINGS not granted before Shizuku mode", not perm0[0], perm0[1], expect="not granted")
+
+    # 1: a hostname of the user's own, firewall started in Shizuku mode
+    ds_set({"privateDnsCustomHost": PDNS_HOST})
+    start_shizuku_mode("pdns-1")
+    ok, dt = wait_pdns(lambda m, sp: m == "hostname" and sp == PDNS_HOST, 60, "strict Private DNS to the hostname")
+    perm = pdns_permission()
+    check("1-start", "Athena granted itself WRITE_SECURE_SETTINGS through Shizuku", perm[0], perm[1], expect="granted=true")
+    check("1-start", f"Private DNS set to {PDNS_HOST} in strict mode", ok, f"after {dt} s {pdns_get()}", expect="hostname/" + PDNS_HOST)
+    w = dq(f"wait {AD} 0.0.0.0 20000")
+    check("1-start", "an ad name is blocked", bool(w) and "matched" in w[-1], (w or ["none"])[-1][:200], expect="0.0.0.0")
+    r = resolve(OKH)
+    check("1-start", "a normal name resolves", resolves_real(r), r[:120], expect="real address")
+    st = wait_log(r"state .* -> Active", 45)
+    check("1-start", "Athena reports the filter active (validated)", st is not None, str(st)[-160:], expect="Active")
+    pdns_snap("1-active")
+    open_filtering("1-active")
+    adb("input keyevent KEYCODE_HOME")
+
+    # 2: stop -> the user's previous Private DNS (none) comes back
+    stop_fw("pdns-2")
+    ok, dt = wait_pdns(lambda m, sp: m == "null" and sp == "null", 30, "restored to the previous (unset) Private DNS")
+    check("2-stop", "stop restores the previous Private DNS (unset)", ok, f"after {dt} s {pdns_get()}", expect="null/null")
+    r = resolve(AD)
+    check("2-stop", "the ad name resolves again after stop", resolves_real(r), r[:120], expect="real address")
+    pdns_snap("2-stopped")
+
+    # 3: the user's own Private DNS is kept, replaced only by the explicit action, restored at stop
+    adb(f"settings put global private_dns_specifier {OWN_HOST}; settings put global private_dns_mode hostname")
+    start_shizuku_mode("pdns-3")
+    time.sleep(15)
+    m, sp = pdns_get()
+    check("3-own", "the user's own Private DNS is kept at start", (m, sp) == ("hostname", OWN_HOST), f"{m}/{sp}", expect="hostname/" + OWN_HOST)
+    st = wait_log(r"state .* -> OwnInUse", 20)
+    check("3-own", "Athena reports the user's own Private DNS in use", st is not None, str(st)[-160:], expect="OwnInUse")
+    nodes = open_filtering("3-own")
+    n, t = find(nodes, ["Your own Private DNS is in use"])
+    check("3-own", "the Filtering screen shows the user's own Private DNS with an action", n is not None, str(texts(nodes)[:12]), expect="row shown")
+    if n:
+        tapn(n, "replace own Private DNS")
+    ok, dt = wait_pdns(lambda m, sp: m == "hostname" and sp == PDNS_HOST, 40, "replaced after the tap")
+    check("3-own", "the action replaces it with Athena's hostname", ok, f"after {dt} s {pdns_get()}", expect="hostname/" + PDNS_HOST)
+    open_filtering("3-replaced")
+    adb("input keyevent KEYCODE_HOME")
+    stop_fw("pdns-3")
+    ok, dt = wait_pdns(lambda m, sp: m == "hostname" and sp == OWN_HOST, 30, "the user's own Private DNS restored")
+    check("3-own", "stop restores the user's own Private DNS", ok, f"after {dt} s {pdns_get()}", expect="hostname/" + OWN_HOST)
+    adb("settings delete global private_dns_mode; settings delete global private_dns_specifier")
+
+    # 4: a server that does not exist -> Automatic at once, the internet keeps working
+    ds_set({"privateDnsCustomHost": BOGUS})
+    start_shizuku_mode("pdns-4")
+    ok, dt = wait_pdns(lambda m, sp: sp == BOGUS and m == "opportunistic", 40, "unreachable hostname kept on Automatic")
+    check("4-bogus", "an unreachable hostname is not put in strict mode", ok and pdns_get()[0] != "hostname", f"{pdns_get()}", expect="opportunistic")
+    r = resolve(OKH)
+    check("4-bogus", "DNS keeps working with an unreachable hostname", resolves_real(r), r[:120], expect="real address")
+    st = wait_log(r"state .* -> Paused", 20)
+    check("4-bogus", "Athena reports the filter paused", st is not None, str(st)[-160:], expect="Paused")
+    open_filtering("4-paused")
+    adb("input keyevent KEYCODE_HOME")
+    stop_fw("pdns-4")
+    ok, dt = wait_pdns(lambda m, sp: m == "null" and sp == "null", 30, "restored after the unreachable hostname")
+    check("4-bogus", "stop restores the previous Private DNS", ok, f"{pdns_get()}", expect="null/null")
+
+    # 5: port 853 blocked while the filter runs -> Automatic within the watchdog's grace; back when it answers again
+    ds_set({"privateDnsCustomHost": PDNS_HOST})
+    start_shizuku_mode("pdns-5")
+    ok, dt = wait_pdns(lambda m, sp: m == "hostname" and sp == PDNS_HOST, 60, "strict again")
+    wait_log(r"state .* -> Active", 40)
+    root("iptables -I OUTPUT -p tcp --dport 853 -j DROP; ip6tables -I OUTPUT -p tcp --dport 853 -j DROP")
+    t5 = time.time()
+    # Android revalidates on its own schedule (network change, data stall); a reevaluate makes it look now
+    net = dq("net")
+    nid = re.search(r"netId=(\d+)", net[-1] if net else "")
+    log(f"reevaluate {nid.group(1) if nid else '?'}: {adb(f'cmd connectivity reevaluate {nid.group(1)} 2>&1') if nid else ''}")
+    ok, dt = wait_pdns(lambda m, sp: m == "opportunistic", 75, "fallback to Automatic with 853 blocked")
+    if not ok:
+        # A new network that blocks 853: Wi-Fi off and on again
+        set_wifi(False); time.sleep(3); set_wifi(True)
+        ok, dt2 = wait_pdns(lambda m, sp: m == "opportunistic", 90, "fallback after a network change")
+        dt = f"75+{dt2} (after a Wi-Fi reconnect)"
+    check("5-block853", "strict mode falls back to Automatic when the server stops answering", ok, f"after {dt} s {pdns_get()}", expect="opportunistic")
+    r = resolve(OKH)
+    check("5-block853", "DNS works during the fallback", resolves_real(r), r[:120], expect="real address")
+    pdns_snap("5-fallback")
+    root("iptables -D OUTPUT -p tcp --dport 853 -j DROP; ip6tables -D OUTPUT -p tcp --dport 853 -j DROP")
+    set_wifi(False); time.sleep(5); set_wifi(True)
+    ok, dt = wait_pdns(lambda m, sp: m == "hostname" and sp == PDNS_HOST, 90, "strict again on a network where it answers")
+    check("5-block853", "the filter comes back once the server answers on a new network", ok, f"after {dt} s {pdns_get()}", expect="hostname")
+    w = dq(f"wait {AD} 0.0.0.0 20000")
+    check("5-block853", "ads blocked again", bool(w) and "matched" in w[-1], (w or ["none"])[-1][:200], expect="0.0.0.0")
+    pdns_snap("5-back")
+
+    # 6: the user changes Private DNS in Android's settings while Athena's is set -> kept, not fought, not overwritten at stop
+    adb("settings put global private_dns_mode off")
+    time.sleep(12)
+    m, sp = pdns_get()
+    check("6-user-change", "a change in Android's settings is not reverted", m == "off", f"{m}/{sp}", expect="off")
+    open_filtering("6-changed")
+    adb("input keyevent KEYCODE_HOME")
+    stop_fw("pdns-6")
+    time.sleep(10)
+    m, sp = pdns_get()
+    check("6-user-change", "stop keeps the user's newer choice", m == "off", f"{m}/{sp}", expect="off")
+    pdns_snap("6-stopped")
+    adb("settings delete global private_dns_mode; settings delete global private_dns_specifier")
+
+    # 7: VPN mode is not touched by the Private DNS filter
+    ds_set({"useShizukuMode": None})
+    vpn_ok = start_mode("vpn", "pdns-7")
+    time.sleep(10)
+    m, sp = pdns_get()
+    check("7-vpn", "VPN mode leaves Private DNS alone", (m, sp) == ("null", "null"), f"{m}/{sp} vpn={vpn_ok}", expect="null/null")
+    r = resolve(OKH)
+    check("7-vpn", "DNS works in VPN mode", resolves_real(r), r[:120], expect="real address")
+    open_filtering("7-vpn")
+    adb("input keyevent KEYCODE_HOME")
+    stop_fw("pdns-7")
+    pdns_snap("7-end")
+
+
 try:
     if A.scenario == "imageinfo":
         sc_imageinfo(); sys.exit(0)
@@ -2136,7 +2371,7 @@ try:
     {"basic": sc_basic, "bg": sc_bg, "reboot": sc_reboot, "rebootv": sc_rebootv, "killsz": sc_killsz, "bug1": sc_bug1,
      "softreboot": sc_softreboot, "bulk": sc_bulk, "reinstall": sc_reinstall, "profile": sc_profile,
      "sharedchain": sc_sharedchain, "upgrade": sc_upgrade, "shizukudeath": sc_shizukudeath,
-     "bindfail": sc_bindfail}[A.scenario]()
+     "bindfail": sc_bindfail, "pdns": sc_pdns}[A.scenario]()
     INFO["datastore_end"] = ds_decode(ds_read())
     save_logcat("end")
     save("ok")
