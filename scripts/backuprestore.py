@@ -27,7 +27,7 @@ Scenarios
   compat     the fixed build's export (with settings, DNS servers, settingsIncluded) imported into main through its UI.
 Everything goes to --out: result.json (checks), timeline.txt, ui dumps, screenshots, logcat, pulled files.
 """
-import argparse, hashlib, json, os, re, sqlite3, struct, subprocess, sys, time
+import argparse, html, json, os, re, sqlite3, struct, subprocess, sys, time
 
 ACT = "com.kin.athena.presentation.MainActivity"
 PIN = "135790"
@@ -110,7 +110,7 @@ def uidump(tag=""):
     open(os.path.join(OUT, "ui", f"ui-{i:03d}{('-' + tag) if tag else ''}.xml"), "w").write(x + "\n")
     nodes = []
     for m in re.finditer(r"<node ([^>]*?)/?>", x):
-        a = dict(re.findall(r'([\w-]+)="([^"]*)"', m.group(1)))
+        a = {k: html.unescape(v) for k, v in re.findall(r'([\w-]+)="([^"]*)"', m.group(1))}
         b = re.match(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", a.get("bounds", ""))
         if b:
             a["b"] = tuple(int(v) for v in b.groups())
