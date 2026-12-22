@@ -10,7 +10,7 @@ name: backuprestore
 
 on:
   push:
-    branches: [backup-restore]
+    branches: [dead-code-br]
     paths: [data/backuprestore/run.json]
 
 permissions:
