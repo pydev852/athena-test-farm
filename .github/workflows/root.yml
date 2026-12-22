@@ -114,7 +114,7 @@ jobs:
           gh release download "$TAG" -R "$GITHUB_REPOSITORY" -p '*.apk' -D apk
           mv apk/*.apk apk/app.apk
           sha256sum apk/app.apk | tee "$OUT/apk.sha256"
-          if [ "${{ matrix.scenario }}" = modeswitch ]; then
+          if [ "${{ matrix.scenario }}" = modeswitch ] || [ "${{ matrix.scenario }}" = defaults-shizuku ]; then
             curl -fsSL -o apk/shizuku.apk "$SZ_URL"
             echo "$SZ_SHA  apk/shizuku.apk" | sha256sum -c - | tee "$OUT/shizuku.sha256"
           fi
@@ -127,7 +127,7 @@ jobs:
             "$BT/zipalign" -f 4 u.apk a.apk
             "$BT/apksigner" sign --ks p.jks --ks-pass pass:android --out "apk/$1-v$3.apk" a.apk
           }
-          mk pa ProbeA 1; mk pw ProbeW 1; mk pc ProbeC 1; mk pb ProbeB 1; mk pu ProbeU 1; mk pr ProbeR 1; mk pn ProbeN 1
+          mk pa ProbeA 1; mk pw ProbeW 1; mk pc ProbeC 1; mk pb ProbeB 1; mk pu ProbeU 1; mk pr ProbeR 1; mk pn ProbeN 1; mk pd ProbeD 1; mk pm ProbeM 1
           ls apk
 
       - name: Boot emulator

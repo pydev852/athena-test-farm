@@ -38,6 +38,10 @@ Scenarios
   sudeny     su revoked: start refused? toggles while ON after revoke; reboot with su revoked
   logs       Behavior > Logs switched on/off/on while ON: NFLOG rule, libnflog reader and the stored setting each time
   abp        hosts blocklist in adblock format (||x^): the listed name and its subdomains in root mode
+  defaults-root / defaults-vpn / defaults-shizuku
+             Behavior > "Block Wi-Fi by default" / "Block Cellular by default" while the firewall runs in that mode:
+             existing rows must stay as they are, a disabled probe without a row (pd) must follow the defaults at once,
+             a probe installed while ON (pn, pm) must get the default of that moment, in the DB and in its traffic
 """
 import argparse, json, os, re, sqlite3, subprocess, sys, time
 
@@ -1965,9 +1969,205 @@ def sc_abp():
     clean_check(state("abp-stopped", paths=V4 + V6), "after the adblock-list stop")
 
 
+# ================= new app defaults (Behavior > Block Wi-Fi / Cellular by default) =================
+DEF_ROWS = {"pa": (1, 1), "pw": (0, 1), "pc": (1, 0), "pb": (0, 0), "pu": (1, 1), "pr": (1, 1)}
+DEF_LABEL = {"wifi": "Block Wi-Fi by default", "cell": "Block Cellular by default"}
+DEF_KEY = {"wifi": "wiFiDefault", "cell": "cellularDefault"}
+
+
+def db_rows_set(rules, delete=()):
+    """rows as given (wifi, cell) and no row at all for the probes in delete; Athena stopped"""
+    adb(f"am force-stop {PKG}"); time.sleep(2)
+    p = db_pull("pre-defaults")
+    c = sqlite3.connect(p)
+    now = int(time.time() * 1000)
+    for pk, (wifi, cell) in rules.items():
+        pkg = f"org.athenafarm.{pk}"
+        n = c.execute("UPDATE applications SET internet_access=?, cellular_access=? WHERE package_id=?", (wifi, cell, pkg)).rowcount
+        if n == 0:
+            c.execute("INSERT INTO applications (package_id, uid, system_app, internet_access, cellular_access, bypass_vpn, "
+                      "uses_google_play_services, display_name, last_updated, requires_network, is_pinned) "
+                      "VALUES (?, ?, 0, ?, ?, 0, 0, ?, ?, 1, 0)", (pkg, int(UIDS[pk]), wifi, cell, PROBES[pk], now))
+    for pk in delete:
+        n = c.execute("DELETE FROM applications WHERE package_id=?", (f"org.athenafarm.{pk}",)).rowcount
+        log(f"DB delete row of {pk}: {n}")
+    c.commit(); c.execute("PRAGMA wal_checkpoint(TRUNCATE)"); c.close()
+    for f in ("-wal", "-shm"):
+        if os.path.exists(p + f):
+            os.remove(p + f)
+    adbx(["push", p, f"{D}/db/packages.new"], 60)
+    own = root(f"stat -c %u:%g {db_dir()}").strip()
+    o = root(f"am force-stop {PKG}; cp {D}/db/packages.new {db_dir()}/packages && rm -f {db_dir()}/packages-wal {db_dir()}/packages-shm && "
+             f"chown {own} {db_dir()}/packages && chmod 660 {db_dir()}/packages && restorecon {db_dir()}/packages; am force-stop {PKG}")
+    log(f"DB write: {o[-200:]}")
+
+
+def def_setting(which):
+    """the stored default as the switch shows it: True = 'Block ... by default' on (stored value false)"""
+    v = ds_decode(ds_read()).get(DEF_KEY[which])
+    return None if v is None else (not v)
+
+
+def def_switch(which, want, why):
+    """Behavior > Block Wi-Fi/Cellular by default: scroll to the row and set it to want (True = block)"""
+    label = DEF_LABEL[which]
+    W, H = screen()
+    for attempt in range(8):
+        nodes = uidump(f"def-{which}")
+        tx = texts(nodes)
+        if not (any(t.startswith("Logs") for t in tx) or any(label in t for t in tx) or any("Start on Boot" in t for t in tx)):
+            if not open_behavior():
+                continue
+            nodes = uidump(f"def-{which}")
+        lab = [n for n in nodes if (n.get("text") or "").strip() == label]
+        if not lab:
+            adb(f"input swipe {W // 2} {int(H * 0.8)} {W // 2} {int(H * 0.3)} 300"); time.sleep(1.2)
+            continue
+        cy = (lab[0]["b"][1] + lab[0]["b"][3]) // 2
+        sw = [n for n in nodes if n.get("checkable") == "true" and n["b"][1] - 80 <= cy <= n["b"][3] + 80]
+        sw.sort(key=lambda n: abs((n["b"][1] + n["b"][3]) // 2 - cy))
+        checked = (sw[0].get("checked") == "true") if sw else None
+        if checked == want:
+            log(f"DEFAULT {which} already {want} ({why})"); return True
+        tapn(sw[0] if sw else lab[0], f"{label} -> {want} ({why}, was checked={checked})")
+        time.sleep(2)
+        nodes = uidump(f"def-{which}-after")
+        sw = [n for n in nodes if n.get("checkable") == "true" and n["b"][1] - 80 <= cy <= n["b"][3] + 80]
+        sw.sort(key=lambda n: abs((n["b"][1] + n["b"][3]) // 2 - cy))
+        shot(f"def-{which}-{want}")
+        return bool(sw) and (sw[0].get("checked") == "true") == want
+    log(f"DEFAULT {which}: row '{label}' not found: {texts(nodes)[:25]}")
+    return False
+
+
+def def_expect(p, rows, wifi_block, cell_block):
+    """(Wi-Fi allowed, mobile allowed) a firewall should apply to p: its row, or the defaults if it has none"""
+    if p in SYS:
+        return True, True
+    r = rows.get(p)
+    if r:
+        return bool(r[0]), bool(r[1])
+    return not wifi_block, not cell_block
+
+
+def def_check(rec, name, names, wifi_block, cell_block, expect):
+    wrong = []
+    for p in names:
+        for path, v in rec["traffic"].get(p, {}).items():
+            if path in INFO.get("bad_paths", []) or v == "?":
+                continue
+            kind = PATHS[path][0] if path in PATHS else "data"
+            w, m = def_expect(p, rec["db"], wifi_block, cell_block)
+            want_open = w if kind == "wifi" else m
+            if (v == "open") != want_open:
+                wrong.append(f"{p} {path}: {v} (want {'open' if want_open else 'blocked'})")
+    check(rec["tag"], name, not wrong, f"{len(wrong)} wrong: {wrong[:16]}", expect=expect)
+    return not wrong
+
+
+def rows_check(tag, rec, before, what):
+    now = {p: rec["db"].get(p) for p in before}
+    diff = {p: [before[p], now[p]] for p in before if (tuple(before[p]) if before[p] else None) != (tuple(now[p]) if now[p] else None)}
+    check(tag, f"{what}: existing rows unchanged", not diff, f"changed: {diff}" if diff else f"rows {now}",
+          expect="the switch only affects apps without a rule and new installs")
+    return not diff
+
+
+def sc_defaults(mode):
+    setup(extra=("pd",))
+    # pd: installed, but disabled, so the app list never adds a row for it: an installed app without a rule
+    log(f"disable pd: {adb('pm disable-user --user 0 org.athenafarm.pd')}")
+    paths = V4 + V6 if mode == "root" else ["wifi4"]
+    names = ["pa", "pw", "pc", "pb", "pu", "pr", "pd"]
+    if mode == "shizuku":
+        names.remove("pc")  # Shizuku blocks mobile-only on metered networks; the emulator's Wi-Fi is not the case under test
+    r = baseline_paths()
+    check("baseline", "the disabled probe pd has internet before Athena runs (harness)",
+          all(v == "open" for pa, v in r["traffic"].get("pd", {}).items() if pa not in INFO.get("bad_paths", [])),
+          json.dumps(r["traffic"].get("pd")), expect="open on every path")
+    db_rows_set(DEF_ROWS, delete=["pd"])
+    if mode == "root":
+        ok = start_root("defaults start", first=True)
+    elif mode == "vpn":
+        ds_set({"useRootMode": None, "useShizukuMode": None})
+        adb(f"appops set {PKG} ACTIVATE_VPN allow")
+        ok = start_mode("vpn", "defaults start")
+    else:
+        if int(INFO["device"].get("sdk") or 0) < 33 or not A.shizuku_apk or not sz_start("defaults"):
+            save("fail: Shizuku not available"); return
+        ds_set({"useRootMode": None, "useShizukuMode": True})
+        ok = start_mode("shizuku", "defaults start")
+    time.sleep(10)
+    check("start", f"{mode} mode on", ok, f"fw={fw_status_log()}", expect="firewall on")
+    rec = state("on", paths=paths, names=names)
+    rows0 = {p: rec["db"].get(p) for p in DEF_ROWS}
+    check("on", "rows as written, pd has none", all(tuple(rows0[p] or ()) == DEF_ROWS[p] for p in DEF_ROWS) and not rec["db"].get("pd"),
+          f"rows {rows0} pd {rec['db'].get('pd')}", expect="DEF_ROWS, no pd row")
+    def_check(rec, "defaults off: every probe as its row says, pd (no row) open", names, False, False, "rows; pd open")
+
+    # Block Wi-Fi by default ON while the firewall runs
+    sw = def_switch("wifi", True, "turn on")
+    time.sleep(8)
+    rec = state("wifi-default-on", paths=paths, names=names)
+    check(rec["tag"], "switch on and stored (wiFiDefault=false)", sw and def_setting("wifi") is True,
+          f"switch={sw} stored block={def_setting('wifi')}", expect="Block Wi-Fi by default on")
+    rows_check(rec["tag"], rec, rows0, "Block Wi-Fi by default turned on")
+    check(rec["tag"], "pd still has no row", not rec["db"].get("pd"), str(rec["db"].get("pd")), expect="no row")
+    def_check(rec, "app without a row (pd) blocked on Wi-Fi at once; rows unchanged in traffic", names, True, False,
+              "pd blocked on Wi-Fi paths, open on mobile paths; the others as their rows")
+    INFO["log_wifi_on"] = athena_log_lines(r"New app defaults|updateFirewallRules|App rules loaded|without a row|Bulk app rule|reconcile why", 12)
+
+    # a new app installed while ON: the default of that moment
+    install_probe("pn"); time.sleep(12)
+    rec = state("new-app-wifi-blocked", paths=paths, names=names + ["pn"])
+    check(rec["tag"], "new app pn saved with Wi-Fi blocked, mobile allowed", tuple(rec["db"].get("pn") or ()) == (0, 1),
+          str(rec["db"].get("pn")), expect="(0, 1)")
+    def_check(rec, "new app pn blocked on Wi-Fi at once", ["pn"], True, False, "pn blocked on Wi-Fi, open on mobile")
+    rows_check(rec["tag"], rec, rows0, "after the install")
+    rows1 = {p: rec["db"].get(p) for p in list(DEF_ROWS) + ["pn"]}
+
+    # Block Wi-Fi by default OFF again
+    sw = def_switch("wifi", False, "turn off")
+    time.sleep(8)
+    rec = state("wifi-default-off", paths=paths, names=names + ["pn"])
+    check(rec["tag"], "switch off and stored (wiFiDefault=true)", sw and def_setting("wifi") is False,
+          f"switch={sw} stored block={def_setting('wifi')}", expect="Block Wi-Fi by default off")
+    rows_check(rec["tag"], rec, rows1, "Block Wi-Fi by default turned off (pn keeps its own row)")
+    def_check(rec, "pd (no row) open again at once, pn still blocked by its row", names + ["pn"], False, False, "pd open; pn as its row")
+    INFO["log_wifi_off"] = athena_log_lines(r"New app defaults|updateFirewallRules|App rules loaded|without a row|Bulk app rule|reconcile why", 12)
+    install_probe("pm"); time.sleep(12)
+    rec = state("new-app-allowed", paths=paths, names=["pm", "pd", "pn"])
+    check(rec["tag"], "new app pm saved allowed", tuple(rec["db"].get("pm") or ()) == (1, 1), str(rec["db"].get("pm")), expect="(1, 1)")
+    def_check(rec, "new app pm open", ["pm"], False, False, "pm open")
+
+    # Block Cellular by default ON and OFF (traffic on the mobile paths only in root mode)
+    rows2 = {p: rec["db"].get(p) for p in list(DEF_ROWS) + ["pn", "pm"]}
+    sw = def_switch("cell", True, "turn on")
+    time.sleep(8)
+    rec = state("cell-default-on", paths=paths, names=names + ["pn", "pm"])
+    check(rec["tag"], "cellular switch on and stored (cellularDefault=false)", sw and def_setting("cell") is True,
+          f"switch={sw} stored block={def_setting('cell')}", expect="Block Cellular by default on")
+    rows_check(rec["tag"], rec, rows2, "Block Cellular by default turned on")
+    def_check(rec, "pd (no row) blocked on mobile, open on Wi-Fi; the others as their rows", names + ["pn", "pm"], False, True,
+              "pd blocked on mobile paths only")
+    sw = def_switch("cell", False, "turn off")
+    time.sleep(8)
+    rec = state("cell-default-off", paths=paths, names=names + ["pn", "pm"])
+    rows_check(rec["tag"], rec, rows2, "Block Cellular by default turned off")
+    def_check(rec, "everything as the rows say, pd open", names + ["pn", "pm"], False, False, "pd open")
+    INFO["log_end"] = athena_log_lines(r"New app defaults|updateFirewallRules|App rules loaded|without a row|Bulk app rule|reconcile why", 20)
+    adb("input keyevent KEYCODE_HOME")
+    if mode == "root":
+        stop_root("defaults stop")
+    else:
+        stop_fw("defaults stop")
+    time.sleep(6)
+
+
 SC = {"rootinfo": sc_rootinfo, "basic": sc_basic, "lifecycle": sc_lifecycle, "dns": sc_dns, "profile": sc_profile,
       "modeswitch": sc_modeswitch, "sudeny": sc_sudeny,
-      "logs": sc_logs, "abp": sc_abp}
+      "logs": sc_logs, "abp": sc_abp, "defaults-root": lambda: sc_defaults("root"),
+      "defaults-vpn": lambda: sc_defaults("vpn"), "defaults-shizuku": lambda: sc_defaults("shizuku")}
 
 try:
     SC[A.scenario]()
