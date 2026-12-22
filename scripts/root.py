@@ -760,6 +760,24 @@ def probe_all(names, paths):
             else:
                 v = "blocked" if ": BLOCKED" in rest else ("open" if re.search(r": (OPEN|SENT)", rest) else "?")
             res.setdefault(p, {})[path] = (v, rest.split(": ", 1)[-1][:70])
+    # A connect timeout on the real network is the emulator's network stalling (it hit every uid, root and the steps
+    # before Athena ever ran), never Athena's verdict: Athena only REJECTs (refused at once). Ask those once more.
+    slow = [(p, path) for p, d in res.items() for path, (v, rest) in d.items()
+            if path in ("wifi4", "cell4") and v == "blocked" and "in progress" in rest]
+    if slow:
+        time.sleep(3)
+        o = adb(" ".join(f"(su {who(uid_of(p))} {D}/netprobe tcp {SERVER} {PORT} 2>&1 | sed 's/^/@@{p} {path} /') &"
+                         for p, path in slow) + " wait", 120)
+        again = {}
+        for l in o.splitlines():
+            m = re.match(r"@@(\S+) (\S+) (.*)", l.strip())
+            if m:
+                again[(m.group(1), m.group(2))] = m.group(3)
+        INFO.setdefault("net_timeouts", []).append({"t": round(time.time() - T0, 1), "retried": [f"{p} {pa}" for p, pa in slow],
+                                                    "again": {f"{p} {pa}": r[-40:] for (p, pa), r in again.items()}})
+        for (p, path), rest in again.items():
+            res[p][path] = ("open" if rest.rstrip().endswith("PASS") else "blocked", rest.split(": ", 1)[-1][:70])
+        log(f"NET timeouts retried: {[f'{p} {pa}' for p, pa in slow]} -> {[f'{p} {pa}={res[p][pa][0]}' for p, pa in slow]}")
     for p in names:
         for path in paths:
             if uid_of(p):
