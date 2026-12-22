@@ -1,8 +1,11 @@
 // bench: device-side load for the battery benchmark (scripts/battery.py), run as a probe app's uid under su so the
 // traffic takes the path an app's traffic takes (through a VPN app, or past root-mode iptables).
 //   bench tcp <ip> <port> down|up <seconds> <streams>   bulk TCP against scripts/benchsrv.py: prints BYTES= SECS=
-//   bench dns <server> <port> <count> <window> <tmo_ms>  <count> UDP A queries for unique names under bench.test with
-//                                                        up to <window> in flight: prints SENT= ANSWERED= SECS=
+//   bench dns <server> <port> <count> <window> <tmo_ms> [fresh]  <count> UDP A queries for unique names under
+//                                                        bench.test with up to <window> in flight: prints SENT= ANSWERED=
+//                                                        SECS=; "fresh": a new socket (source port) per query and closed
+//                                                        after its answer, as Android's resolver does (res_send), instead
+//                                                        of one socket for all
 //   bench calib <ms>                                     a fixed integer loop for <ms>: prints ITERS= (runner speed)
 //   bench -u <uid> <command...>                          started as root: become <uid> (groups <uid>, inet 3003) first
 #define _GNU_SOURCE
@@ -80,11 +83,68 @@ static int qname(unsigned char *p, const char *name) {
 	return n;
 }
 
+// one new UDP socket per query (a new source port each, closed after the answer or the timeout), as bionic's res_send
+static int cmd_dns_fresh(int count, int window, int tmo, const char *ip, int port) {
+	struct { int fd; uint16_t id; double t; } sl[1024];
+	struct pollfd pf[1024]; int map[1024];
+	for (int i = 0; i < window; i++) sl[i].fd = -1;
+	struct sockaddr_in a = sa(ip, port);
+	srand(getpid() ^ (unsigned)time(NULL));
+	unsigned run = rand() & 0xffffff;
+	int sent = 0, answered = 0, timeouts = 0, errs = 0; uint16_t nextid = rand();
+	double t0 = now(); long long lat_us = 0;
+	while (answered + timeouts < count) {
+		for (int i = 0; i < window && sent < count; i++) {
+			if (sl[i].fd >= 0) continue;
+			int fd = socket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+			if (fd < 0) { last_err = errno; break; }
+			if (connect(fd, (struct sockaddr *)&a, sizeof a) < 0) { last_err = errno; errs++; timeouts++; sent++; close(fd); continue; }
+			unsigned char q[300]; char name[96];
+			uint16_t id = nextid++;
+			snprintf(name, sizeof name, "q%d-%06x.bench.test", sent, run);
+			q[0] = id >> 8; q[1] = id; q[2] = 1; q[3] = 0; q[4] = 0; q[5] = 1; memset(q + 6, 0, 6);
+			int n = 12 + qname(q + 12, name);
+			q[n++] = 0; q[n++] = 1; q[n++] = 0; q[n++] = 1;
+			if (send(fd, q, n, 0) != n) {
+				int e = errno; close(fd);
+				if (e == EAGAIN || e == ENOBUFS) break;
+				last_err = e; errs++; timeouts++; sent++; continue;
+			}
+			sl[i].fd = fd; sl[i].id = id; sl[i].t = now(); sent++;
+		}
+		int np = 0;
+		for (int i = 0; i < window; i++)
+			if (sl[i].fd >= 0) { pf[np].fd = sl[i].fd; pf[np].events = POLLIN; pf[np].revents = 0; map[np++] = i; }
+		poll(pf, np, 20);
+		double t = now();
+		for (int k = 0; k < np; k++) {
+			int i = map[k];
+			if (pf[k].revents) {
+				unsigned char r[1500];
+				for (;;) {
+					ssize_t n = recv(sl[i].fd, r, sizeof r, 0);
+					if (n < 0) break;
+					if (n >= 12 && ((r[0] << 8) | r[1]) == sl[i].id) {
+						lat_us += (long long)((now() - sl[i].t) * 1e6); answered++;
+						close(sl[i].fd); sl[i].fd = -1; break;
+					}
+				}
+			}
+			if (sl[i].fd >= 0 && t - sl[i].t > tmo / 1000.0) { close(sl[i].fd); sl[i].fd = -1; timeouts++; }
+		}
+	}
+	double el = now() - t0;
+	printf("SENT=%d ANSWERED=%d TIMEOUTS=%d ERRS=%d SECS=%.3f QPS=%.0f AVG_MS=%.2f ERRNO=%d FRESH=1\n", sent, answered, timeouts, errs,
+	       el, answered / el, answered ? lat_us / 1000.0 / answered : 0, last_err);
+	return 0;
+}
+
 static int cmd_dns(int ac, char **av) {
 	if (ac < 7) return 2;
 	int count = atoi(av[4]), window = atoi(av[5]), tmo = atoi(av[6]);
 	if (window < 1) window = 1;
 	if (window > 1024) window = 1024;
+	if (ac > 7 && !strcmp(av[7], "fresh")) return cmd_dns_fresh(count, window, tmo, av[2], atoi(av[3]));
 	int fd = socket(AF_INET, SOCK_DGRAM, 0);
 	struct sockaddr_in a = sa(av[2], atoi(av[3]));
 	if (connect(fd, (struct sockaddr *)&a, sizeof a) < 0) { printf("ERR connect %d\n", errno); return 1; }

@@ -1,3 +1,3 @@
-{"configs": ["athena|battest-e52d6e70|36|vpn", "athena|rootwatchpoll-5db13e2-rel|36|root", "netguardf|fdroid|36|vpn",
-             "netguard|fdroid|34|vpn", "rethink|fdroid|36|vpn", "none|-|34|none"],
+{"configs": ["netguardf|fdroid|34|vpn", "rethink|fdroid|34|vpn", "athena|old180-dbgkey-rel|34|root",
+             "athena|old180-dbgkey-rel|36|vpn", "athena|battest-e52d6e70|34|root", "netguard|fdroid|36|vpn"],
  "idle_min": 2, "tcp_secs": 30, "dns_count": 3000, "max_parallel": 6}

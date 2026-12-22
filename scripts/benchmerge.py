@@ -29,17 +29,26 @@ def metrics(r):
             m[f"{ph}_{t}_mbps"] = s.get("MBPS")
             m[f"{ph}_{t}_fw_s_per_gb"] = round(s["fw_cpu_s"] / gb, 2) if gb > 0.01 and "fw_cpu_s" in s else None
             m[f"{ph}_{t}_sys_s_per_gb"] = round(s["sys_busy_s"] / gb, 2) if gb > 0.01 and "sys_busy_s" in s else None
-        for t in ("dns_sys", "dns_direct"):
+        for t in ("dns_sys", "dns_direct", "dns_sys_w4"):
             s = g(r, "steps", ph, t) or {}
             k = (s.get("SENT") or 0) / 1000
             m[f"{ph}_{t}_qps"] = s.get("QPS")
             m[f"{ph}_{t}_ok"] = round(s["ANSWERED"] / s["SENT"], 3) if s.get("SENT") else None
             m[f"{ph}_{t}_fw_s_per_kq"] = round(s["fw_cpu_s"] / k, 3) if k and "fw_cpu_s" in s else None
             m[f"{ph}_{t}_sys_s_per_kq"] = round(s["sys_busy_s"] / k, 3) if k and "sys_busy_s" in s else None
+            u = s.get("udp_snmp") or {}
+            m[f"{ph}_{t}_udp_rcvbuf_err"] = u.get("RcvbufErrors") if s else None
     i = g(r, "steps", "idle") or {}
     mins = (i.get("wall_s") or 0) / 60
     m["idle_min"] = round(mins, 1) if mins else None
     m["idle_fw_cpu_s"] = i.get("fw_cpu_s")
+    h = (i.get("wall_s") or 0) / 3600
+    m["idle_fw_s_per_h"] = round(i["fw_cpu_s"] / h, 2) if h and i.get("fw_cpu_s") is not None else None
+    m["idle_wakeups_per_h"] = round(i["alarm_wakeups"] / h, 1) if h and i.get("alarm_wakeups") is not None else None
+    m["idle_cs_per_h"] = round((i.get("app_vcs", 0) + i.get("app_ncs", 0) + i.get("su_vcs", 0) + i.get("su_ncs", 0)) / h) if h else None
+    m["idle_dev_busy_pct"] = round(100 * i["sys_busy_s"] / i["sys_total_s"], 2) if i.get("sys_total_s") else None
+    st = g(r, "steps", "start") or {}
+    m["start_fw_cpu_s"] = st.get("fw_cpu_s")
     m["idle_app_cs"] = (i.get("app_vcs", 0) + i.get("app_ncs", 0) + i.get("su_vcs", 0) + i.get("su_ncs", 0)) if i else None
     m["idle_alarm_wakeups"] = i.get("alarm_wakeups")
     m["idle_alarms"] = i.get("alarms")
@@ -70,8 +79,12 @@ COLS = [("on_tcp_down_mbps", "down Mb/s"), ("off_tcp_down_mbps", "down Mb/s off"
         ("on_tcp_up_mbps", "up Mb/s"), ("off_tcp_up_mbps", "up Mb/s off"), ("on_tcp_up_fw_s_per_gb", "fw s/GB up"),
         ("on_tcp_down_sys_s_per_gb", "dev s/GB down"), ("off_tcp_down_sys_s_per_gb", "dev s/GB down off"),
         ("on_dns_sys_qps", "dns q/s"), ("on_dns_sys_ok", "dns ok"), ("on_dns_sys_fw_s_per_kq", "fw s/kq dns"),
-        ("on_dns_direct_qps", "udp53 q/s"), ("on_dns_direct_fw_s_per_kq", "fw s/kq udp53"),
-        ("idle_fw_cpu_s", "idle fw s"), ("idle_app_cs", "idle ctx sw"), ("idle_alarm_wakeups", "idle alarm wakeups"),
+        ("on_dns_direct_qps", "udp53 q/s"), ("on_dns_direct_ok", "udp53 ok"), ("on_dns_direct_fw_s_per_kq", "fw s/kq udp53"),
+        ("on_dns_sys_w4_ok", "dns ok w4"), ("on_dns_sys_w4_fw_s_per_kq", "fw s/kq w4"),
+        ("on_dns_sys_udp_rcvbuf_err", "udp rcvbuf err"), ("start_fw_cpu_s", "start fw s"),
+        ("idle_fw_cpu_s", "idle fw s"), ("idle_fw_s_per_h", "idle fw s/h"), ("idle_app_cs", "idle ctx sw"),
+        ("idle_cs_per_h", "idle ctx sw/h"), ("idle_alarm_wakeups", "idle alarm wakeups"), ("idle_wakeups_per_h", "wakeups/h"),
+        ("idle_dev_busy_pct", "idle dev busy %"),
         ("idle_bs_cpu_ms", "idle bs cpu ms"), ("idle_bs_mah", "idle bs mAh"), ("idle_sys_busy_s", "idle dev busy s"),
         ("calib", "calib")]
 

@@ -14,7 +14,9 @@ Steps
   setup     probe app, the app under test (not started), farmsu in root mode (see scripts/root.py)
   calib     a fixed integer loop on the device (runner speed index, to read numbers from different runners)
   off       the load with the firewall OFF: TCP down/up for --tcp-secs each (--streams streams), DNS to the system
-            resolver address and DNS straight to 203.0.113.1:53 (--dns-count unique names each, 32 in flight)
+            resolver address and DNS straight to 203.0.113.1:53 (--dns-count unique names each, 32 in flight, a new
+            socket per query), then half as many to the system resolver with 4 in flight; per DNS step the kernel's
+            UDP counters (/proc/net/snmp) and, in root mode, iptables -t nat -L -v before and after
   start     the firewall on through its UI (Athena: shield -> "Use VPN" / "Use Root"; NetGuard: the switch; Rethink:
             START); the competitors' F-Droid builds with their defaults, except NetGuard allows apps by default
             (whitelist_wifi/whitelist_other false) and netguardf also turns on "filter" (all traffic through the VPN)
@@ -512,16 +514,29 @@ def load(tag):
     dns_sys = (vpn_info() or {}).get("dns4") or wifi_dns()
     steps = [("tcp_down", f"tcp {SERVER} {TPORT} down {A.tcp_secs} {A.streams}"),
              ("tcp_up", f"tcp {SERVER} {TPORT} up {A.tcp_secs} {A.streams}"),
-             ("dns_sys", f"dns {dns_sys} 53 {A.dns_count} 32 2000"),
-             ("dns_direct", f"dns {SERVER} 53 {A.dns_count} 32 2000")]
+             # a new socket (source port) per query, as Android's resolver does: NetGuard closes a port-53 UDP session
+             # after its first answer, so one socket for all queries loses nearly every answer there
+             ("dns_sys", f"dns {dns_sys} 53 {A.dns_count} 32 2000 fresh"),
+             ("dns_direct", f"dns {SERVER} 53 {A.dns_count} 32 2000 fresh"),
+             # lost answers vs concurrency: the same kind of names with 4 in flight instead of 32
+             ("dns_sys_w4", f"dns {dns_sys} 53 {A.dns_count // 2} 4 2000 fresh")]
     for name, cmd in steps:
         time.sleep(3)
+        if name.startswith("dns"):
+            u0 = udp_snmp()
+            if A.mode == "root":
+                dump(f"nat-{tag}-{name}-before.txt", adb("iptables -w -t nat -L -n -v -x 2>&1", 30))
         a = snap()
         o = as_pa(cmd, int(A.tcp_secs * 3 + 120))
         b = snap()
         d = delta(a, b); d["out"] = o[-200:]; d.update(kv(o.splitlines()[-1] if o else ""))
         if name.startswith("dns"):
-            d["server"] = dns_sys if name == "dns_sys" else SERVER
+            d["server"] = SERVER if name == "dns_direct" else dns_sys
+            u1 = udp_snmp()
+            d["udp_snmp"] = {k: u1[k] - u0.get(k, 0) for k in u1 if u1[k] - u0.get(k, 0)}
+            d["udp_sockets_drops"] = adb("awk 'NR>1 && $NF>0 {print $2, $8, $NF}' /proc/net/udp 2>/dev/null | head -20", 30)
+            if A.mode == "root":
+                dump(f"nat-{tag}-{name}-after.txt", adb("iptables -w -t nat -L -n -v -x 2>&1", 30))
         res[name] = d
         log(f"LOAD {tag} {name}: {o[-160:]} fw_cpu={d['fw_cpu_s']} s (app {d['app_cpu_s']} su {d['su_cpu_s']}) "
             f"sys_busy={d['sys_busy_s']}/{d['sys_total_s']} s")
@@ -529,7 +544,15 @@ def load(tag):
     return res
 
 
-ALARM_RE = None
+def udp_snmp():
+    """the kernel's UDP counters (RcvbufErrors = datagrams dropped on a full socket buffer, NoPorts, InErrors ...)"""
+    ls = [l.split() for l in adb("grep -E '^Udp:' /proc/net/snmp", 30).splitlines()]
+    if len(ls) >= 2:
+        try:
+            return {k: int(v) for k, v in zip(ls[0][1:], ls[1][1:])}
+        except ValueError:
+            pass
+    return {}
 
 
 def alarm_stats(tag):
@@ -735,6 +758,7 @@ def main():
         # every app asks for the battery-optimisation exemption at its first start (Athena and Rethink with the system
         # dialog, NetGuard by sending the user to the settings list); granted up front for all, as a user who accepts
         INFO["deviceidle_whitelist"] = adb(f"dumpsys deviceidle whitelist +{PKG}")
+        s0 = snap()
         t = time.time()
         if A.app == "athena":
             ok = start_athena_root() if A.mode == "root" else start_athena_vpn()
@@ -748,6 +772,9 @@ def main():
         if not ok:
             end_dumps(); save_logcat("end"); save("fail: start"); return
         quiet("started", budget=180)
+        INFO["steps"]["start"] = delta(s0, snap())  # the start itself (UI, rule load), incl. 20 s+ settled after it
+        log(f"START cost: fw_cpu={INFO['steps']['start']['fw_cpu_s']} s (app {INFO['steps']['start']['app_cpu_s']} "
+            f"su {INFO['steps']['start']['su_cpu_s']}) npids={INFO['steps']['start']['npids']}")
         if A.app in ("netguard", "netguardf"):
             dump("netguard-prefs-after.xml", root(f"cat {NG_PREFS}"))
     INFO["steps"]["on"] = load("on")
