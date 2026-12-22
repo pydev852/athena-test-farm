@@ -2020,7 +2020,8 @@ def def_switch(which, want, why):
                 continue
             nodes = uidump(f"def-{which}")
         lab = [n for n in nodes if (n.get("text") or "").strip() == label]
-        if not lab:
+        # also when the row is cut off at the bottom: a tap there lands in the navigation gesture area
+        if not lab or lab[0]["b"][3] > H * 0.88:
             adb(f"input swipe {W // 2} {int(H * 0.8)} {W // 2} {int(H * 0.3)} 300"); time.sleep(1.2)
             continue
         cy = (lab[0]["b"][1] + lab[0]["b"][3]) // 2
