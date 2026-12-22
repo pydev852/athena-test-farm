@@ -74,3 +74,16 @@ public.
 gh workflow run ai-testers.yml -R pydev852/athena-test-farm -f personas=emma,jozef -f max_minutes=20
 bash ai-testers/scripts/collect.sh <run_id> <private_key.pem> <out_dir>
 ```
+
+## Battery benchmark (`battery.yml`)
+
+CPU and wakeup cost of a firewall on an emulator, as a proxy for battery (relative numbers only). Per job
+(`scripts/battery.py`): bulk TCP down/up and heavy DNS from a probe app's uid (`scripts/bench.c`, runner side
+`scripts/benchsrv.py` on 203.0.113.1) with the firewall off and on, then an idle with the screen off and the battery
+unplugged: CPU seconds of the app's processes (in root mode also its farmsu shells), context switches, AlarmManager
+wakeups and batterystats. Apps: Athena releases (VPN or root mode), NetGuard / RethinkDNS from f-droid.org, or none.
+
+```sh
+gh workflow run battery.yml -R pydev852/athena-test-farm -r battery-bench \
+  -f configs='["athena|old180-dbgkey-rel|36|vpn", "netguardf|fdroid|36|vpn", "none|-|36|none"]' -f idle_min=15
+```

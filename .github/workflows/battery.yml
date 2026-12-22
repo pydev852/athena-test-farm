@@ -1,0 +1,190 @@
+name: battery
+
+# CPU and wakeup cost of a firewall (a proxy for battery; emulator numbers are relative only), see scripts/battery.py:
+# bulk TCP down/up and heavy DNS from a probe app's uid with the firewall off and on, then an idle with the screen off
+# (CPU seconds, context switches, AlarmManager wakeups, batterystats). Apps: Athena builds from this repository's
+# releases (VPN or root mode through farmsu), NetGuard and RethinkDNS from F-Droid's official repository
+# (f-droid.org, fetched on the runner), or none (the load alone).
+
+on:
+  workflow_dispatch:
+    inputs:
+      configs:
+        description: 'JSON list of "app|tag|api|mode" (+ optional "|rep"); app athena|netguard|netguardf|rethink|none, tag = release tag or "fdroid" or "-", mode vpn|root|none'
+        default: '["athena|old180-dbgkey-rel|36|vpn"]'
+      idle_min:
+        description: "Idle minutes with the screen off"
+        default: "15"
+      tcp_secs:
+        description: "Seconds per TCP direction"
+        default: "20"
+      dns_count:
+        description: "DNS queries per DNS step"
+        default: "3000"
+      max_parallel:
+        description: "Maximum emulator jobs at once"
+        default: "12"
+
+permissions:
+  contents: read
+
+jobs:
+  setup:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.m.outputs.matrix }}
+    steps:
+      - id: m
+        env:
+          CFGS: ${{ inputs.configs }}
+        run: |
+          python3 - <<'EOF' >> "$GITHUB_OUTPUT"
+          import json, os
+          inc = []
+          for c in json.loads(os.environ["CFGS"]):
+              p = c.split("|")
+              app, tag, api, mode = p[:4]
+              rep = p[4] if len(p) > 4 else ""
+              short = tag if app == "athena" else app
+              inc.append({"app": app, "tag": tag, "api": api, "mode": mode,
+                          "id": f"{short}-api{api}-{mode}" + (f"-{rep}" if rep else "")})
+          assert 0 < len(inc) <= 256, len(inc)
+          print("matrix=" + json.dumps({"include": inc}))
+          EOF
+          cat "$GITHUB_OUTPUT"
+
+  bench:
+    needs: setup
+    name: ${{ matrix.id }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      max-parallel: ${{ fromJSON(inputs.max_parallel) }}
+      matrix: ${{ fromJSON(needs.setup.outputs.matrix) }}
+    env:
+      OUT: out/${{ matrix.id }}
+      FARM_API: ${{ matrix.api }}
+      FARM_CFG: ${{ matrix.id }}
+      FARM_EMU_ARGS: "-dns-server 203.0.113.1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm; nproc; free -g; df -h / | tail -1
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+          echo "RUNNER_CPU=$(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2 | xargs) x$(nproc)" >> "$GITHUB_ENV"
+
+      - name: Bench server on 203.0.113.1 (TCP 5201, DNS 53)
+        run: |
+          sudo ip addr add 203.0.113.1/32 dev lo
+          UP=$(resolvectl status 2>/dev/null | grep -m1 'Current DNS Server' | awk '{print $NF}'); UP=${UP:-127.0.0.53}
+          echo "upstream DNS $UP"
+          sudo nohup python3 -I scripts/benchsrv.py 203.0.113.1 5201 "$UP" > "$RUNNER_TEMP/benchsrv.log" 2>&1 &
+          sleep 1
+          python3 - <<'EOF'
+          import socket
+          s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.settimeout(3)
+          s.sendto(bytes.fromhex("123401000001000000000000017105") + b"bench" + bytes.fromhex("04746573740000010001"), ("203.0.113.1", 53))
+          print("bench.test:", s.recvfrom(512)[0][-4:].hex())
+          s.sendto(bytes.fromhex("5678010000010000000000000667697468756203636f6d0000010001"), ("203.0.113.1", 53))
+          print("github.com via upstream:", len(s.recvfrom(512)[0]), "bytes")
+          EOF
+
+      - name: App, probe app, bench, farmsu
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APP: ${{ matrix.app }}
+          TAG: ${{ matrix.tag }}
+        run: |
+          gcc -O2 -static -pthread -o scripts/bench scripts/bench.c
+          NDK="${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_HOME:-$ANDROID_NDK}}"
+          CC="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/x86_64-linux-android30-clang"
+          if [ -x "$CC" ]; then "$CC" -O2 -o scripts/farmsu scripts/farmsu.c; else gcc -O2 -static -o scripts/farmsu scripts/farmsu.c; fi
+          mkdir -p apk "$OUT"
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          case "$APP" in
+            athena)
+              gh release download "$TAG" -R "$GITHUB_REPOSITORY" -p '*.apk' -D apk
+              mv apk/*.apk apk/app.apk ;;
+            netguard|netguardf|rethink)
+              PKG=$([ "$APP" = rethink ] && echo com.celzero.bravedns || echo eu.faircode.netguard)
+              # F-Droid's official repository only; the suggested version, or the newest one with x86_64 (or no) native code
+              curl -fsSL "https://f-droid.org/api/v1/packages/$PKG" -o "$OUT/fdroid-api.json"
+              python3 -I - "$PKG" "$OUT/fdroid-api.json" > apk/vcs.txt <<'EOF'
+          import json, sys
+          j = json.load(open(sys.argv[2]))
+          vcs = [j["suggestedVersionCode"]] + [p["versionCode"] for p in j["packages"] if p["versionCode"] != j["suggestedVersionCode"]]
+          print("\n".join(str(v) for v in vcs))
+          EOF
+              for vc in $(cat apk/vcs.txt); do
+                curl -fsSL -o apk/app.apk "https://f-droid.org/repo/${PKG}_${vc}.apk" || continue
+                libs=$(unzip -l apk/app.apk | grep -oE 'lib/[^/]+/' | sort -u | tr '\n' ' ')
+                echo "$PKG $vc native: [$libs]"
+                if [ -z "$libs" ] || echo "$libs" | grep -q x86_64; then echo "$PKG $vc" > "$OUT/fdroid.txt"; break; fi
+                rm -f apk/app.apk
+              done
+              [ -f apk/app.apk ] || { echo "no usable F-Droid APK"; exit 1; }
+              "$BT/apksigner" verify --print-certs apk/app.apk | grep -i sha-256 | tee -a "$OUT/fdroid.txt" ;;
+            none) ;;
+          esac
+          [ -f apk/app.apk ] && sha256sum apk/app.apk | tee "$OUT/apk.sha256"
+          JAR=$(ls -d "$ANDROID_HOME"/platforms/android-* | sort -V | tail -1)/android.jar
+          keytool -genkeypair -keystore p.jks -storepass android -keypass android -alias p -keyalg RSA -dname CN=probe -validity 3650 >/dev/null
+          printf '<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="org.athenafarm.pa" android:versionCode="1" android:versionName="1"><uses-sdk android:minSdkVersion="21" android:targetSdkVersion="30"/><uses-permission android:name="android.permission.INTERNET"/><application android:label="ProbeA" android:hasCode="false"/></manifest>' > m.xml
+          "$BT/aapt2" link -o u.apk --manifest m.xml -I "$JAR"
+          "$BT/zipalign" -f 4 u.apk a.apk
+          "$BT/apksigner" sign --ks p.jks --ks-pass pass:android --out apk/pa-v1.apk a.apk
+          ls -la apk
+
+      - name: Boot emulator
+        id: boot
+        run: |
+          bash scripts/emu.sh "${{ matrix.api }}" x86_64 google_apis swiftshader_indirect latest 720 "$OUT" && echo "booted=1" >> "$GITHUB_OUTPUT" || echo "booted=0" >> "$GITHUB_OUTPUT"
+
+      - name: Benchmark
+        if: steps.boot.outputs.booted == '1'
+        timeout-minutes: 60
+        run: |
+          APK=""; [ -f apk/app.apk ] && APK="--apk apk/app.apk"
+          python3 -I scripts/battery.py --app ${{ matrix.app }} $APK --mode ${{ matrix.mode }} --build ${{ matrix.tag }} \
+            --probe-dir apk --out "$OUT" --idle-min ${{ inputs.idle_min }} --tcp-secs ${{ inputs.tcp_secs }} \
+            --dns-count ${{ inputs.dns_count }}
+
+      - name: Stop emulator
+        if: always()
+        run: |
+          cp "$RUNNER_TEMP/benchsrv.log" "$OUT/" 2>/dev/null || true
+          adb emu kill >/dev/null 2>&1 || true
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: battery-${{ matrix.id }}
+          path: out/
+          if-no-files-found: warn
+
+  merge:
+    needs: bench
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: battery-*
+          path: all
+      - name: Merge results
+        run: |
+          mkdir -p merged
+          python3 -I scripts/benchmerge.py all > merged/battery-table.md
+          cat merged/battery-table.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: battery-table
+          path: merged/

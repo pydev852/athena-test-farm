@@ -155,13 +155,21 @@ static void serve(int c, int seq) {
     _exit(0);
 }
 
+static void reap(int sig) {
+    (void) sig; int e = errno, st;
+    while (waitpid(-1, &st, WNOHANG) > 0) {}
+    errno = e;
+}
+
 static int daemon_main(void) {
     struct sockaddr_un a; socklen_t al = addr(&a);
     int s = socket(AF_UNIX, SOCK_STREAM, 0);
     if (s < 0 || bind(s, (struct sockaddr *) &a, al) < 0 || listen(s, 64) < 0) { perror("farmsu: bind"); return 1; }
     if (fork()) return 0;  // background; the parent returns to the harness
     setsid(); signal(SIGHUP, SIG_IGN); signal(SIGPIPE, SIG_IGN);
-    struct sigaction sa = {0}; sa.sa_handler = SIG_DFL; sa.sa_flags = SA_NOCLDWAIT; sigaction(SIGCHLD, &sa, NULL);
+    // sessions are reaped with waitpid (not SA_NOCLDWAIT), so their CPU time adds up in the daemon's cutime/cstime
+    // (the battery benchmark reads it as the CPU of the app's su shells)
+    struct sigaction sa = {0}; sa.sa_handler = reap; sa.sa_flags = SA_RESTART; sigaction(SIGCHLD, &sa, NULL);
     int nul = open("/dev/null", O_RDWR); dup2(nul, 0); dup2(nul, 1); dup2(nul, 2);
     slog("DAEMON pid=%d", getpid());
     for (int seq = 1;; seq++) {
