@@ -2044,10 +2044,34 @@ def gone_checks(why, g):
     got = resolve("pa", name)[0]
     check(f"after-{why}", f"after {why}: the hosts-listed name resolves again", got and got not in BLOCKED, f"{name} -> {got}",
           expect="a real address, not 0.0.0.0")
+    if not got or got in BLOCKED:
+        hosts_diag(why, name)
     lines = watch_log()
     INFO.setdefault("watch_log", []).extend(l[-200:] for l in lines[-6:])
     check(f"after-{why}", f"after {why}: the watcher logged its clean-up", any("gone" in l for l in lines), str(lines[-4:])[:300],
           expect="AthenaWatch: ... gone, removing its rules")
+
+
+def hosts_diag(why, name):
+    """a listed name still blocked after the clean-up: where the old hosts file is still seen, and for how long"""
+    netd = adb("pidof netd").split()
+    netd = netd[0] if netd else "1"
+    d = {"netd_mounts": root(f"grep -F ' /system/etc/hosts ' /proc/{netd}/mountinfo"),
+         "init_mounts": root("grep -F ' /system/etc/hosts ' /proc/1/mountinfo"),
+         "shell_mounts": root("grep -F ' /system/etc/hosts ' /proc/self/mountinfo"),
+         "netd_hosts": root(f"grep -c . /proc/{netd}/root/system/etc/hosts; grep -m2 {name} /proc/{netd}/root/system/etc/hosts"),
+         "shell_hosts": root(f"grep -c . /system/etc/hosts; grep -m2 {name} /system/etc/hosts"),
+         "ping": resolve("pa", name)[1]}
+    here = os.path.dirname(os.path.abspath(__file__))
+    if os.path.exists(os.path.join(here, "gai")):
+        adbx(["push", os.path.join(here, "gai"), f"{D}/gai"], 60); adb(f"chmod 755 {D}/gai")
+        d["gai"] = gai(name)
+    for wait in (30, 60):
+        time.sleep(wait)
+        d[f"ping_after_{wait}s_more"] = resolve("pa", name)[0]
+    d["gai_end"] = gai(name) if "gai" in d else None
+    INFO.setdefault("hosts_diag", []).append({"why": why, **d})
+    log(f"HOSTS DIAG ({why}): {json.dumps(d)[:2500]}")
 
 
 def sc_uninstall(ksu=False):
