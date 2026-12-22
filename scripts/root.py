@@ -1743,7 +1743,11 @@ def sc_modeswitch():
     clean_check(r, "VPN after a root stop", rows=True)
     # VPN -> Shizuku
     stop_fw("VPN -> Shizuku"); time.sleep(8)
-    if A.shizuku_apk and sz_start("modeswitch"):
+    # Athena's Shizuku mode needs Android 13+ (it says "Shizuku mode needs Android 13 or newer" below that)
+    if int(INFO["device"].get("sdk") or 0) < 33:
+        INFO["shizuku_skipped"] = f"API {INFO['device'].get('sdk')}: Athena's Shizuku mode needs Android 13+"
+        log(f"SHIZUKU leg skipped: {INFO['shizuku_skipped']}")
+    elif A.shizuku_apk and sz_start("modeswitch"):
         ds_set({"useRootMode": None, "useShizukuMode": True})
         ok = start_mode("shizuku", "Shizuku after VPN")
         time.sleep(10)
