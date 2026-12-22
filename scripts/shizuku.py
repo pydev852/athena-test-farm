@@ -57,7 +57,7 @@ PROBES = {"pa": "ProbeA", "pw": "ProbeW", "pc": "ProbeC", "pb": "ProbeB", "pu": 
 M50 = [f"m{i:02d}" for i in range(1, 51)]  # bulk
 # probes installed at setup besides pa/pw/pc/pb/pu, per scenario
 SC_EXTRA = {"bulk": M50, "reinstall": [], "sharedchain": ["po"], "upgrade": ["pn"], "shizukudeath": ["pn"],
-            "softreboot": ["pn"], "profile": [], "bindfail": [], "pdns": [], "pdnsrm": []}
+            "softreboot": ["pn"], "profile": [], "bindfail": [], "pdns": [], "pdnsrm": [], "pdnspreset": []}
 # Home status line of the reconcile fix (Athena shizuku-reconcile strings.xml home_shizuku_*), plus generic words
 STATUS_RE = (r"enforced|unverified|failed|partial|applying rules|start shizuku|shizuku stopped|could not be blocked|"
              r"did not start|not responding|waiting for shizuku|stopping|allow athena in shizuku|needs android 1[3-9]|"
@@ -2406,6 +2406,54 @@ def sc_pdnsrm():
     INFO.setdefault("pdns", []).append({"tag": "3-uninstalled", "mode": m, "spec": sp})
 
 
+def tap_text(nodes, t, tag):
+    n, _ = find(nodes, [t])
+    if not n:
+        # scroll down once and look again
+        W, H = screen(); adb(f"input swipe {W // 2} {H * 3 // 4} {W // 2} {H // 3} 300"); time.sleep(1.5)
+        nodes = uidump(tag); n, _ = find(nodes, [t])
+    if n:
+        tapn(n, f"switch {t}")
+    else:
+        log(f"TAP {t}: not found in {texts(nodes)[:30]}")
+    return n is not None
+
+
+def sc_pdnspreset():
+    """Build with PRESETS_ENABLED (test only): the Filtering switches pick the preset hostname"""
+    dex = os.path.join(os.path.dirname(os.path.abspath(__file__)), "dq.dex")
+    log(f"push dq.dex: {adbx(['push', dex, f'{D}/dq.dex'], 60)}")
+    adb("settings delete global private_dns_mode; settings delete global private_dns_specifier")
+    ds_set({"privateDnsCategories": "AD_PROTECTION"})
+    start_shizuku_mode("preset-1")
+    ok, dt = wait_pdns(lambda m, sp: m == "hostname" and sp == "dns.adguard-dns.com", 60, "Ad Protection -> AdGuard DNS")
+    check("1-ads", "Ad Protection picks dns.adguard-dns.com", ok, f"{pdns_get()}", expect="hostname/dns.adguard-dns.com")
+    w = dq(f"wait {AD} 0.0.0.0 20000")
+    check("1-ads", "an ad name is blocked", bool(w) and "matched" in w[-1], (w or ["none"])[-1][:200], expect="0.0.0.0")
+    nodes = open_filtering("p1-ads")
+    tap_text(nodes, "Adult Content", "p2")
+    ok, dt = wait_pdns(lambda m, sp: m == "hostname" and sp == "family.adguard-dns.com", 40, "Ad + Adult -> AdGuard Family")
+    check("2-adult", "Ad + Adult picks family.adguard-dns.com", ok, f"{pdns_get()}", expect="hostname/family.adguard-dns.com")
+    nodes = open_filtering("p2-adult")
+    tap_text(nodes, "Ad Protection", "p3")
+    time.sleep(3)
+    nodes = open_filtering("p3")
+    tap_text(nodes, "Adult Content", "p3b")
+    ok, dt = wait_pdns(lambda m, sp: m == "null" and sp == "null", 40, "no switch on -> previous Private DNS")
+    check("3-none", "no switch on puts the previous Private DNS back", ok, f"{pdns_get()}", expect="null/null")
+    nodes = open_filtering("p3-none")
+    tap_text(nodes, "Malware Protection", "p4")
+    ok, dt = wait_pdns(lambda m, sp: m == "hostname" and sp == "dns.quad9.net", 40, "Malware only -> Quad9")
+    check("4-malware", "Malware only picks dns.quad9.net", ok, f"{pdns_get()}", expect="hostname/dns.quad9.net")
+    r = resolve(OKH)
+    check("4-malware", "a normal name resolves", resolves_real(r), r[:120], expect="real address")
+    open_filtering("p4-malware")
+    adb("input keyevent KEYCODE_HOME")
+    stop_fw("preset-5")
+    ok, dt = wait_pdns(lambda m, sp: m == "null" and sp == "null", 30, "restored at stop")
+    check("5-stop", "stop restores the previous Private DNS", ok, f"{pdns_get()}", expect="null/null")
+
+
 try:
     if A.scenario == "imageinfo":
         sc_imageinfo(); sys.exit(0)
@@ -2413,7 +2461,7 @@ try:
     {"basic": sc_basic, "bg": sc_bg, "reboot": sc_reboot, "rebootv": sc_rebootv, "killsz": sc_killsz, "bug1": sc_bug1,
      "softreboot": sc_softreboot, "bulk": sc_bulk, "reinstall": sc_reinstall, "profile": sc_profile,
      "sharedchain": sc_sharedchain, "upgrade": sc_upgrade, "shizukudeath": sc_shizukudeath,
-     "bindfail": sc_bindfail, "pdns": sc_pdns, "pdnsrm": sc_pdnsrm}[A.scenario]()
+     "bindfail": sc_bindfail, "pdns": sc_pdns, "pdnsrm": sc_pdnsrm, "pdnspreset": sc_pdnspreset}[A.scenario]()
     if A.scenario != "pdnsrm":
         INFO["datastore_end"] = ds_decode(ds_read())
     save_logcat("end")
