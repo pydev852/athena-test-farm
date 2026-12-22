@@ -1,0 +1,92 @@
+name: deadcode
+
+# Dead-code cleanup of Athena (Kin69/Athena local branch dead-code) against its base hosts-multiname c1af948
+# (scripts/deadcode.py): a used install of the base updated with adb install -r to the build under test (the control
+# job updates the base to itself), settings kept and the removed keys deleted, custom domains kept, the exact bytes of
+# the answers to queries for blocked names (UDP, TCP, EDNS/DO, BADVERS, FORMERR, cookie, ECS), a Wi-Fi flap.
+
+on:
+  workflow_dispatch:
+    inputs:
+      configs:
+        description: 'JSON list of "label|old_tag|new_tag|api"'
+        default: '["control|hostsmn-c1af948-rel|hostsmn-c1af948-rel|36", "new|hostsmn-c1af948-rel|deadcode-5341240-rel|36"]'
+      max_parallel:
+        description: "Maximum emulator jobs at once"
+        default: "6"
+
+permissions:
+  contents: read
+
+jobs:
+  setup:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.m.outputs.matrix }}
+    steps:
+      - id: m
+        env:
+          CFGS: ${{ inputs.configs }}
+        run: |
+          python3 - <<'EOF' >> "$GITHUB_OUTPUT"
+          import json, os
+          inc = []
+          for c in json.loads(os.environ["CFGS"]):
+              label, old, new, api = c.split("|")
+              inc.append({"label": label, "old": old, "new": new, "api": api, "id": f"{label}-api{api}"})
+          print("matrix=" + json.dumps({"include": inc}))
+          EOF
+          cat "$GITHUB_OUTPUT"
+
+  deadcode:
+    needs: setup
+    name: ${{ matrix.id }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      max-parallel: ${{ fromJSON(inputs.max_parallel) }}
+      matrix: ${{ fromJSON(needs.setup.outputs.matrix) }}
+    env:
+      OUT: out/${{ matrix.id }}
+      FARM_API: ${{ matrix.api }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+
+      - name: APKs and dnsraw
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gcc -O2 -static -o scripts/dnsraw scripts/dnsraw.c
+          mkdir -p apk/o apk/n "$OUT"
+          gh release download "${{ matrix.old }}" -R "$GITHUB_REPOSITORY" -p '*.apk' -D apk/o
+          gh release download "${{ matrix.new }}" -R "$GITHUB_REPOSITORY" -p '*.apk' -D apk/n
+          mv apk/o/*.apk apk/old.apk; mv apk/n/*.apk apk/new.apk
+          sha256sum apk/*.apk | tee "$OUT/apk.sha256"
+
+      - name: Boot emulator
+        id: boot
+        run: |
+          bash scripts/emu.sh "${{ matrix.api }}" x86_64 google_apis swiftshader_indirect latest 720 "$OUT" && echo "booted=1" >> "$GITHUB_OUTPUT" || echo "booted=0" >> "$GITHUB_OUTPUT"
+
+      - name: Dead-code test
+        if: steps.boot.outputs.booted == '1'
+        timeout-minutes: 30
+        run: python3 -I scripts/deadcode.py --old-apk apk/old.apk --new-apk apk/new.apk --build "${{ matrix.label }}" --out "$OUT"
+
+      - name: Stop emulator
+        if: always()
+        run: adb emu kill >/dev/null 2>&1 || true
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: deadcode-${{ matrix.id }}
+          path: out/
