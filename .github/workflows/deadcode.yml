@@ -4,16 +4,12 @@ name: deadcode
 # (scripts/deadcode.py): a used install of the base updated with adb install -r to the build under test (the control
 # job updates the base to itself), settings kept and the removed keys deleted, custom domains kept, the exact bytes of
 # the answers to queries for blocked names (UDP, TCP, EDNS/DO, BADVERS, FORMERR, cookie, ECS), a Wi-Fi flap.
+# Runs on a push of data/deadcode/run.json to this branch.
 
 on:
-  workflow_dispatch:
-    inputs:
-      configs:
-        description: 'JSON list of "label|old_tag|new_tag|api"'
-        default: '["control|hostsmn-c1af948-rel|hostsmn-c1af948-rel|36", "new|hostsmn-c1af948-rel|deadcode-5341240-rel|36"]'
-      max_parallel:
-        description: "Maximum emulator jobs at once"
-        default: "6"
+  push:
+    branches: [dead-code]
+    paths: [data/deadcode/run.json]
 
 permissions:
   contents: read
@@ -23,18 +19,20 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       matrix: ${{ steps.m.outputs.matrix }}
+      max_parallel: ${{ steps.m.outputs.max_parallel }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - id: m
-        env:
-          CFGS: ${{ inputs.configs }}
         run: |
           python3 - <<'EOF' >> "$GITHUB_OUTPUT"
           import json, os
           inc = []
-          for c in json.loads(os.environ["CFGS"]):
+          run = json.load(open("data/deadcode/run.json"))
+          for c in run["configs"]:
               label, old, new, api = c.split("|")
               inc.append({"label": label, "old": old, "new": new, "api": api, "id": f"{label}-api{api}"})
           print("matrix=" + json.dumps({"include": inc}))
+          print("max_parallel=" + str(run.get("max_parallel", 6)))
           EOF
           cat "$GITHUB_OUTPUT"
 
@@ -45,7 +43,7 @@ jobs:
     timeout-minutes: 45
     strategy:
       fail-fast: false
-      max-parallel: ${{ fromJSON(inputs.max_parallel) }}
+      max-parallel: ${{ fromJSON(needs.setup.outputs.max_parallel) }}
       matrix: ${{ fromJSON(needs.setup.outputs.matrix) }}
     env:
       OUT: out/${{ matrix.id }}

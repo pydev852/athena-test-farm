@@ -1,0 +1,3 @@
+{"configs": ["control|hostsmn-c1af948-rel|hostsmn-c1af948-rel|36", "new|hostsmn-c1af948-rel|deadcode-5341240-rel|36",
+             "control|hostsmn-c1af948-rel|hostsmn-c1af948-rel|30", "new|hostsmn-c1af948-rel|deadcode-5341240-rel|30"],
+ "max_parallel": 4, "try": 1}
