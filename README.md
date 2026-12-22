@@ -83,7 +83,8 @@ CPU and wakeup cost of a firewall on an emulator, as a proxy for battery (relati
 unplugged: CPU seconds of the app's processes (in root mode also its farmsu shells), context switches, AlarmManager
 wakeups and batterystats. Apps: Athena releases (VPN or root mode), NetGuard / RethinkDNS from f-droid.org, or none.
 
-```sh
-gh workflow run battery.yml -R pydev852/athena-test-farm -r battery-bench \
-  -f configs='["athena|old180-dbgkey-rel|36|vpn", "netguardf|fdroid|36|vpn", "none|-|36|none"]' -f idle_min=15
+Runs on a push of `data/battery/run.json` to the `battery-bench` branch:
+
+```json
+{"configs": ["athena|old180-dbgkey-rel|36|vpn", "netguardf|fdroid|36|vpn", "none|-|36|none"], "idle_min": 15}
 ```

@@ -7,23 +7,13 @@ name: battery
 # (f-droid.org, fetched on the runner), or none (the load alone).
 
 on:
-  workflow_dispatch:
-    inputs:
-      configs:
-        description: 'JSON list of "app|tag|api|mode" (+ optional "|rep"); app athena|netguard|netguardf|rethink|none, tag = release tag or "fdroid" or "-", mode vpn|root|none'
-        default: '["athena|old180-dbgkey-rel|36|vpn"]'
-      idle_min:
-        description: "Idle minutes with the screen off"
-        default: "15"
-      tcp_secs:
-        description: "Seconds per TCP direction"
-        default: "20"
-      dns_count:
-        description: "DNS queries per DNS step"
-        default: "3000"
-      max_parallel:
-        description: "Maximum emulator jobs at once"
-        default: "12"
+  push:
+    branches: [battery-bench]
+    paths: [data/battery/run.json]
+
+# data/battery/run.json: {"configs": ["app|tag|api|mode[|rep]", ...], "idle_min": 15, "tcp_secs": 20, "dns_count": 3000,
+# "max_parallel": 12}; app athena|netguard|netguardf|rethink|none, tag = release tag ("fdroid" / "-" for the others),
+# mode vpn|root|none.
 
 permissions:
   contents: read
@@ -33,15 +23,16 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       matrix: ${{ steps.m.outputs.matrix }}
+      cfg: ${{ steps.m.outputs.cfg }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - id: m
-        env:
-          CFGS: ${{ inputs.configs }}
         run: |
           python3 - <<'EOF' >> "$GITHUB_OUTPUT"
-          import json, os
+          import json
+          j = json.load(open("data/battery/run.json"))
           inc = []
-          for c in json.loads(os.environ["CFGS"]):
+          for c in j["configs"]:
               p = c.split("|")
               app, tag, api, mode = p[:4]
               rep = p[4] if len(p) > 4 else ""
@@ -49,7 +40,10 @@ jobs:
               inc.append({"app": app, "tag": tag, "api": api, "mode": mode,
                           "id": f"{short}-api{api}-{mode}" + (f"-{rep}" if rep else "")})
           assert 0 < len(inc) <= 256, len(inc)
+          cfg = {"idle_min": j.get("idle_min", 15), "tcp_secs": j.get("tcp_secs", 20), "dns_count": j.get("dns_count", 3000),
+                 "max_parallel": j.get("max_parallel", 12)}
           print("matrix=" + json.dumps({"include": inc}))
+          print("cfg=" + json.dumps(cfg))
           EOF
           cat "$GITHUB_OUTPUT"
 
@@ -60,7 +54,7 @@ jobs:
     timeout-minutes: 75
     strategy:
       fail-fast: false
-      max-parallel: ${{ fromJSON(inputs.max_parallel) }}
+      max-parallel: ${{ fromJSON(needs.setup.outputs.cfg).max_parallel }}
       matrix: ${{ fromJSON(needs.setup.outputs.matrix) }}
     env:
       OUT: out/${{ matrix.id }}
@@ -123,7 +117,7 @@ jobs:
           EOF
               for vc in $(cat apk/vcs.txt); do
                 curl -fsSL -o apk/app.apk "https://f-droid.org/repo/${PKG}_${vc}.apk" || continue
-                libs=$(unzip -l apk/app.apk | grep -oE 'lib/[^/]+/' | sort -u | tr '\n' ' ')
+                libs=$(unzip -l apk/app.apk | grep -oE 'lib/[^/]+/' | sort -u | tr '\n' ' ' || true)
                 echo "$PKG $vc native: [$libs]"
                 if [ -z "$libs" ] || echo "$libs" | grep -q x86_64; then echo "$PKG $vc" > "$OUT/fdroid.txt"; break; fi
                 rm -f apk/app.apk
@@ -152,8 +146,8 @@ jobs:
         run: |
           APK=""; [ -f apk/app.apk ] && APK="--apk apk/app.apk"
           python3 -I scripts/battery.py --app ${{ matrix.app }} $APK --mode ${{ matrix.mode }} --build ${{ matrix.tag }} \
-            --probe-dir apk --out "$OUT" --idle-min ${{ inputs.idle_min }} --tcp-secs ${{ inputs.tcp_secs }} \
-            --dns-count ${{ inputs.dns_count }}
+            --probe-dir apk --out "$OUT" --idle-min ${{ fromJSON(needs.setup.outputs.cfg).idle_min }} --tcp-secs ${{ fromJSON(needs.setup.outputs.cfg).tcp_secs }} \
+            --dns-count ${{ fromJSON(needs.setup.outputs.cfg).dns_count }}
 
       - name: Stop emulator
         if: always()
