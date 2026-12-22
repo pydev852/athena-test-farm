@@ -2342,6 +2342,11 @@ def sc_dnsfilter():
         check("paths", f"resolver uids, server over {'IPv4' if fam == 'v4' else 'IPv6'}: a blocked subdomain is answered here, an unlisted name goes on to the server",
               ok, json.dumps({k: {x: y.get("raw", "")[-70:] for x, y in v.items()} for k, v in paths.items() if k.endswith(fam)})[:600],
               expect="blocked: answer rcode 0 no records; unlisted: no answer (sent to the dummy server)")
+    # Tethering's DNS uid (1052) asks for the hotspot's clients: left alone
+    t4 = dnsa("1052", "198.51.100.53", "pagead2.googlesyndication.com")
+    INFO["df_tether"] = t4
+    check("paths", "tethering's DNS uid (1052, the hotspot's clients) is not filtered", not t4.get("answered"), t4.get("raw", "")[-90:],
+          expect="no answer (the query went on to the dummy server)")
     # Private DNS opportunistic (the default)
     adb("settings put global private_dns_mode opportunistic"); time.sleep(8)
     time.sleep(6)  # the filter's negative answers live 5 s in the resolver's cache
