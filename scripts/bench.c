@@ -31,6 +31,7 @@ static struct sockaddr_in sa(const char *ip, int port) {
 }
 
 struct tcparg { const char *ip; int port; int up; double secs; long long bytes; int err; };
+static int last_err;
 
 static void *tcp_one(void *p) {
 	struct tcparg *t = p;
@@ -39,7 +40,7 @@ static void *tcp_one(void *p) {
 	struct timeval tv = {5, 0};
 	setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
 	setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
-	if (connect(fd, (struct sockaddr *)&a, sizeof a) < 0) { t->err = errno; close(fd); return NULL; }
+	if (connect(fd, (struct sockaddr *)&a, sizeof a) < 0) { t->err = last_err = errno; close(fd); return NULL; }
 	char c = t->up ? 'U' : 'D';
 	if (write(fd, &c, 1) != 1) { t->err = errno; close(fd); return NULL; }
 	static char buf[1 << 16];
@@ -65,7 +66,7 @@ static int cmd_tcp(int ac, char **av) {
 	long long tot = 0; int errs = 0;
 	for (int i = 0; i < streams; i++) { pthread_join(th[i], NULL); tot += t[i].bytes; if (t[i].err) errs++; }
 	double el = now() - t0;
-	printf("BYTES=%lld SECS=%.3f MBPS=%.1f STREAMS=%d ERRS=%d\n", tot, el, tot * 8 / el / 1e6, streams, errs);
+	printf("BYTES=%lld SECS=%.3f MBPS=%.1f STREAMS=%d ERRS=%d ERRNO=%d\n", tot, el, tot * 8 / el / 1e6, streams, errs, last_err);
 	return 0;
 }
 
@@ -103,7 +104,7 @@ static int cmd_dns(int ac, char **av) {
 			q[0] = id >> 8; q[1] = id; q[2] = 1; q[3] = 0; q[4] = 0; q[5] = 1; memset(q + 6, 0, 6);
 			int n = 12 + qname(q + 12, name);
 			q[n++] = 0; q[n++] = 1; q[n++] = 0; q[n++] = 1;
-			if (send(fd, q, n, 0) != n) { if (errno == EAGAIN || errno == ENOBUFS) break; errs++; timeouts++; sent++; continue; }
+			if (send(fd, q, n, 0) != n) { if (errno == EAGAIN || errno == ENOBUFS) break; errs++; last_err = errno; timeouts++; sent++; continue; }
 			sent_at[id] = now(); sent++; outst++;
 		}
 		struct pollfd pf = {fd, POLLIN, 0};
@@ -123,8 +124,8 @@ static int cmd_dns(int ac, char **av) {
 		}
 	}
 	double el = now() - t0;
-	printf("SENT=%d ANSWERED=%d TIMEOUTS=%d ERRS=%d SECS=%.3f QPS=%.0f AVG_MS=%.2f\n", sent, answered, timeouts, errs, el,
-	       answered / el, answered ? lat_us / 1000.0 / answered : 0);
+	printf("SENT=%d ANSWERED=%d TIMEOUTS=%d ERRS=%d SECS=%.3f QPS=%.0f AVG_MS=%.2f ERRNO=%d\n", sent, answered, timeouts, errs, el,
+	       answered / el, answered ? lat_us / 1000.0 / answered : 0, last_err);
 	return 0;
 }
 

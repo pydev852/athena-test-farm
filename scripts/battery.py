@@ -196,10 +196,12 @@ def launch():
 
 def vpn_info():
     """(owner uid or '', tun interface, first IPv4 DNS server) of the VPN network, from dumpsys connectivity"""
-    o = adb("dumpsys connectivity 2>/dev/null | grep -E 'NetworkAgentInfo.*VPN'", 30)
-    if not o.strip():
+    o = adb("dumpsys connectivity 2>/dev/null | grep -E '^  NetworkAgentInfo'", 30)
+    # every non-VPN network carries NOT_VPN: the VPN is the one whose transports include VPN
+    ls = [l for l in o.splitlines() if re.search(r"nc\{\[ Transports: [A-Z|]*\bVPN\b", l)]
+    if not ls:
         return None
-    l = o.splitlines()[0]
+    l = ls[0]
     own = re.search(r"OwnerUid: (\d+)", l)
     ifn = re.search(r"InterfaceName: (\S+)", l)
     dns = re.search(r"DnsAddresses: \[([^\]]*)\]", l)
@@ -212,8 +214,13 @@ def vpn_ours():
     return bool(v) and (v["owner"] == str(UID) or (not v["owner"] and v["iface"].startswith("tun")))
 
 
+def vpn_dump(tag):
+    dump(f"connectivity-{tag}.txt", adb("dumpsys connectivity 2>/dev/null | grep -E '^  NetworkAgentInfo'", 30))
+
+
 def wifi_dns():
-    o = adb("dumpsys connectivity 2>/dev/null | grep -E 'NetworkAgentInfo.*WIFI' | head -1", 30)
+    o = "\n".join(l for l in adb("dumpsys connectivity 2>/dev/null | grep -E '^  NetworkAgentInfo'", 30).splitlines()
+                  if re.search(r"nc\{\[ Transports: WIFI ", l))
     m = re.search(r"DnsAddresses: \[([^\]]*)\]", o)
     v4 = [a.strip().lstrip("/") for a in (m.group(1).split(",") if m else []) if re.match(r"^\s*/?\d+\.\d+\.\d+\.\d+\s*$", a)]
     return v4[0] if v4 else "10.0.2.3"
@@ -355,6 +362,8 @@ def start_generic():
         log(f"UI {i} on={on} focus={f[-80:]} texts={tx[:24]}")
         if handle_common(nodes, f):
             time.sleep(2.5); continue
+        if PKG not in f and "com.android.settings" in f:
+            adb("input keyevent KEYCODE_BACK"); log("BACK from settings"); time.sleep(2); continue
         if PKG not in f:
             n, t = find(nodes, ["OK", "Allow", "Got it"])
             if n and "com.android" not in f:
@@ -362,7 +371,7 @@ def start_generic():
             if not on:
                 launch()
             time.sleep(2); continue
-        n, t = find(nodes, ["I agree", "Agree", "Got it", "OK", "Continue", "Next", "NEXT", "Skip", "SKIP", "Done",
+        n, t = find(nodes, ["I agree", "Agree", "Got it", "OK", "Continue", "Next", "NEXT", "Finish", "Skip", "SKIP", "Done",
                             "Proceed", "Allow", "Later", "Not now", "Dismiss", "No thanks"], pkg=PKG)
         if n:
             tapn(n, f"{A.app} {t}"); time.sleep(2.5); continue
@@ -402,8 +411,8 @@ def tracked():
     P = ps()
     pids = {p[0]: "app" for p in P if UID and p[2] in (str(UID), uid_name(UID))}
     if A.mode == "root":
-        dm = adb("pgrep -f 'farmsu --daemon' 2>/dev/null | head -1").strip()
-        if dm.isdigit():
+        dm = next((p[0] for p in P if p[3] == "farmsu" and p[1] == "1"), "")  # the daemon (double-forked, parent init)
+        if dm:
             kids = {}
             for p in P:
                 kids.setdefault(p[1], []).append(p[0])
@@ -418,7 +427,7 @@ def tracked():
 
 SNAP = r'''for p in $PIDS; do s=$(cat /proc/$p/stat 2>/dev/null) || continue; v=0; n=0
 for t in /proc/$p/task/*; do a=$(grep -E "^(voluntary|nonvoluntary)_ctxt_switches" $t/status 2>/dev/null | awk '{print $2}' | tr '\n' ' ')
-set -- $a; v=$((v+${1:-0})); n=$((n+${2:-0})); done; echo "P|$p|$v|$n|$s"; done
+set -- $a; echo "T|$p|${t##*/}|${1:-0}|${2:-0}"; done; echo "P|$p|0|0|$s"; done
 head -1 /proc/stat | sed 's/^/S|/'; grep -E '^(ctxt|intr)' /proc/stat | awk '{print "C|"$1"|"$2}'; cat /proc/uptime | sed 's/^/U|/' '''
 
 
@@ -428,10 +437,15 @@ def snap():
     open(os.path.join(OUT, "snap.sh"), "w").write(script)
     adbx(["push", os.path.join(OUT, "snap.sh"), f"{B}/snap.sh"], 30)
     o = adb(f"sh {B}/snap.sh", 60)
-    r = {"procs": {}, "t": time.time()}
+    r = {"procs": {}, "t": time.time(), "threads": {}}
     for l in o.splitlines():
         f = l.split("|", 4)
-        if f[0] == "P" and len(f) == 5:
+        if f[0] == "T" and len(f) == 5:
+            try:
+                r["threads"][f"{f[1]}/{f[2]}"] = (int(f[3]), int(f[4]))
+            except ValueError:
+                pass
+        elif f[0] == "P" and len(f) == 5:
             s = f[4]; rest = s[s.rfind(")") + 2:].split()
             name = s[s.find("(") + 1:s.rfind(")")]
             try:
@@ -448,18 +462,27 @@ def snap():
             r[f[1]] = int(f[2])
         elif f[0] == "U":
             r["uptime"] = float(l[2:].split()[0])
+    r["npids"] = {k: sum(1 for x in pids.values() if x == k) for k in ("app", "su")}
     return r
 
 
 def delta(a, b):
     out = {"app_cpu_s": 0.0, "su_cpu_s": 0.0, "app_vcs": 0, "app_ncs": 0, "su_vcs": 0, "su_ncs": 0, "procs": {}}
     for k, p in b["procs"].items():
-        q = a["procs"].get(k, {"cpu": 0, "vcs": 0, "ncs": 0})
+        q = a["procs"].get(k, {"cpu": 0})
         kind = "su" if p["kind"] == "su" else "app"
         d = p["cpu"] - q["cpu"]
-        out[f"{kind}_cpu_s"] += d; out[f"{kind}_vcs"] += p["vcs"] - q["vcs"]; out[f"{kind}_ncs"] += p["ncs"] - q["ncs"]
-        if d > 0.005 or p["vcs"] - q["vcs"] > 0:
-            out["procs"][f"{p['name']}:{p['pid']}"] = {"cpu_s": round(d, 2), "vcs": p["vcs"] - q["vcs"], "ncs": p["ncs"] - q["ncs"]}
+        # context switches per thread: threads alive at the end (new ones count from 0); threads gone are lost
+        new = k not in a["procs"]
+        vc = nc = 0
+        for t, (v, n) in b["threads"].items():
+            if t.split("/")[0] == p["pid"]:
+                v0, n0 = (0, 0) if new else a["threads"].get(t, (0, 0))
+                vc += max(0, v - v0); nc += max(0, n - n0)
+        out[f"{kind}_cpu_s"] += d; out[f"{kind}_vcs"] += vc; out[f"{kind}_ncs"] += nc
+        if d > 0.005 or vc > 0:
+            out["procs"][f"{p['name']}:{p['pid']}"] = {"cpu_s": round(d, 2), "vcs": vc, "ncs": nc}
+    out["npids"] = b.get("npids")
     gone = [k for k in a["procs"] if k not in b["procs"]]
     if gone:
         out["gone"] = [a["procs"][k]["name"] + ":" + a["procs"][k]["pid"] for k in gone]
@@ -618,6 +641,9 @@ def setup():
     adb(f"chmod 755 {B}/bench")
     o = adbx(["install", "-r", os.path.join(A.probe_dir, "pa-v1.apk")], 120)
     PA = pkg_uid("org.athenafarm.pa")
+    # the load generator, not the app under test: off the background network chain (API 35+ cut the network of apps
+    # without a foreground process unless they are allowlisted), as root.py does for its probes
+    adb("dumpsys deviceidle whitelist +org.athenafarm.pa")
     log(f"probe pa uid {PA}: {o[-60:]}")
     if A.mode == "root" and not su_install():
         save("fail: farmsu"); sys.exit(0)
@@ -631,7 +657,28 @@ def setup():
     INFO["pa_uid"] = PA
     INFO["private_dns"] = adb("settings get global private_dns_mode")
     INFO["wifi_dns"] = wifi_dns()
-    time.sleep(20)  # let the boot-time background work calm down before the first measurement
+    quiet("setup")
+
+
+def quiet(why, budget=300, limit=0.25):
+    """wait until the device's busy CPU share stays under limit for two 10 s windows (boot-time work: dexopt, GMS)"""
+    t0 = time.time(); ok = 0; hist = []
+    a = snap_sys()
+    while time.time() - t0 < budget:
+        time.sleep(10)
+        b = snap_sys()
+        tot = b[0] - a[0]; busy = (tot - (b[1] - a[1])) / tot if tot > 0 else 1
+        hist.append(round(busy, 2)); a = b
+        ok = ok + 1 if busy < limit else 0
+        if ok >= 2:
+            break
+    INFO.setdefault("quiet", {})[why] = {"s": round(time.time() - t0), "busy": hist}
+    log(f"QUIET {why}: {round(time.time() - t0)} s busy {hist}")
+
+
+def snap_sys():
+    v = [int(x) for x in adb("head -1 /proc/stat").split()[1:]]
+    return sum(v[:8]), v[3] + v[4]
 
 
 def su_install():
@@ -669,6 +716,14 @@ def save_logcat(tag):
     INFO["am_kills"] = [l[-200:] for l in keep if PKG and PKG in l and "Killing" in l][:10]
 
 
+def end_dumps():
+    dump("ps-end.txt", adb("ps -A -o PID,PPID,UID,TIME,NAME 2>/dev/null", 60))
+    if A.mode == "root":
+        dump("su.log", adb(f"cat {D}/su.log 2>/dev/null", 60))
+        dump("iptables-end.txt", adb("iptables -w -S; iptables -w -t nat -S; ip6tables -w -S", 60))
+        INFO["farmsu_daemon"] = adb("pgrep -f 'farmsu --daemon'; pidof farmsu")
+
+
 def main():
     setup()
     INFO["calib"] = [kv(adb(f"{B}/bench calib 2000", 30)).get("ITERS") for _ in range(2)]
@@ -677,6 +732,9 @@ def main():
     if PKG:
         if A.app in ("netguard", "netguardf"):
             netguard_prefs()
+        # every app asks for the battery-optimisation exemption at its first start (Athena and Rethink with the system
+        # dialog, NetGuard by sending the user to the settings list); granted up front for all, as a user who accepts
+        INFO["deviceidle_whitelist"] = adb(f"dumpsys deviceidle whitelist +{PKG}")
         t = time.time()
         if A.app == "athena":
             ok = start_athena_root() if A.mode == "root" else start_athena_vpn()
@@ -686,16 +744,19 @@ def main():
         log(f"START {A.app} {A.mode}: ok={ok} {INFO['start']}")
         shot("on")
         adb("input keyevent KEYCODE_HOME")
+        vpn_dump("start")
         if not ok:
-            save_logcat("end"); save("fail: start"); return
-        time.sleep(30)
+            end_dumps(); save_logcat("end"); save("fail: start"); return
+        quiet("started", budget=180)
         if A.app in ("netguard", "netguardf"):
             dump("netguard-prefs-after.xml", root(f"cat {NG_PREFS}"))
     INFO["steps"]["on"] = load("on")
-    time.sleep(30)
+    quiet("before idle", budget=120)
     idle()
     if A.mode == "vpn" and PKG:
         INFO["vpn_after_idle"] = vpn_ours()
+        vpn_dump("end")
+    end_dumps()
     save_logcat("end")
     save("ok")
 
