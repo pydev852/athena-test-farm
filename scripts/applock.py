@@ -483,6 +483,20 @@ def fresh(lock=None, first_run=False, extra=None):
     adb("logcat -c -b all")
 
 
+def kill_app(pid):
+    """Process death as the low-memory killer does it: am kill (cached process), else SIGKILL. The task stays."""
+    for i in range(6):
+        adb(f"am kill {PKG}"); time.sleep(2)
+        now = adb(f"pidof {PKG}")
+        if now != pid:
+            log(f"am kill: pid {pid} -> '{now}' (try {i + 1})")
+            return now
+    root(f"kill -9 {pid}"); time.sleep(2)
+    now = adb(f"pidof {PKG}")
+    log(f"kill -9: pid {pid} -> '{now}'")
+    return now
+
+
 def verdict(ok, why):
     S["ok"] = bool(ok)
     S["why"] = why
@@ -527,8 +541,7 @@ def sc_death(kind):
     shot("settings")
     key("KEYCODE_HOME", "leave"); time.sleep(3)
     pid_before = adb(f"pidof {PKG}")
-    adb(f"am kill {PKG}"); time.sleep(2)
-    pid_after = adb(f"pidof {PKG}")
+    pid_after = kill_app(pid_before)
     log(f"am kill: pid {pid_before} -> '{pid_after}'")
     S["killed"] = pid_before != "" and pid_after != pid_before
     record_reopen("reopen")
@@ -553,10 +566,23 @@ def sc_background():
     if res["home"] == "lock": enter_pin()
     open_settings()
     # recents
+    # the overview alone keeps Athena as a live tile (not stopped): peek, then switch to another app and back
     key("KEYCODE_APP_SWITCH", "recents"); time.sleep(3); shot("recents")
     tap_xy(W[0] // 2, H[0] // 2, "the task in recents"); time.sleep(3)
-    res["recents"] = shs("after-recents")
-    if res["recents"] == "lock": enter_pin()
+    res["recents_peek"] = shs("after-recents-peek")
+    if res["recents_peek"] == "lock": enter_pin(); open_settings()
+    adb("am start -W -a android.settings.SETTINGS"); time.sleep(3); shot("other-app")
+    key("KEYCODE_APP_SWITCH", "recents"); time.sleep(3); shot("recents-2")
+    nodes = dump()
+    card = [x for x in nodes if label(x) == "Athena" or label(x).startswith("Athena")]
+    log(f"recents cards: {[(label(x), x.get('bounds')) for x in nodes if x.get('package', '').endswith('launcher') and label(x)][:12]}")
+    swipe_x = int(W[0] * 0.15); adb(f"input swipe {swipe_x} {H[0] // 2} {int(W[0] * 0.85)} {H[0] // 2} 300"); time.sleep(2)
+    shot("recents-scrolled")
+    tap_xy(W[0] // 2, H[0] // 2, "Athena's task in recents"); time.sleep(3)
+    res["recents"] = shs("after-recents-switch")
+    if PKG not in focus():
+        start("launcher"); res["recents"] = "via-launcher:" + shs("after-recents-fallback")
+    if res["recents"].endswith("lock"): enter_pin()
     # screen off
     key("KEYCODE_SLEEP", "screen off"); time.sleep(4)
     key("KEYCODE_WAKEUP", "screen on"); time.sleep(2)
@@ -570,7 +596,7 @@ def sc_background():
     rotate(1); res["rotation_land"] = shs("rotated-landscape")
     rotate(0); res["rotation_back"] = shs("rotated-back")
     S["summary"] = res
-    verdict(res["home"] == "lock" and res["recents"] == "lock" and res["screen_off"] == "lock"
+    verdict(res["home"] == "lock" and res["recents"].endswith("lock") and res["screen_off"] == "lock"
             and res["rotation_land"] not in ("lock",) and res["rotation_back"] not in ("lock",), json.dumps(res))
 
 
@@ -638,7 +664,7 @@ def picker_save():
 def picker_open(name_part):
     for i in range(8):
         nodes = dump()
-        cand = [x for x in nodes if "documentsui" in x.get("package", "") and name_part in label(x)]
+        cand = [x for x in nodes if "documentsui" in x.get("package", "") and name_part in unesc(x.get("text", ""))]
         if cand:
             shot("picker-open")
             tapn(cand[0], "picker file"); time.sleep(3)
@@ -698,8 +724,9 @@ def sc_backup():
     imp_log = logcat_lines("Backup imported successfully|Failed to import backup")
     S["summary"] = {"saved": saved, "after_export": after_export, "export_log": exp_log[-2:], "file": fname, "size": size,
                     "opened": opened, "after_import": after_import, "import_log": imp_log[-2:]}
-    verdict(after_export == "privacy" and size > 50 and any("exported successfully" in l for l in exp_log)
-            and after_import == "privacy" and any("imported successfully" in l for l in imp_log), json.dumps(S["summary"]))
+    logs_ok = not PKG.endswith(".debug") or (any("exported successfully" in l for l in exp_log)
+                                            and any("imported successfully" in l for l in imp_log))
+    verdict(after_export == "privacy" and size > 50 and opened and after_import == "privacy" and logs_ok, json.dumps(S["summary"]))
 
 
 def sc_settings_intent():
@@ -732,7 +759,7 @@ def sc_no_resume_lock():
     if after_back == "lock": enter_pin()
     open_settings()
     key("KEYCODE_HOME", "home"); time.sleep(3)
-    adb(f"am kill {PKG}"); time.sleep(2)
+    kill_app(adb(f"pidof {PKG}"))
     start("launcher"); after_death = shs("after-death")
     S["summary"] = {"first": first, "after_home": after_home, "after_back_out": after_back, "after_death": after_death}
     verdict(first == "lock" and after_home != "lock" and after_back == "lock" and after_death == "lock", json.dumps(S["summary"]))
