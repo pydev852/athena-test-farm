@@ -2231,6 +2231,16 @@ def open_filtering(tag):
     return nodes
 
 
+def leave_settings():
+    """Filtering -> Settings -> Home of Athena, then the launcher: stop_fw and start_mode tap the shield"""
+    for i in range(3):
+        nodes = uidump("leave")
+        if PKG not in focus() or shield_node(nodes) and not any((n.get("text") or "") in ("Filtering", "Private DNS") for n in nodes):
+            break
+        adb("input keyevent KEYCODE_BACK"); time.sleep(1.5)
+    adb("input keyevent KEYCODE_HOME"); time.sleep(1)
+
+
 def pdns_permission():
     o = adb(f"dumpsys package {PKG} | grep -m2 'WRITE_SECURE_SETTINGS'")
     return "granted=true" in o, o.strip()[:160]
@@ -2242,6 +2252,8 @@ def sc_pdns():
     adb("settings delete global private_dns_mode; settings delete global private_dns_specifier")
     b = pdns_snap("0-baseline")
     check("0-baseline", "an ad name resolves before filtering", resolves_real(b["ad"]), b["ad"], expect="real address")
+    # adb install -g grants it: take it back, Athena must get it through Shizuku
+    adb(f"pm revoke {PKG} android.permission.WRITE_SECURE_SETTINGS")
     perm0 = pdns_permission()
     check("0-baseline", "WRITE_SECURE_SETTINGS not granted before Shizuku mode", not perm0[0], perm0[1], expect="not granted")
 
@@ -2260,7 +2272,7 @@ def sc_pdns():
     check("1-start", "Athena reports the filter active (validated)", st is not None, str(st)[-160:], expect="Active")
     pdns_snap("1-active")
     open_filtering("1-active")
-    adb("input keyevent KEYCODE_HOME")
+    leave_settings()
 
     # 2: stop -> the user's previous Private DNS (none) comes back
     stop_fw("pdns-2")
@@ -2286,7 +2298,7 @@ def sc_pdns():
     ok, dt = wait_pdns(lambda m, sp: m == "hostname" and sp == PDNS_HOST, 40, "replaced after the tap")
     check("3-own", "the action replaces it with Athena's hostname", ok, f"after {dt} s {pdns_get()}", expect="hostname/" + PDNS_HOST)
     open_filtering("3-replaced")
-    adb("input keyevent KEYCODE_HOME")
+    leave_settings()
     stop_fw("pdns-3")
     ok, dt = wait_pdns(lambda m, sp: m == "hostname" and sp == OWN_HOST, 30, "the user's own Private DNS restored")
     check("3-own", "stop restores the user's own Private DNS", ok, f"after {dt} s {pdns_get()}", expect="hostname/" + OWN_HOST)
@@ -2302,7 +2314,7 @@ def sc_pdns():
     st = wait_log(r"state .* -> Paused", 20)
     check("4-bogus", "Athena reports the filter paused", st is not None, str(st)[-160:], expect="Paused")
     open_filtering("4-paused")
-    adb("input keyevent KEYCODE_HOME")
+    leave_settings()
     stop_fw("pdns-4")
     ok, dt = wait_pdns(lambda m, sp: m == "null" and sp == "null", 30, "restored after the unreachable hostname")
     check("4-bogus", "stop restores the previous Private DNS", ok, f"{pdns_get()}", expect="null/null")
@@ -2342,7 +2354,7 @@ def sc_pdns():
     m, sp = pdns_get()
     check("6-user-change", "a change in Android's settings is not reverted", m == "off", f"{m}/{sp}", expect="off")
     open_filtering("6-changed")
-    adb("input keyevent KEYCODE_HOME")
+    leave_settings()
     stop_fw("pdns-6")
     time.sleep(10)
     m, sp = pdns_get()
@@ -2359,7 +2371,7 @@ def sc_pdns():
     r = resolve(OKH)
     check("7-vpn", "DNS works in VPN mode", resolves_real(r), r[:120], expect="real address")
     open_filtering("7-vpn")
-    adb("input keyevent KEYCODE_HOME")
+    leave_settings()
     stop_fw("pdns-7")
     pdns_snap("7-end")
 
@@ -2369,6 +2381,7 @@ def sc_pdnsrm():
     dex = os.path.join(os.path.dirname(os.path.abspath(__file__)), "dq.dex")
     log(f"push dq.dex: {adbx(['push', dex, f'{D}/dq.dex'], 60)}")
     adb(f"settings put global private_dns_specifier {OWN_HOST}; settings put global private_dns_mode opportunistic")
+    adb(f"pm revoke {PKG} android.permission.WRITE_SECURE_SETTINGS")
     ds_set({"privateDnsCustomHost": PDNS_HOST})
     start_shizuku_mode("pdnsrm-1")
     ok, dt = wait_pdns(lambda m, sp: m == "hostname" and sp == PDNS_HOST, 60, "strict Private DNS to the hostname")
@@ -2424,6 +2437,7 @@ def sc_pdnspreset():
     dex = os.path.join(os.path.dirname(os.path.abspath(__file__)), "dq.dex")
     log(f"push dq.dex: {adbx(['push', dex, f'{D}/dq.dex'], 60)}")
     adb("settings delete global private_dns_mode; settings delete global private_dns_specifier")
+    adb(f"pm revoke {PKG} android.permission.WRITE_SECURE_SETTINGS")
     ds_set({"privateDnsCategories": "AD_PROTECTION"})
     start_shizuku_mode("preset-1")
     ok, dt = wait_pdns(lambda m, sp: m == "hostname" and sp == "dns.adguard-dns.com", 60, "Ad Protection -> AdGuard DNS")
@@ -2448,7 +2462,7 @@ def sc_pdnspreset():
     r = resolve(OKH)
     check("4-malware", "a normal name resolves", resolves_real(r), r[:120], expect="real address")
     open_filtering("p4-malware")
-    adb("input keyevent KEYCODE_HOME")
+    leave_settings()
     stop_fw("preset-5")
     ok, dt = wait_pdns(lambda m, sp: m == "null" and sp == "null", 30, "restored at stop")
     check("5-stop", "stop restores the previous Private DNS", ok, f"{pdns_get()}", expect="null/null")
