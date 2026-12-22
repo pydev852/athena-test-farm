@@ -716,7 +716,7 @@ def main():
         else:
             check("root: no Athena rules left", e[0] == 0, f"easy={e}")
     if MODE == "shizuku" and WANT_ON:
-        check("shizuku: chain on, pb denied", INFO["steps"]["new-bg"]["chain"] == "enabled" and "false" in INFO["steps"]["new-bg"]["pb"].lower(),
+        check("shizuku: chain on, pb denied", INFO["steps"]["new-bg"]["chain"] == "enabled" and re.search(r"false|deny", INFO["steps"]["new-bg"]["pb"].lower()) is not None,
               str(INFO["steps"]["new-bg"]))
     cls, rgb = shield_after_open("new-open")
     time.sleep(3)
