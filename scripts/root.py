@@ -2210,7 +2210,7 @@ def dnsa(uid, server, name):
 
 def df_state(tag):
     o = root(f"echo @@r4; iptables -w -t raw -S 2>&1; echo @@r6; ip6tables -w -t raw -S 2>&1; echo @@pid; cat {DF_DIR}/dnsfilter.pid 2>/dev/null; "
-             f"echo @@ps; ps -A -o PID,ARGS 2>/dev/null | grep '[l]ibdnsfilter'; echo @@files; ls {DF_DIR} 2>/dev/null; "
+             f"echo @@ps; ps -A -o PID,ARGS 2>/dev/null | awk '$2 ~ /libdnsfilter[.]so$/'; echo @@files; ls {DF_DIR} 2>/dev/null; "
              f"echo @@queue; cat /proc/net/netfilter/nfnetlink_queue 2>&1; echo @@cg; p=$(cat {DF_DIR}/dnsfilter.pid 2>/dev/null); "
              f"[ -n \"$p\" ] && grep . /proc/$p/cgroup 2>/dev/null | head -3", 60)
     sec = ipt_sections(o)
@@ -2293,6 +2293,9 @@ def sc_dnsfilter():
           expect="addresses for every test name")
     c0 = ctrl(); g0 = gai(c0)
     check("before", "the system resolver works before Athena (harness)", g_open(g0), g_txt(c0, g0), expect="an address")
+    # In the resolver's cache before the start (apps had looked them up): Athena must flush it
+    pre = {n: gai(n) for n in DF_SUB}
+    INFO["df_precached"] = {n: g_txt(n, g) for n, g in pre.items()}
     df_files(DF_LIST, [{"title": "farm-allow-item", "location": "s1.2mdn.net", "state": "ALLOW"}],
              [{"title": "farm-allow-exc", "hostname": "tpc.googlesyndication.com", "state": "ALLOW"}])
     r = first_start()
@@ -2313,8 +2316,9 @@ def sc_dnsfilter():
     INFO["df_resolver"] = {n: g_txt(n, g) for n, g in res.items()}
     check("resolver", "listed names are blocked", all(g_blocked(res[n]) for n in DF_PARENT), "; ".join(g_txt(n, res[n]) for n in DF_PARENT),
           expect="0.0.0.0 (hosts) or no address")
-    check("resolver", "subdomains of listed names are blocked (||x^, as in VPN mode)", all(g_blocked(res[n]) for n in DF_SUB),
-          "; ".join(g_txt(n, res[n]) for n in DF_SUB), expect="no address, at once (the filter's NOERROR/no records answer)")
+    check("resolver", "subdomains of listed names are blocked (||x^, as in VPN mode), also those the resolver had cached",
+          all(g_blocked(res[n]) for n in DF_SUB), "; ".join(g_txt(n, res[n]) for n in DF_SUB) + f"; before: {INFO['df_precached']}"[:300],
+          expect="no address, at once (the filter's NOERROR/no records answer; the resolver's cache flushed at the start)")
     for n, why in DF_ALLOW.items():
         check("resolver", f"not blocked: {why}", g_open(res[n]), g_txt(n, res[n]), expect="its real address")
     c1 = ctrl(); g1 = gai(c1)
