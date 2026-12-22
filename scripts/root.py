@@ -36,6 +36,8 @@ Scenarios
   profile    managed profile user 10 with copies of pa/pb: per-user uids in root mode
   modeswitch root -> VPN -> Shizuku -> root through stop + mode change; root killed while ON then VPN
   sudeny     su revoked: start refused? toggles while ON after revoke; reboot with su revoked
+  logs       Behavior > Logs switched on/off/on while ON: NFLOG rule, libnflog reader and the stored setting each time
+  abp        hosts blocklist in adblock format (||x^): the listed name and its subdomains in root mode
 """
 import argparse, json, os, re, sqlite3, subprocess, sys, time
 
@@ -1810,8 +1812,140 @@ def sc_sudeny():
     adb(f"rm -f {D}/su.deny")
 
 
+# ================= bugs seen on a real rooted phone =================
+def nflog_state(tag):
+    """the Logs setting in root mode: the NFLOG rule in Athena's chain, the libnflog reader, the stored setting"""
+    o = root("iptables -w -S EasyApps 2>/dev/null | grep -c NFLOG; ip6tables -w -S EasyApps 2>/dev/null | grep -c NFLOG; "
+             "ps -A -o PID,ARGS 2>/dev/null | grep libnflog.so | grep -vc grep", 30).split()
+    try:
+        r4, r6, procs = (int(x) for x in o[:3])
+    except ValueError:
+        r4 = r6 = procs = -1
+    st = {"tag": tag, "t": round(time.time() - T0, 1), "nflog_rules": [r4, r6], "reader": procs,
+          "setting": ds_decode(ds_read()).get("logs")}
+    INFO.setdefault("logs_states", []).append(st)
+    log(f"LOGS {st}")
+    return st
+
+
+def open_behavior():
+    """Home -> Settings (gear, or the menu when logs are on) -> Behavior"""
+    open_athena()
+    for i in range(8):
+        nodes = uidump("nav-behavior"); tx = texts(nodes)
+        if any(t.startswith("Logs") for t in tx) and any("Use Root" in t for t in tx):
+            return nodes
+        n, t = find(nodes, ["Behavior"])
+        if n:
+            tapn(n, "settings: Behavior"); time.sleep(2.5); continue
+        n, t = find(nodes, ["Settings"])
+        if n:
+            tapn(n, "home: Settings"); time.sleep(2.5); continue
+        n, t = find(nodes, ["More options"])
+        if n:
+            tapn(n, "home: More options"); time.sleep(1.5); continue
+        time.sleep(2)
+    log(f"BEHAVIOR not reached: {texts(nodes)[:20]}")
+    return None
+
+
+def logs_switch(why):
+    nodes = uidump("logs-switch")
+    lab = [n for n in nodes if (n.get("text") or "").startswith("Logs")]
+    if not lab:
+        log(f"LOGS switch: no Logs row: {texts(nodes)[:20]}"); return None
+    cy = (lab[0]["b"][1] + lab[0]["b"][3]) // 2
+    sw = [n for n in nodes if n.get("checkable") == "true" and n["b"][1] - 60 <= cy <= n["b"][3] + 60]
+    before = sw[0].get("checked") if sw else None
+    tapn(sw[0] if sw else lab[0], f"Logs switch ({why}, was checked={before})")
+    return before
+
+
+def sc_logs():
+    """Behavior > Logs while root mode is on. Seen on a phone: the switch applies the previous value (ON stops the
+    reader, OFF starts it), because the setting is written asynchronously and root mode reloads the settings at once."""
+    setup()
+    ds_set({"premiumUnlocked": True})  # the Logs switch is a premium feature; the purchase sheet is not under test
+    baseline_paths()
+    first_start()
+    st = nflog_state("on-logs-off")
+    check("logs-off", "Logs off: no NFLOG rule, no reader", st["nflog_rules"] == [0, 0] and st["reader"] == 0, json.dumps(st),
+          expect="nothing logged (Logs off is the default)")
+    if not open_behavior():
+        check("logs", "Behavior screen reached", False, str(LAST_TEXTS[0][:20]), expect="Settings > Behavior")
+        return
+    for i, want in enumerate((True, False, True)):
+        logs_switch(f"turn {'on' if want else 'off'}"); time.sleep(8)
+        shot(f"logs-{i}")
+        st = nflog_state(f"logs-{'on' if want else 'off'}-{i}")
+        has = st["nflog_rules"][0] > 0 and st["reader"] > 0
+        none = st["nflog_rules"] == [0, 0] and st["reader"] == 0
+        check(f"logs-{i}", f"Logs switched {'ON' if want else 'OFF'} in Behavior while root mode is on: "
+              f"{'NFLOG rule and reader running' if want else 'NFLOG rule and reader gone'}",
+              st["setting"] is want and (has if want else none), json.dumps(st),
+              expect=f"setting {want}; NFLOG rule v4/v6 {'present' if want else 'absent'}; libnflog reader {'running' if want else 'stopped'}")
+    # the next reconcile (an app row change) reads the stored value: shows whether the switch only lags one step
+    adb("input keyevent KEYCODE_BACK"); adb("input keyevent KEYCODE_BACK")
+    row_toggle("pa", "wifi", "any rule change: a reconcile"); time.sleep(6)
+    nflog_state("after-reconcile")
+    adb("input keyevent KEYCODE_HOME")
+    stop_root("logs stop"); time.sleep(5)
+    r = state("logs-stopped", paths=V4)
+    st = nflog_state("stopped")
+    check("logs-stopped", "after stop: no NFLOG rule, no reader", st["nflog_rules"] == [0, 0] and st["reader"] == 0, json.dumps(st),
+          expect="reader stopped with the firewall")
+    save_logcat("logs")
+
+
+ABP_URL = f"http://{SERVER}:{PORT}/farm-abp.txt"
+ABP_NAMES = ["googlesyndication.com", "pagead2.googlesyndication.com", "tpc.googlesyndication.com"]
+
+
+def sc_abp():
+    """root ad blocking with an adblock-format list. Seen on a phone: "||googlesyndication.com^" blocks
+    googlesyndication.com but not pagead2.googlesyndication.com, because the hosts file only holds exact names."""
+    setup()
+    baseline_paths()
+    base = {n: resolve("pa", n) for n in ABP_NAMES}
+    INFO["abp_before"] = {n: v[0] for n, v in base.items()}
+    check("abp-off", "the test names resolve before Athena (harness)", all(v[0] and v[0] not in BLOCKED for v in base.values()),
+          json.dumps(INFO["abp_before"]), expect="real addresses")
+    abp = "! farm adblock-format list\n||googlesyndication.com^\n"
+    www = os.path.join(os.environ.get("RUNNER_TEMP", OUT), "www")
+    if os.path.isdir(www):  # the runner's HTTP server serves the same list, in case Athena refreshes it
+        open(os.path.join(www, "farm-abp.txt"), "w").write(abp)
+    lp = os.path.join(OUT, "farm-abp.txt"); open(lp, "w").write(abp)
+    adbx(["push", lp, f"{D}/farm-abp.txt"], 30)
+    hj = json.dumps({"hosts": {"enabled": True, "automaticRefresh": False, "items": [
+        {"title": "farm-abp", "location": ABP_URL, "state": "DENY"}], "exceptions": []}})
+    lh = os.path.join(OUT, "hosts.json"); open(lh, "w").write(hj)
+    adbx(["push", lh, f"{D}/hosts.json"], 30)
+    adb(f"am force-stop {PKG}")
+    from urllib.parse import quote
+    fn = quote(ABP_URL, safe="")  # Athena keeps a downloaded list as files/URLEncoder.encode(location)
+    own = root(f"stat -c %u:%g /data/data/{PKG}/files").strip()
+    log("abp files: " + root(f"cp {D}/hosts.json /data/data/{PKG}/files/hosts.json && cp {D}/farm-abp.txt '/data/data/{PKG}/files/{fn}' && "
+                             f"chown {own} /data/data/{PKG}/files/hosts.json '/data/data/{PKG}/files/{fn}' && "
+                             f"restorecon /data/data/{PKG}/files/hosts.json '/data/data/{PKG}/files/{fn}'; ls -l /data/data/{PKG}/files"))
+    first_start()
+    hv = hosts_wait()
+    lines = root("grep -i googlesyndication /proc/1/root/system/etc/hosts | head -5")
+    got = {n: resolve("pa", n) for n in ABP_NAMES}
+    INFO["abp_on"] = {"hosts": hv, "lines": lines, "names": {n: v[0] for n, v in got.items()}}
+    check("abp-on", "Athena's hosts file is mounted with the list", hv["top_athena"] and "googlesyndication.com" in lines,
+          f"{json.dumps(hv)[:160]}; lines: {lines[:120]}", expect="0.0.0.0 googlesyndication.com in the system's hosts file")
+    check("abp-on", "adblock list ||x^: the listed name is blocked", got[ABP_NAMES[0]][0] in BLOCKED,
+          f"{ABP_NAMES[0]} -> {got[ABP_NAMES[0]][0]}", expect="0.0.0.0")
+    check("abp-on", "adblock list ||x^: its subdomains are blocked too (as in VPN mode)",
+          all(got[n][0] in BLOCKED for n in ABP_NAMES[1:]), "; ".join(f"{n} -> {got[n][0]}" for n in ABP_NAMES[1:]),
+          expect="0.0.0.0 (||x^ means x and every subdomain)")
+    stop_root("abp stop"); time.sleep(5)
+    clean_check(state("abp-stopped", paths=V4 + V6), "after the adblock-list stop")
+
+
 SC = {"rootinfo": sc_rootinfo, "basic": sc_basic, "lifecycle": sc_lifecycle, "dns": sc_dns, "profile": sc_profile,
-      "modeswitch": sc_modeswitch, "sudeny": sc_sudeny}
+      "modeswitch": sc_modeswitch, "sudeny": sc_sudeny,
+      "logs": sc_logs, "abp": sc_abp}
 
 try:
     SC[A.scenario]()
