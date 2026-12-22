@@ -7,7 +7,7 @@ Settings and About open; the logo tapped three times opens the Debug screen in a
 build; Filtering > Custom Blocklist > Add opens the add dialog; Privacy & Security shows Export Backup (and whether the
 "In Development" rows are there); no crash.
 """
-import argparse, json, os, re, struct, subprocess, sys, time
+import argparse, html, json, os, re, struct, subprocess, sys, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ACT = "com.kin.athena.presentation.MainActivity"
@@ -240,6 +240,10 @@ SEED = {"isFirstTimeRunning": False, "useRootMode": False, "useShizukuMode": Fal
 
 def dump(tag):
     nodes = uidump()
+    for n in nodes:  # uiautomator writes &amp; and friends
+        for k in ("text", "content-desc"):
+            if n.get(k):
+                n[k] = html.unescape(n[k])
     texts = [n.get("text") or n.get("content-desc") for n in nodes if n.get("text") or n.get("content-desc")]
     adbx(["exec-out", "screencap", "-p"], 30, os.path.join(OUT, "shot", f"{tag}.png"))
     log(f"UI {tag}: {texts[:40]}")
@@ -306,13 +310,17 @@ dump("home")
 check("settings opens", tap_text(["Settings"], "settings") and has(dump("settings")[1], "About"), "")
 if tap_text(["About"], "about"):
     nodes, texts = dump("about")
-    cand = [n for n in nodes if n.get("clickable") == "true" and n["b"][1] > H * 0.08 and n["b"][3] < H * 0.6
-            and abs((n["b"][0] + n["b"][2]) / 2 - W / 2) < W * 0.15]
+    # the logo: an unlabeled view centred below the app bar (its tap detector is not "clickable" in the dump)
+    cand = [n for n in nodes if not n.get("text") and not n.get("content-desc") and n["b"][1] > H * 0.1
+            and n["b"][3] < H * 0.55 and abs((n["b"][0] + n["b"][2]) / 2 - W / 2) < W * 0.1 and (n["b"][2] - n["b"][0]) < W * 0.5]
+    cand.sort(key=lambda n: (n["b"][2] - n["b"][0]) * (n["b"][3] - n["b"][1]))
     log(f"logo candidates: {[n.get('bounds') for n in cand]}")
     if cand:
         x1, y1, x2, y2 = cand[0]["b"]
         if PKG in focus():
-            adb(f"input tap {(x1 + x2) // 2} {(y1 + y2) // 2}; input tap {(x1 + x2) // 2} {(y1 + y2) // 2}; input tap {(x1 + x2) // 2} {(y1 + y2) // 2}")
+            # three taps within the logo's 500 ms window: cmd input (no app_process start per tap)
+            cx, cy = (x1 + x2) // 2, (y1 + y2) // 2
+            log("triple tap: " + adb(f"cmd input tap {cx} {cy}; cmd input tap {cx} {cy}; cmd input tap {cx} {cy}"))
         time.sleep(3)
         _, t2 = dump("after-logo")
         INFO["debug_screen_opened"] = has(t2, "Delete iptables chain")

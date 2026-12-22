@@ -1,2 +1,2 @@
 {"configs": ["hostsmn-c1af948|36", "deadcode-5341240|36", "hostsmn-c1af948-rel|36", "deadcode-5341240-rel|36"],
- "max_parallel": 4, "try": 1}
+ "max_parallel": 4, "try": 2}
