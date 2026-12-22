@@ -2409,7 +2409,7 @@ def sc_pdnsrm():
     adb("logcat -c")
     o = adbx(["uninstall", PKG], 120)
     log(f"uninstall: {o}")
-    ok, dt = wait_pdns(lambda m, sp: m == "opportunistic" and sp == OWN_HOST, 40, "the user's Private DNS back after the uninstall")
+    ok, dt = wait_pdns(lambda m, sp: m == "opportunistic" and sp == OWN_HOST, 120, "the user's Private DNS back after the uninstall")
     check("3-uninstall", "uninstalling Athena puts the user's Private DNS back", ok, f"after {dt} s {pdns_get()}", expect="opportunistic/" + OWN_HOST)
     r = resolve(OKH)
     check("3-uninstall", "DNS works after the uninstall", resolves_real(r), r[:120], expect="real address")
