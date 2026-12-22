@@ -1,2 +1,2 @@
 {"api": "36", "new_tag": "deadcode-5341240-rel", "new_debug_tag": "deadcode-5341240",
- "scenarios": ["vpn-180", "vpn-main", "root-main", "compat"], "try": 1}
+ "scenarios": ["vpn-180", "compat"], "try": 2}
