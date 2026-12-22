@@ -1,0 +1,135 @@
+name: upgraderun
+
+# Is Athena's firewall still running after an update (scripts/upgraderun.py)? The old build (1.80 = Kin69/Athena tag 1.8,
+# or main ec81167) is set up through its own UI with the firewall on (or on then off), in VPN, root (farmsu) or Shizuku
+# mode, then the new build is installed over it with adb install -r while Athena is in the background. All APKs are
+# playstore release builds signed with the same debug key, taken from this repo's releases.
+
+# Runs on a push of data/upgraderun/run.json to this branch: {"configs": ["scenario|api", ...], "new": "<release tag>",
+# optional "old180", "main"}.
+
+on:
+  push:
+    branches: [upgrade-run-fw]
+    paths: [data/upgraderun/run.json]
+
+permissions:
+  contents: read
+
+jobs:
+  setup:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.m.outputs.matrix }}
+      new: ${{ steps.m.outputs.new }}
+      old180: ${{ steps.m.outputs.old180 }}
+      main: ${{ steps.m.outputs.main }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: m
+        run: |
+          python3 - <<'EOF' >> "$GITHUB_OUTPUT"
+          import json, os
+          run = json.load(open("data/upgraderun/run.json"))
+          print("new=" + run["new"])
+          print("old180=" + run.get("old180", "old180-dbgkey-rel"))
+          print("main=" + run.get("main", "main-ec81167-rel"))
+          inc = []
+          for c in run["configs"]:
+              sc, api = c.split("|")[:2]
+              inc.append({"scenario": sc, "api": api, "id": f"{sc}-api{api}"})
+          assert 0 < len(inc) <= 64, len(inc)
+          print("matrix=" + json.dumps({"include": inc}))
+          EOF
+          cat "$GITHUB_OUTPUT"
+
+  run:
+    needs: setup
+    name: ${{ matrix.id }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.setup.outputs.matrix) }}
+    env:
+      OUT: out/${{ matrix.id }}
+      FARM_API: ${{ matrix.api }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+          sudo apt-get install -y -qq python3-pil >/dev/null 2>&1 || true
+
+      - name: HTTP target on 203.0.113.1
+        run: |
+          sudo ip addr add 203.0.113.1/32 dev lo
+          mkdir -p "$RUNNER_TEMP/www"; echo hello > "$RUNNER_TEMP/www/index.html"
+          nohup python3 -m http.server 8080 --bind 203.0.113.1 --directory "$RUNNER_TEMP/www" > "$RUNNER_TEMP/http.log" 2>&1 &
+          sleep 1; curl -sI http://203.0.113.1:8080/ | head -1
+
+      - name: APKs, probe apps, farmsu, netprobe
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SC: ${{ matrix.scenario }}
+          OLD180: ${{ needs.setup.outputs.old180 }}
+          MAIN: ${{ needs.setup.outputs.main }}
+          NEW: ${{ needs.setup.outputs.new }}
+          SZ_URL: https://github.com/RikkaApps/Shizuku/releases/download/v13.6.0/shizuku-v13.6.0.r1086.2650830c-release.apk
+          SZ_SHA: 6e273ab0e991c4e79bc8b1bbb9b9dd739ccac1a8712a541a214078886b7b790f
+        run: |
+          gcc -O2 -static -o scripts/netprobe scripts/netprobe.c
+          NDK="${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_HOME:-$ANDROID_NDK}}"
+          CC="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/x86_64-linux-android30-clang"
+          if [ -x "$CC" ]; then "$CC" -O2 -o scripts/farmsu scripts/farmsu.c; else gcc -O2 -static -o scripts/farmsu scripts/farmsu.c; fi
+          mkdir -p apk "$OUT"
+          dl() { mkdir -p "apk/$2"; gh release download "$1" -R "$GITHUB_REPOSITORY" -p '*.apk' -D "apk/$2"; mv apk/$2/*.apk "apk/$2.apk"; }
+          dl "$NEW" new
+          case "$SC" in
+            old180-*) dl "$OLD180" old ;;
+            main-*) dl "$MAIN" old ;;
+          esac
+          sha256sum apk/*.apk | tee "$OUT/apk.sha256"
+          case "$SC" in *shizuku*)
+            curl -fsSL -o apk/shizuku.apk "$SZ_URL"
+            echo "$SZ_SHA  apk/shizuku.apk" | sha256sum -c - ;;
+          esac
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          JAR=$(ls -d "$ANDROID_HOME"/platforms/android-* | sort -V | tail -1)/android.jar
+          keytool -genkeypair -keystore p.jks -storepass android -keypass android -alias p -keyalg RSA -dname CN=probe -validity 3650 >/dev/null
+          mk() {
+            printf '<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="org.athenafarm.%s" android:versionCode="1" android:versionName="1"><uses-sdk android:minSdkVersion="21" android:targetSdkVersion="30"/><uses-permission android:name="android.permission.INTERNET"/><application android:label="%s" android:hasCode="false"/></manifest>' "$1" "$2" > m.xml
+            "$BT/aapt2" link -o u.apk --manifest m.xml -I "$JAR"
+            "$BT/zipalign" -f 4 u.apk a.apk
+            "$BT/apksigner" sign --ks p.jks --ks-pass pass:android --out "apk/$1-v1.apk" a.apk
+          }
+          mk pa ProbeA; mk pb ProbeB
+          ls -la apk
+
+      - name: Boot emulator
+        id: boot
+        run: |
+          bash scripts/emu.sh "${{ matrix.api }}" x86_64 google_apis swiftshader_indirect latest 720 "$OUT" && echo "booted=1" >> "$GITHUB_OUTPUT" || echo "booted=0" >> "$GITHUB_OUTPUT"
+
+      - name: Update test
+        if: steps.boot.outputs.booted == '1'
+        timeout-minutes: 40
+        run: |
+          OLD=""; [ -f apk/old.apk ] && OLD=apk/old.apk
+          SZ=""; [ -f apk/shizuku.apk ] && SZ="--shizuku-apk apk/shizuku.apk"
+          python3 -I scripts/upgraderun.py --old "$OLD" --new apk/new.apk $SZ --probe-dir apk --scenario "${{ matrix.scenario }}" --out "$OUT"
+          python3 -c "import json,sys; r=json.load(open('$OUT/result.json')); print(r.get('status')); [print(('PASS' if c['ok'] else 'FAIL'), c['name'], '|', c['detail'][:200]) for c in r['checks']]"
+
+      - name: Stop emulator
+        if: always()
+        run: adb emu kill >/dev/null 2>&1 || true
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: upgraderun-${{ matrix.id }}
+          path: out/
