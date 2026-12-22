@@ -2024,6 +2024,8 @@ def on_with_watch(ksu):
           expect="watch.sh alive, one process group, the marker in Athena's device-protected data")
     check("on", "the watcher is outside Athena's cgroup", w["alive"] and w["cgroup"] in ("0::/", ""), json.dumps(w),
           expect="cgroup v2 root (0::/), where an uninstall's cgroup kill can't reach it")
+    check("on", "the watcher gets inotify events (no polling)", "watch.fifo" in w["dir"] and str(w["inotifyd"]) not in ("0", "", "None"),
+          json.dumps(w), expect="inotifyd running with watch.ev and watch.fifo (toybox inotifyd exists on Android 10+)")
     if ksu:
         cg = [l for l in root("grep CGROUP " + D + "/su.log | tail -5").splitlines()]
         INFO["ksu_cgroup_log"] = cg
