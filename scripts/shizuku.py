@@ -57,7 +57,7 @@ PROBES = {"pa": "ProbeA", "pw": "ProbeW", "pc": "ProbeC", "pb": "ProbeB", "pu": 
 M50 = [f"m{i:02d}" for i in range(1, 51)]  # bulk
 # probes installed at setup besides pa/pw/pc/pb/pu, per scenario
 SC_EXTRA = {"bulk": M50, "reinstall": [], "sharedchain": ["po"], "upgrade": ["pn"], "shizukudeath": ["pn"],
-            "softreboot": ["pn"], "profile": [], "bindfail": [], "pdns": []}
+            "softreboot": ["pn"], "profile": [], "bindfail": [], "pdns": [], "pdnsrm": []}
 # Home status line of the reconcile fix (Athena shizuku-reconcile strings.xml home_shizuku_*), plus generic words
 STATUS_RE = (r"enforced|unverified|failed|partial|applying rules|start shizuku|shizuku stopped|could not be blocked|"
              r"did not start|not responding|waiting for shizuku|stopping|allow athena in shizuku|needs android 1[3-9]|"
@@ -2364,6 +2364,48 @@ def sc_pdns():
     pdns_snap("7-end")
 
 
+def sc_pdnsrm():
+    """Private DNS filtering, then an in-place update (kept), then an uninstall (the user service puts Private DNS back)"""
+    dex = os.path.join(os.path.dirname(os.path.abspath(__file__)), "dq.dex")
+    log(f"push dq.dex: {adbx(['push', dex, f'{D}/dq.dex'], 60)}")
+    adb(f"settings put global private_dns_specifier {OWN_HOST}; settings put global private_dns_mode opportunistic")
+    ds_set({"privateDnsCustomHost": PDNS_HOST})
+    start_shizuku_mode("pdnsrm-1")
+    ok, dt = wait_pdns(lambda m, sp: m == "hostname" and sp == PDNS_HOST, 60, "strict Private DNS to the hostname")
+    check("1-start", f"Private DNS set to {PDNS_HOST}", ok, f"after {dt} s {pdns_get()}", expect="hostname/" + PDNS_HOST)
+    armed = wait_log(r"uninstall restore armed host=" + re.escape(PDNS_HOST), 30)
+    check("1-start", "the user service knows what to put back", armed is not None, str(armed)[-160:], expect="armed")
+    pdns_snap("1-active")
+    adb("input keyevent KEYCODE_HOME")
+    # update in place: the setting stays Athena's
+    o = adbx(["install", "-r", "-g", A.apk], 300)
+    log(f"reinstall (update): {o[-120:]}")
+    time.sleep(25)
+    m, sp = pdns_get()
+    check("2-update", "an update keeps the filter", (m, sp) == ("hostname", PDNS_HOST), f"{m}/{sp}", expect="hostname/" + PDNS_HOST)
+    us = adb("ps -A -o PID,USER,NAME 2>/dev/null | grep firewall_service")
+    log(f"user service after the update: {us}")
+    open_athena(); time.sleep(10); adb("input keyevent KEYCODE_HOME")
+    armed = wait_log(r"uninstall restore armed host=" + re.escape(PDNS_HOST), 40)
+    log(f"armed after update: {armed}")
+    us = adb("ps -A -o PID,USER,NAME 2>/dev/null | grep firewall_service")
+    check("2-update", "the user service runs again after the update (armed)", bool(us.strip()), us[:160], expect="running")
+    pdns_snap("2-updated")
+    save_logcat("before-uninstall")
+    # uninstall: Athena cannot act; Shizuku destroys the user service, which puts the user's Private DNS back
+    adb("logcat -c")
+    o = adbx(["uninstall", PKG], 120)
+    log(f"uninstall: {o}")
+    ok, dt = wait_pdns(lambda m, sp: m == "opportunistic" and sp == OWN_HOST, 40, "the user's Private DNS back after the uninstall")
+    check("3-uninstall", "uninstalling Athena puts the user's Private DNS back", ok, f"after {dt} s {pdns_get()}", expect="opportunistic/" + OWN_HOST)
+    r = resolve(OKH)
+    check("3-uninstall", "DNS works after the uninstall", resolves_real(r), r[:120], expect="real address")
+    log(f"user service lines: {[l[-200:] for l in adb('logcat -d -v time | grep -E \"Private DNS put back|destroy\\(\\) called|firewall_service\"', 60).splitlines()][-8:]}")
+    log(f"shizuku log: {adb('logcat -d -v time | grep -iE \"shizuku.*(remove record|apk|destroy)\"', 60)[-600:]}")
+    m, sp = pdns_get()
+    INFO.setdefault("pdns", []).append({"tag": "3-uninstalled", "mode": m, "spec": sp})
+
+
 try:
     if A.scenario == "imageinfo":
         sc_imageinfo(); sys.exit(0)
@@ -2371,8 +2413,9 @@ try:
     {"basic": sc_basic, "bg": sc_bg, "reboot": sc_reboot, "rebootv": sc_rebootv, "killsz": sc_killsz, "bug1": sc_bug1,
      "softreboot": sc_softreboot, "bulk": sc_bulk, "reinstall": sc_reinstall, "profile": sc_profile,
      "sharedchain": sc_sharedchain, "upgrade": sc_upgrade, "shizukudeath": sc_shizukudeath,
-     "bindfail": sc_bindfail, "pdns": sc_pdns}[A.scenario]()
-    INFO["datastore_end"] = ds_decode(ds_read())
+     "bindfail": sc_bindfail, "pdns": sc_pdns, "pdnsrm": sc_pdnsrm}[A.scenario]()
+    if A.scenario != "pdnsrm":
+        INFO["datastore_end"] = ds_decode(ds_read())
     save_logcat("end")
     save("ok")
 except SystemExit:
