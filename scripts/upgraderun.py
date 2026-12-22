@@ -265,7 +265,8 @@ def fw_on():
         return vpn_up()
     if MODE == "root":
         return easy()[1] > 0
-    return chain() == "enabled" and "false" in pkg_net("pb").lower()
+    # 1.80 enables chain 3 at start and denies an app only when its row is toggled while on
+    return chain() == "enabled"
 
 
 # ---------------- DataStore / DB ----------------
@@ -520,12 +521,12 @@ class Sampler(threading.Thread):
         self.proc = None
 
     def run(self):
-        loop = (f"rm -f {D}/samp.txt; while [ ! -f {D}/samp.stop ]; do t=$(date +%s.%N); "
-                f"j=$(iptables -w -S OUTPUT 2>/dev/null | grep -c 'j EasyApps'); "
-                f"b=$(iptables -w -S 2>/dev/null | grep -c 'EasyApps-both'); "
-                f"echo \"$t $j $b\" >> {D}/samp.txt; sleep 0.2; done")
-        root(f"rm -f {D}/samp.stop");
-        self.proc = subprocess.Popen(["adb", "shell", f"su 0 sh -c \"{loop}\""], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        sh = (f"rm -f {D}/samp.txt {D}/samp.stop\nwhile [ ! -f {D}/samp.stop ]; do\n"
+              f"  t=$(date +%s.%N)\n  j=$(iptables -w -S OUTPUT 2>/dev/null | grep -c 'j EasyApps')\n"
+              f"  b=$(iptables -w -S 2>/dev/null | grep -c 'EasyApps-both')\n  echo \"$t $j $b\" >> {D}/samp.txt\n  sleep 0.2\ndone\n")
+        lp = os.path.join(OUT, "samp.sh"); open(lp, "w").write(sh)
+        adbx(["push", lp, f"{D}/samp.sh"], 30)
+        self.proc = subprocess.Popen(["adb", "shell", f"su 0 sh {D}/samp.sh"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
     def finish(self):
         root(f"touch {D}/samp.stop"); time.sleep(1)
@@ -656,6 +657,8 @@ def main():
     if MODE == "root":
         ipt("old-on")
     if MODE == "shizuku":
+        # What 1.80's setAppNetworking runs when pb's row is toggled while on (its start does not apply stored rows)
+        log(f"1.80 deny of pb: {adb('cmd connectivity set-package-networking-enabled false org.athenafarm.pb 2>&1')}")
         INFO["steps"]["old-on"] = {"chain": chain(), "pb": pkg_net("pb"), "pa": pkg_net("pa")}
     INFO["steps"].setdefault("old-on", {})["traffic"] = {p: probe(p) for p in PROBES}
     log(f"old on: {INFO['steps']['old-on']}")
@@ -676,6 +679,10 @@ def main():
     if MODE == "root":
         ipt("new-bg")
         INFO["steps"]["new-bg"]["easy"] = easy()
+        svc = adb(f"dumpsys activity services {PKG}/.service.root.service.RootConnectionService | grep -c ServiceRecord")
+        INFO["steps"]["new-bg"]["root_service"] = svc.strip()
+        check("root: RootConnectionService running after the update" if WANT_ON else "root: RootConnectionService not running",
+              (svc.strip() not in ("", "0")) == WANT_ON, f"ServiceRecords={svc.strip()}")
     if MODE == "shizuku":
         INFO["steps"]["new-bg"].update(chain=chain(), pb=pkg_net("pb"), pa=pkg_net("pa"))
     lc = logcat("new-bg")

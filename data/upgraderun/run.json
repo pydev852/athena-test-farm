@@ -1,5 +1,3 @@
 {"new": "upgraderun-45cb74e-rel",
- "configs": ["old180-vpn-on|30", "old180-vpn-on|34", "old180-vpn-on|36", "old180-vpn-off|34",
-             "old180-root-on|34", "old180-root-on|36", "old180-root-off|34",
-             "old180-shizuku-on|36", "old180-shizuku-off|36",
-             "main-vpn-on|34", "main-vpn-off|34", "fresh|34"]}
+ "configs": ["old180-root-on|34", "old180-root-on|36", "old180-root-off|34",
+             "old180-shizuku-on|36", "old180-shizuku-off|36"]}
