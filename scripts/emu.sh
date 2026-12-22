@@ -14,7 +14,12 @@ IMG="system-images;android-$API;$TGT;$ARCH"
 export PATH=$SDK/platform-tools:$PATH
 t0=$(date +%s)
 yes | "$SM" --licenses >/dev/null 2>&1
-"$SM" --install platform-tools "$IMG" > "$OUT/sdkmanager.log" 2>&1 || { echo "system image $IMG: install failed"; tail -5 "$OUT/sdkmanager.log"; }
+# a download can end early ("Premature EOF") with sdkmanager still exiting 0: retry until the image's system.img exists
+for i in 1 2 3; do
+	"$SM" --install platform-tools "$IMG" >> "$OUT/sdkmanager.log" 2>&1 || echo "system image $IMG: install rc $? (try $i)"
+	[ -f "$SDK/system-images/android-$API/$TGT/$ARCH/system.img" ] && break
+	echo "system image $IMG: no system.img after try $i"; tail -c 300 "$OUT/sdkmanager.log"; echo; sleep 15
+done
 if [ "$EB" != latest ] && [ -n "$EB" ]; then
 	rm -f /tmp/emu.zip
 	for n in "emulator-linux_x64-$EB.zip" "emulator-linux-$EB.zip"; do

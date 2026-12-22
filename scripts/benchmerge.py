@@ -94,7 +94,8 @@ print("|---|---|" + "---|" * len(COLS))
 groups = {}
 for r in sorted(rows, key=lambda r: (key(r), r.get("cfg") or "")):
     m = metrics(r)
-    groups.setdefault(key(r), []).append(m)
+    if r.get("status") == "ok":  # medians from valid jobs only (a failed attempt's artifact stays next to its rerun's)
+        groups.setdefault(key(r), []).append(m)
     print(f"| {r.get('cfg')} | {r.get('status')} | " + " | ".join(fmt(m.get(c)) for c, _ in COLS) + " |")
 
 print("\n## Medians per app / build / API / mode\n")
