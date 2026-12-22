@@ -2408,6 +2408,10 @@ def sc_dnsfilter():
     ok = start_root("before uninstall")
     st = df_wait("before-uninstall")
     check("uninstall", "on again before the uninstall", ok and st["nfq4"], json.dumps({k: st[k] for k in ("raw4", "procs")}))
+    time.sleep(5)
+    w = watch_state("before-uninstall")
+    INFO["df_watch_before"] = w
+    INFO["df_watch_ps"] = root("ps -A -o PID,PPID,PGID,ARGS 2>/dev/null | grep -E '[w]atch.sh|[i]notifyd|[l]ibdnsfilter'", 30)
     log(f"UNINSTALL: {adbx(['uninstall', PKG], 120)}")
     t0 = time.time()
     while True:
@@ -2416,6 +2420,7 @@ def sc_dnsfilter():
             break
         time.sleep(2)
     gone_s = round(time.time() - t0, 1)
+    INFO["df_watch_after_ps"] = root("ps -A -o PID,PPID,PGID,ARGS 2>/dev/null | grep -E '[w]atch.sh|[i]notifyd|[l]ibdnsfilter'; ls -la /data/adb/athena", 30)
     INFO["df_uninstall"] = {"s": gone_s, "state": st, "easy": c, "watch": [l[-200:] for l in watch_log()[-4:]]}
     check("uninstall", "after an uninstall: no raw-table rule, no filter program, no Athena rule (root watcher)",
           df_clean(st) and c[2] == 0 and gone_s <= 30, f"after {gone_s} s: raw4 {st['raw4']} raw6 {st['raw6']} procs {st['procs']} easy {c}",
