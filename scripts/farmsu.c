@@ -8,6 +8,8 @@
 // "sh -c CMD" (Magisk semantics). Requests are logged to DIR/su.log ("OPEN n peer=uid pid=... argv", "EXIT n rc").
 // DIR/su.deny makes the daemon refuse every client whose uid is not 0 or 2000 (a revoked grant): it prints
 // "Permission denied" and exits 1, as Magisk's client does.
+// DIR/su.inplace moves each root process into its client's cgroups first, as KernelSU and APatch have it (their su
+// raises the calling process itself): an uninstall or force stop of the app then kills its root processes too.
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
@@ -81,6 +83,30 @@ static int client(int argc, char **argv) {
 }
 
 // ---- daemon: one connection ----
+// KernelSU-like: join the client's cgroup v2 (and the cgroup v1 cpuacct one used before Android 10's uid/pid tree)
+static void join_cgroups(pid_t peer, int seq) {
+    char p[64]; snprintf(p, sizeof(p), "/proc/%d/cgroup", peer);
+    FILE *f = fopen(p, "r"); if (!f) { slog("CGROUP %d no %s", seq, p); return; }
+    char l[512];
+    while (fgets(l, sizeof(l), f)) {
+        l[strcspn(l, "\n")] = 0;
+        char *a = strchr(l, ':'); if (!a) continue;
+        char *b = strchr(a + 1, ':'); if (!b) continue;
+        *b = 0;
+        const char *ctl = a + 1, *path = b + 1;
+        char cp[700];
+        if (!*ctl) snprintf(cp, sizeof(cp), "/sys/fs/cgroup%s/cgroup.procs", path);
+        else if (strstr(ctl, "cpuacct")) snprintf(cp, sizeof(cp), "/acct%s/cgroup.procs", path);
+        else continue;
+        int fd = open(cp, O_WRONLY | O_CLOEXEC);
+        char s[16]; int n = snprintf(s, sizeof(s), "%d", getpid());
+        int ok = fd >= 0 && write(fd, s, n) == n;
+        slog("CGROUP %d %s %s", seq, cp, ok ? "joined" : strerror(errno));
+        if (fd >= 0) close(fd);
+    }
+    fclose(f);
+}
+
 static int parse_who(const char *w, uid_t *uid, gid_t *gid, gid_t *gids, int *ng) {
     char t[256]; strncpy(t, w, 255); t[255] = 0; *ng = 0;
     char *save = NULL, *p = strtok_r(t, ",", &save); int i = 0;
@@ -128,8 +154,11 @@ static void serve(int c, int seq) {
     }
     uid_t uid = 0; gid_t gid = 0; gid_t gids[64]; int ng = 0;
     if (i < argc && av[i]) { if (parse_who(av[i], &uid, &gid, gids, &ng) < 0) { slog("EXIT %d bad-user", seq); int rc = 1; xfer(c, &rc, sizeof(rc), 1); _exit(0); } i++; }
+    char ip[300]; snprintf(ip, sizeof(ip), "%s/su.inplace", dir);
+    int inplace = cr.uid != 0 && cr.uid != 2000 && access(ip, F_OK) == 0;
     pid_t p = fork();
     if (p == 0) {
+        if (inplace) join_cgroups(cr.pid, seq);
         setsid();
         for (int k = 0; k < 3; k++) if (fds[k] >= 0) dup2(fds[k], k);
         for (int k = 3; k < 1024; k++) close(k);

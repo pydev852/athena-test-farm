@@ -38,6 +38,12 @@ Scenarios
   sudeny     su revoked: start refused? toggles while ON after revoke; reboot with su revoked
   logs       Behavior > Logs switched on/off/on while ON: NFLOG rule, libnflog reader and the stored setting each time
   abp        hosts blocklist in adblock format (||x^): the listed name and its subdomains in root mode
+  uninstall  root ON with a hosts list: 10 updates in place (adb install -r) and a force stop keep the rules, the hosts
+             mount and one root watcher; then adb uninstall: rules, mount and /data/adb/athena gone within seconds
+             (Athena's root watcher), apps and names open, netd intact; a reinstall adopts nothing
+  clear      root ON with a hosts list, then Clear storage (pm clear): the same clean-up as an uninstall
+  uninstallksu / clearksu   the same with farmsu's DIR/su.inplace: root processes join the app's cgroup, as with
+             KernelSU and APatch (their su raises the app's own process), so only a watcher that leaves the cgroup survives
 """
 import argparse, json, os, re, sqlite3, subprocess, sys, time
 
@@ -1919,6 +1925,176 @@ def sc_logs():
     save_logcat("logs")
 
 
+# ================= uninstall / Clear storage =================
+WDIR = "/data/adb/athena"
+
+
+def watch_state(tag):
+    """Athena's root watcher: its process groups, cgroup and marker; Athena's root shells' cgroups"""
+    o = root(f"p=$(cat {WDIR}/watch.pid 2>/dev/null); echo \"pid=$p\"; "
+             f"echo \"cmd=$(tr '\\000' ' ' < /proc/$p/cmdline 2>/dev/null)\"; "
+             f"echo \"cg=$(grep '^0::' /proc/$p/cgroup 2>/dev/null)\"; "
+             f"echo \"groups=$(ps -A -o PGID,ARGS 2>/dev/null | grep '[w]atch.sh' | awk '{{print $1}}' | sort -u | tr '\\n' ' ')\"; "
+             f"echo \"inotifyd=$(ps -A -o ARGS 2>/dev/null | grep -c '^inotifyd')\"; "
+             f"echo \"marker=$(ls /data/user_de/0/{PKG}/files/root-rules 2>/dev/null)\"; "
+             f"echo \"dir=$(ls {WDIR} 2>/dev/null | tr '\\n' ' ')\"; "
+             f"for q in $(ps -A -o PID,PPID,ARGS 2>/dev/null | awk '$3 == \"sh\" || $3 == \"/system/bin/sh\" {{print $1}}'); do "
+             f"  case \"$(grep '^0::' /proc/$q/cgroup 2>/dev/null)\" in *uid_{UID}*) echo \"appshell=$q\";; esac; done", 60)
+    kv = {}
+    for l in o.splitlines():
+        k, _, v = l.partition("=")
+        if k == "appshell":
+            kv.setdefault("app_cgroup_root_shells", []).append(v)
+        elif k:
+            kv[k] = v.strip()
+    st = {"tag": tag, "t": round(time.time() - T0, 1), "alive": "watch.sh" in kv.get("cmd", ""),
+          "cgroup": kv.get("cg", ""), "groups": len(kv.get("groups", "").split()), "inotifyd": kv.get("inotifyd"),
+          "marker": bool(kv.get("marker")), "dir": kv.get("dir", ""),
+          "app_cgroup_root_shells": len(kv.get("app_cgroup_root_shells", []))}
+    INFO.setdefault("watch_states", []).append(st)
+    log(f"WATCH {st}")
+    return st
+
+
+def watch_log():
+    return [l for l in adb("logcat -d -v time -s AthenaWatch:*", 60).splitlines() if "AthenaWatch" in l]
+
+
+def watch_gone(why, budget=30):
+    """after an uninstall or Clear storage: poll until rules, hosts mount, files and watcher are gone"""
+    t0 = time.time(); last = None
+    while True:
+        c = easy_count(); hv = hosts_view()
+        d = root(f"ls -d {WDIR} 2>/dev/null; ps -A -o ARGS 2>/dev/null | grep -c '[w]atch.sh'").split()
+        cur = {"easy": c, "hosts_athena": hv["athena"], "dir": WDIR in d, "watchers": int(d[-1]) if d and d[-1].isdigit() else -1}
+        if cur != last:
+            log(f"GONE? ({why}) {round(time.time() - t0, 1)} s: {cur}")
+            last = cur
+        done = c[0] <= 5 and c[1] <= 5 and c[2] == 0 and not hv["athena"] and not cur["dir"] and cur["watchers"] == 0
+        if done or time.time() - t0 > budget:
+            cur["s"] = round(time.time() - t0, 1); cur["done"] = done
+            INFO.setdefault("gone", []).append({"why": why, **cur})
+            return cur
+        time.sleep(1)
+
+
+def hosts_list_files():
+    """a DENY hosts list in Athena's files (the abp scenario's list), so root mode mounts its hosts file"""
+    abp = "! farm list\n||googlesyndication.com^\n"
+    www = os.path.join(os.environ.get("RUNNER_TEMP", OUT), "www")
+    if os.path.isdir(www):
+        open(os.path.join(www, "farm-abp.txt"), "w").write(abp)
+    lp = os.path.join(OUT, "farm-abp.txt"); open(lp, "w").write(abp)
+    adbx(["push", lp, f"{D}/farm-abp.txt"], 30)
+    hj = json.dumps({"hosts": {"enabled": True, "automaticRefresh": False, "items": [
+        {"title": "farm-abp", "location": ABP_URL, "state": "DENY"}], "exceptions": []}})
+    lh = os.path.join(OUT, "hosts.json"); open(lh, "w").write(hj)
+    adbx(["push", lh, f"{D}/hosts.json"], 30)
+    adb(f"am force-stop {PKG}")
+    from urllib.parse import quote
+    fn = quote(ABP_URL, safe="")
+    own = root(f"stat -c %u:%g /data/data/{PKG}/files").strip()
+    log("hosts list files: " + root(f"cp {D}/hosts.json /data/data/{PKG}/files/hosts.json && cp {D}/farm-abp.txt '/data/data/{PKG}/files/{fn}' && "
+                                    f"chown {own} /data/data/{PKG}/files/hosts.json '/data/data/{PKG}/files/{fn}' && "
+                                    f"restorecon /data/data/{PKG}/files/hosts.json '/data/data/{PKG}/files/{fn}'"))
+
+
+def on_with_watch(ksu):
+    setup()
+    if ksu:
+        root(f"touch {D}/su.inplace")
+        log(f"farmsu in-place (KernelSU-like) mode: {root(f'ls {D}/su.inplace')}")
+    baseline_paths()
+    name = ABP_NAMES[0]
+    before = resolve("pa", name)[0]
+    check("before", "the test name resolves before Athena (harness)", before and before not in BLOCKED, f"{name} -> {before}",
+          expect="a real address")
+    hosts_list_files()
+    r = first_start()
+    enforce_checks(r)
+    hv = hosts_wait()
+    check("on", "Athena's hosts file is mounted", hv["top_athena"], json.dumps(hv)[:200], expect="the hosts bind mount on top")
+    time.sleep(3)
+    w = watch_state("on")
+    check("on", "one root watcher runs while the rules are on", w["alive"] and w["groups"] == 1 and w["marker"], json.dumps(w),
+          expect="watch.sh alive, one process group, the marker in Athena's device-protected data")
+    check("on", "the watcher is outside Athena's cgroup", w["alive"] and w["cgroup"] in ("0::/", ""), json.dumps(w),
+          expect="cgroup v2 root (0::/), where an uninstall's cgroup kill can't reach it")
+    if ksu:
+        cg = [l for l in root("grep CGROUP " + D + "/su.log | tail -5").splitlines()]
+        INFO["ksu_cgroup_log"] = cg
+        check("on", "farmsu in-place mode puts Athena's root shells into Athena's cgroup (harness)",
+              w["app_cgroup_root_shells"] > 0 or any("joined" in l for l in cg), f"{w['app_cgroup_root_shells']} shells; {cg[-2:]}",
+              expect="KernelSU-like: root processes in uid_<athena> (else this run tests nothing new)")
+    return r
+
+
+def gone_checks(why, g):
+    check(why, f"{why}: rules, hosts mount, files and watcher gone within 15 s", g["done"] and g["s"] <= 15, json.dumps(g),
+          expect="no EasyApps chain or jump, no Athena hosts mount, no /data/adb/athena, no watch.sh")
+    r = state(f"after-{why}", paths=V4 + V6, db=False)
+    clean_check(r, f"after {why}")
+    name = ABP_NAMES[0]
+    got = resolve("pa", name)[0]
+    check(f"after-{why}", f"after {why}: the hosts-listed name resolves again", got and got not in BLOCKED, f"{name} -> {got}",
+          expect="a real address, not 0.0.0.0")
+    lines = watch_log()
+    INFO.setdefault("watch_log", []).extend(l[-200:] for l in lines[-6:])
+    check(f"after-{why}", f"after {why}: the watcher logged its clean-up", any("gone" in l for l in lines), str(lines[-4:])[:300],
+          expect="AthenaWatch: ... gone, removing its rules")
+
+
+def sc_uninstall(ksu=False):
+    on_with_watch(ksu)
+    # Updates in place: the same uid, data kept, Athena restarted by MY_PACKAGE_REPLACED
+    bad = []
+    for i in range(10):
+        o = adbx(["install", "-r", "-g", A.apk], 300)
+        time.sleep(4)
+        c = easy_count(); hv = hosts_view()
+        log(f"UPDATE {i + 1}: {o[-40:]} easy={c} hosts_athena={hv['athena']} uid={pkg_uid(PKG)}")
+        if c[2] == 0 or not hv["top_athena"]:
+            bad.append({"i": i + 1, "easy": c, "hosts": hv["top_athena"]})
+    time.sleep(20)
+    w = watch_state("after-updates")
+    lines = [l for l in watch_log() if "gone" in l]
+    check("updates", "10 updates in place: the rules and the hosts mount stay after every one", not bad, json.dumps(bad)[:400],
+          expect="EasyApps jump and the hosts mount after each adb install -r")
+    check("updates", "10 updates in place: the watcher never cleaned up", not lines, str(lines[:3])[:300], expect="no AthenaWatch clean-up")
+    check("updates", "after the updates: exactly one watcher, re-armed by the new process", w["alive"] and w["groups"] == 1 and w["marker"],
+          json.dumps(w), expect="one watch.sh process group, marker present")
+    r = state("after-updates", paths=V4 + V6)
+    enforce_checks(r, "after 10 updates: ")
+    # Force stop: rules adopted, watcher alive
+    adb(f"am force-stop {PKG}"); time.sleep(6)
+    w = watch_state("after-force-stop")
+    c = easy_count()
+    check("force-stop", "force stop: the rules stay and the watcher survives", c[2] > 0 and w["alive"] and w["marker"],
+          f"easy={c} {json.dumps(w)}", expect="EasyApps jump present, watch.sh alive")
+    if ksu:
+        check("force-stop", "force stop killed Athena's in-cgroup root shells (KernelSU-like harness)", w["app_cgroup_root_shells"] == 0,
+              json.dumps(w), expect="0 root shells left in uid_<athena>")
+    # Uninstall
+    log(f"UNINSTALL: {adbx(['uninstall', PKG], 120)}")
+    g = watch_gone("uninstall")
+    gone_checks("uninstall", g)
+    # Reinstall in the same boot: nothing to adopt
+    log(f"REINSTALL: {adbx(['install', '-r', '-g', A.apk], 300)[-60:]}")
+    open_athena(); time.sleep(10); adb("input keyevent KEYCODE_HOME")
+    c = easy_count()
+    check("reinstall", "a reinstall in the same boot finds no Athena rule", c[2] == 0 and c[0] <= 5, f"easy={c}",
+          expect="clean start, nothing adopted")
+    save_logcat("uninstall")
+
+
+def sc_clear(ksu=False):
+    on_with_watch(ksu)
+    log(f"CLEAR: {adb(f'pm clear {PKG}', 60)}")
+    g = watch_gone("clear-storage")
+    gone_checks("clear-storage", g)
+    save_logcat("clear")
+
+
 ABP_URL = f"http://{SERVER}:{PORT}/farm-abp.txt"
 ABP_NAMES = ["googlesyndication.com", "pagead2.googlesyndication.com", "tpc.googlesyndication.com"]
 
@@ -1967,7 +2143,8 @@ def sc_abp():
 
 SC = {"rootinfo": sc_rootinfo, "basic": sc_basic, "lifecycle": sc_lifecycle, "dns": sc_dns, "profile": sc_profile,
       "modeswitch": sc_modeswitch, "sudeny": sc_sudeny,
-      "logs": sc_logs, "abp": sc_abp}
+      "logs": sc_logs, "abp": sc_abp,
+      "uninstall": sc_uninstall, "uninstallksu": lambda: sc_uninstall(True), "clear": sc_clear, "clearksu": lambda: sc_clear(True)}
 
 try:
     SC[A.scenario]()
