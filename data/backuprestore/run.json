@@ -1,2 +1,1 @@
-{"api": "36", "new_tag": "backuprestore-5e0c1e6-rel", "new_debug_tag": "backuprestore-5e0c1e6",
- "scenarios": ["vpn-180", "vpn-main", "root-180", "root-main", "vpn-main-debug", "compat"], "try": 2}
+{"api": "36", "new_tag": "backuprestore-5e0c1e6-rel", "new_debug_tag": "backuprestore-5e0c1e6", "scenarios": ["vpn-180", "vpn-main", "root-180", "root-main", "vpn-180-debug"], "try": 3}

@@ -593,6 +593,9 @@ def install_probes(names):
         adbx(["install", "-r", os.path.join(A.apk_dir, f"{p}.apk")], 120)
         m = re.search(rf"package:org\.athenafarm\.{p} uid:(\d+)", adb(f"pm list packages -U org.athenafarm.{p}"))
         UIDS[p] = m.group(1) if m else None
+        # never started: without this, standby keeps the app off the network (as root.py does)
+        adb(f"dumpsys deviceidle whitelist +org.athenafarm.{p}")
+        adb(f"cmd appops set org.athenafarm.{p} RUN_ANY_IN_BACKGROUND allow")
     log(f"probes {UIDS}")
 
 
@@ -831,6 +834,9 @@ def sc_restore(mode, src, apk="new"):
     backup = json.load(open(exp))
     INFO["backup_settings"] = backup.get("settings")
     install_probes(["pa", "pw", "pc", "pb"])
+    r, d = traffic("baseline, no Athena", names=("example.net",))
+    check("harness: every probe app reaches the server and resolves names before Athena is installed",
+          all(v[0] == "open" for v in r.values()) and d["example.net"][0] not in BLOCKED_IPS | {None}, f"{r} {d}")
     if mode == "root" and not su_install():
         check("farmsu", False, ""); return
     install_app(apk)
