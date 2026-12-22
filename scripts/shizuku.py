@@ -57,7 +57,7 @@ PROBES = {"pa": "ProbeA", "pw": "ProbeW", "pc": "ProbeC", "pb": "ProbeB", "pu": 
 M50 = [f"m{i:02d}" for i in range(1, 51)]  # bulk
 # probes installed at setup besides pa/pw/pc/pb/pu, per scenario
 SC_EXTRA = {"bulk": M50, "reinstall": [], "sharedchain": ["po"], "upgrade": ["pn"], "shizukudeath": ["pn"],
-            "softreboot": ["pn"], "profile": [], "bindfail": [], "pdns": [], "pdnsrm": [], "pdnspreset": []}
+            "softreboot": ["pn"], "profile": [], "bindfail": [], "pdns": [], "pdnsrm": [], "pdnspreset": [], "pdnsvpn": [], "pdnsfrozen": [], "pdnsnogrant": []}
 # Home status line of the reconcile fix (Athena shizuku-reconcile strings.xml home_shizuku_*), plus generic words
 STATUS_RE = (r"enforced|unverified|failed|partial|applying rules|start shizuku|shizuku stopped|could not be blocked|"
              r"did not start|not responding|waiting for shizuku|stopping|allow athena in shizuku|needs android 1[3-9]|"
@@ -2468,6 +2468,158 @@ def sc_pdnspreset():
     check("5-stop", "stop restores the previous Private DNS", ok, f"{pdns_get()}", expect="null/null")
 
 
+DV = "org.athenafarm.dv"
+
+
+def other_vpn(on):
+    """Another app's VPN (DNS-only split tunnel), consented through appops like a user's earlier tap"""
+    if on:
+        adb(f"appops set {DV} ACTIVATE_VPN allow; dumpsys deviceidle whitelist +{DV} >/dev/null")
+    adb(f"am broadcast -f 0x20 -n {DV}/{DV}.C -a {'start' if on else 'stop'} --ez v6 false")
+    time.sleep(6)
+    o = adb("dumpsys connectivity 2>/dev/null | grep -cE 'NetworkAgentInfo.*VPN'")
+    log(f"OTHER VPN {'on' if on else 'off'}: VPN agents={o.strip()} {adb(f'logcat -d -s FarmDnsVpn | tail -2')[-200:]}")
+    return o.strip() not in ("", "0")
+
+
+def pdns_setup():
+    dex = os.path.join(os.path.dirname(os.path.abspath(__file__)), "dq.dex")
+    log(f"push dq.dex: {adbx(['push', dex, f'{D}/dq.dex'], 60)}")
+    adb("settings delete global private_dns_mode; settings delete global private_dns_specifier")
+    adb(f"pm revoke {PKG} android.permission.WRITE_SECURE_SETTINGS")
+
+
+def no_strict_for(secs, why):
+    """True if Private DNS never became strict during secs"""
+    t = time.time(); seen = []
+    while time.time() - t < secs:
+        m, sp = pdns_get()
+        seen.append(m)
+        if m == "hostname":
+            log(f"STRICT seen ({why}) after {time.time() - t:.1f} s")
+            return False
+        time.sleep(2)
+    log(f"no strict for {secs} s ({why}): modes {sorted(set(seen))}")
+    return True
+
+
+def sc_pdnsvpn():
+    """Another app's VPN: strict Private DNS must never be written while it is connected; strict -> Automatic when it
+    connects later; strict again after it disconnects"""
+    pdns_setup()
+    log(f"install dv: {adbx(['install', '-r', os.path.join(A.probe_dir, 'dv.apk')], 120)[-80:]}")
+    up = other_vpn(True)
+    check("1-vpn-first", "the other VPN is connected", up, "", expect="VPN agent")
+    ds_set({"privateDnsCustomHost": PDNS_HOST})
+    start_shizuku_mode("pdnsvpn-1")
+    ok = no_strict_for(60, "another VPN connected")
+    check("1-vpn-first", "strict Private DNS is never written while another VPN is connected", ok, f"{pdns_get()}", expect="never hostname")
+    r = resolve(OKH)
+    check("1-vpn-first", "DNS works with the other VPN and Athena's filter on", resolves_real(r), r[:120], expect="real address")
+    st = wait_log(r"state .* -> PausedForVpn", 20)
+    check("1-vpn-first", "Athena says it is paused for the VPN", st is not None, str(st)[-160:], expect="PausedForVpn")
+    open_filtering("vpn-paused"); leave_settings()
+    other_vpn(False)
+    ok, dt = wait_pdns(lambda m, sp: m == "hostname" and sp == PDNS_HOST, 90, "strict after the VPN disconnected")
+    check("2-vpn-off", "strict once the other VPN is gone", ok, f"after {dt} s {pdns_get()}", expect="hostname")
+    w = dq(f"wait {AD} 0.0.0.0 20000")
+    check("2-vpn-off", "ads blocked", bool(w) and "matched" in w[-1], (w or ["none"])[-1][:200], expect="0.0.0.0")
+    # the VPN connects while strict is on: Automatic at once, DNS keeps working
+    up = other_vpn(True)
+    ok, dt = wait_pdns(lambda m, sp: m == "opportunistic", 30, "Automatic when a VPN connects")
+    check("3-vpn-later", "a VPN connecting puts Private DNS on Automatic", ok and up, f"after {dt} s {pdns_get()}", expect="opportunistic")
+    time.sleep(10)
+    r = resolve(OKH)
+    check("3-vpn-later", "DNS works after the VPN connected", resolves_real(r), r[:120], expect="real address")
+    pdns_snap("3-vpn-later")
+    # Athena frozen meanwhile does not matter: the watchdog is in the user service
+    other_vpn(False)
+    stop_fw("pdnsvpn-4")
+    ok, dt = wait_pdns(lambda m, sp: m == "null" and sp == "null", 30, "restored at stop")
+    check("4-stop", "stop restores the previous Private DNS", ok, f"{pdns_get()}", expect="null/null")
+
+
+def athena_main_pid():
+    for l in adb("ps -A -o PID,NAME 2>/dev/null").splitlines():
+        p = l.split()
+        if len(p) == 2 and p[1] == PKG:
+            return p[0]
+    return None
+
+
+def sc_pdnsfrozen():
+    """Port 853 blocked while Athena's process is stopped (SIGSTOP, like the app freezer): the watchdog in the user
+    service falls back on its own; then the restore after a reboot without Shizuku, and an uninstall without Shizuku"""
+    pdns_setup()
+    ds_set({"privateDnsCustomHost": PDNS_HOST})
+    start_shizuku_mode("pdnsfrozen-1")
+    ok, dt = wait_pdns(lambda m, sp: m == "hostname" and sp == PDNS_HOST, 60, "strict")
+    check("1-strict", "strict Private DNS", ok, f"{pdns_get()}", expect="hostname")
+    adb("input keyevent KEYCODE_HOME"); time.sleep(3)
+    pid = athena_main_pid()
+    root(f"kill -STOP {pid}")
+    log(f"Athena pid {pid} stopped: {adb(f'cat /proc/{pid}/status | grep State')}")
+    root("iptables -I OUTPUT -p tcp --dport 853 -j DROP; ip6tables -I OUTPUT -p tcp --dport 853 -j DROP")
+    set_wifi(False); time.sleep(3); set_wifi(True)
+    ok, dt = wait_pdns(lambda m, sp: m == "opportunistic", 120, "fallback with Athena stopped")
+    check("2-frozen", "the fallback to Automatic happens while Athena's process is stopped", ok, f"after {dt} s {pdns_get()}", expect="opportunistic")
+    r = resolve(OKH)
+    check("2-frozen", "DNS works while Athena is stopped and 853 is blocked", resolves_real(r), r[:120], expect="real address")
+    log(f"Athena state after: {adb(f'cat /proc/{pid}/status | grep State')}")
+    root(f"kill -CONT {pid}")
+    root("iptables -D OUTPUT -p tcp --dport 853 -j DROP; ip6tables -D OUTPUT -p tcp --dport 853 -j DROP")
+    set_wifi(False); time.sleep(3); set_wifi(True)
+    ok, dt = wait_pdns(lambda m, sp: m == "hostname", 90, "strict again")
+    check("3-back", "strict again once the server answers", ok, f"after {dt} s {pdns_get()}", expect="hostname")
+    # reboot: Shizuku is gone, nothing watches strict mode -> Athena puts it on Automatic at boot
+    save_logcat("before-reboot")
+    adbx(["reboot"], 30); adbx(["wait-for-device"], 300)
+    for i in range(90):
+        if adb("getprop sys.boot_completed").strip() == "1":
+            break
+        time.sleep(2)
+    for c in ("input keyevent KEYCODE_WAKEUP", "wm dismiss-keyguard", "svc power stayon true"):
+        adb(c)
+    ok, dt = wait_pdns(lambda m, sp: m == "opportunistic" and sp == PDNS_HOST, 120, "Automatic after the reboot without Shizuku")
+    check("4-reboot", "after a reboot without Shizuku Athena's hostname is on Automatic", ok, f"after {dt} s {pdns_get()}", expect="opportunistic")
+    r = resolve(OKH)
+    check("4-reboot", "DNS works after the reboot", resolves_real(r), r[:120], expect="real address")
+    log(f"boot lines: {athena_log_lines(r'PrivateDns|\\[Boot\\]', 12)}")
+    # uninstall without Shizuku: what is left must not cut DNS
+    o = adbx(["uninstall", PKG], 120)
+    log(f"uninstall: {o}")
+    time.sleep(5)
+    m, sp = pdns_get()
+    check("5-uninstall", "after an uninstall without Shizuku no strict hostname is left", m != "hostname", f"{m}/{sp}", expect="not hostname")
+    r = resolve(OKH)
+    check("5-uninstall", "DNS works after the uninstall", resolves_real(r), r[:120], expect="real address")
+    INFO.setdefault("pdns", []).append({"tag": "5-uninstalled", "mode": m, "spec": sp})
+
+
+def sc_pdnsnogrant():
+    """pm grant refused (system-fixed flag set as root): nothing is applied, the UI says why"""
+    pdns_setup()
+    o = root(f"pm set-permission-flags {PKG} android.permission.WRITE_SECURE_SETTINGS system-fixed 2>&1; echo rc=$?")
+    log(f"permission flags: {o}")
+    ds_set({"privateDnsCustomHost": PDNS_HOST})
+    start_shizuku_mode("pdnsnogrant-1")
+    time.sleep(20)
+    perm = pdns_permission()
+    log(f"grant: {perm}")
+    m, sp = pdns_get()
+    if perm[0]:
+        log("the grant went through despite the flag: this image cannot refuse it, scenario not meaningful")
+        check("1-nogrant", "(precondition) the grant was refused", False, perm[1], expect="granted=false")
+        return
+    check("1-nogrant", "without the grant Private DNS is not changed", (m, sp) == ("null", "null"), f"{m}/{sp}", expect="null/null")
+    st = wait_log(r"state .* -> NoPermission", 20)
+    check("1-nogrant", "Athena says Android refused the permission", st is not None, str(st)[-160:], expect="NoPermission")
+    open_filtering("nogrant"); leave_settings()
+    stop_fw("pdnsnogrant-2")
+    m, sp = pdns_get()
+    check("2-stop", "nothing left after stop", (m, sp) == ("null", "null"), f"{m}/{sp}", expect="null/null")
+
+
 try:
     if A.scenario == "imageinfo":
         sc_imageinfo(); sys.exit(0)
@@ -2475,8 +2627,9 @@ try:
     {"basic": sc_basic, "bg": sc_bg, "reboot": sc_reboot, "rebootv": sc_rebootv, "killsz": sc_killsz, "bug1": sc_bug1,
      "softreboot": sc_softreboot, "bulk": sc_bulk, "reinstall": sc_reinstall, "profile": sc_profile,
      "sharedchain": sc_sharedchain, "upgrade": sc_upgrade, "shizukudeath": sc_shizukudeath,
-     "bindfail": sc_bindfail, "pdns": sc_pdns, "pdnsrm": sc_pdnsrm, "pdnspreset": sc_pdnspreset}[A.scenario]()
-    if A.scenario != "pdnsrm":
+     "bindfail": sc_bindfail, "pdns": sc_pdns, "pdnsrm": sc_pdnsrm, "pdnspreset": sc_pdnspreset, "pdnsvpn": sc_pdnsvpn,
+     "pdnsfrozen": sc_pdnsfrozen, "pdnsnogrant": sc_pdnsnogrant}[A.scenario]()
+    if A.scenario not in ("pdnsrm", "pdnsfrozen"):
         INFO["datastore_end"] = ds_decode(ds_read())
     save_logcat("end")
     save("ok")

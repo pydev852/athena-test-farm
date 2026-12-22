@@ -146,6 +146,13 @@ jobs:
           # Android's resolver and the active network's Private DNS state as the shell uid (pdns scenario)
           mkdir -p dq && javac --release 8 -nowarn -cp "$JAR" -d dq scripts/adb/Dq.java && "$BT/d8" --min-api 26 --lib "$JAR" --output dq dq/*.class \
             && mv dq/classes.dex scripts/dq.dex && ls -l scripts/dq.dex || echo "dq.dex not built"
+          # Another app's VPN (DNS-only split tunnel, started over adb with appops consent): pdnsvpn
+          mkdir -p dvb && javac --release 8 -nowarn -cp "$JAR" -d dvb scripts/adb/D.java scripts/adb/C.java \
+            && "$BT/d8" --min-api 26 --lib "$JAR" --output dvb $(find dvb -name '*.class') \
+            && printf '<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="org.athenafarm.dv" android:versionCode="1" android:versionName="1"><uses-sdk android:minSdkVersion="26" android:targetSdkVersion="30"/><uses-permission android:name="android.permission.INTERNET"/><application android:label="FarmDnsVpn"><service android:name="org.athenafarm.dv.D" android:exported="true" android:permission="android.permission.BIND_VPN_SERVICE"><intent-filter><action android:name="android.net.VpnService"/></intent-filter></service><receiver android:name="org.athenafarm.dv.C" android:exported="true"/></application></manifest>' > dvm.xml \
+            && "$BT/aapt2" link -o dvu.apk --manifest dvm.xml -I "$JAR" && (cd dvb && zip -q ../dvu.apk classes.dex) \
+            && "$BT/zipalign" -f 4 dvu.apk dva.apk && "$BT/apksigner" sign --ks p.jks --ks-pass pass:android --out apk/dv.apk dva.apk \
+            && ls -l apk/dv.apk || echo "dv.apk not built"
 
       - name: Boot emulator
         id: boot
