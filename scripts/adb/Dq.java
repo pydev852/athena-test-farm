@@ -7,6 +7,7 @@
 //                               transports/VALIDATED, routes (all through IConnectivityManager, reflection only)
 //   nets                        the same for every network
 //   svc <name>                  ServiceManager.getService(name) -> found|null|exception
+//   bind <tcp|udp> <port>       bind 0.0.0.0:<port> (ServerSocket / DatagramSocket) -> ok|fail
 import java.lang.reflect.Method;
 import java.net.InetAddress;
 
@@ -115,6 +116,16 @@ public class Dq {
             } else if (c.equals("nets")) {
                 Object[] all = (Object[]) call(cm, "getAllNetworks", null);
                 for (Object n : all) System.out.println("DQ nets " + describe(n));
+            } else if (c.equals("bind")) {
+                String k = a[++i];
+                int port = Integer.parseInt(a[++i]);
+                try {
+                    if (k.equals("tcp")) new java.net.ServerSocket(port).close();
+                    else new java.net.DatagramSocket(port).close();
+                    System.out.println("DQ bind " + k + " " + port + " ok");
+                } catch (Throwable e) {
+                    System.out.println("DQ bind " + k + " " + port + " fail " + e);
+                }
             } else if (c.equals("svc")) {
                 String n = a[++i];
                 try {
