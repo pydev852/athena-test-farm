@@ -1,6 +1,6 @@
 name: upgrade180
 
-# Update path 1.80 (Kin69/Athena tag 1.8 = cc93c25, versionCode 306) -> main ec81167, both playstore release (R8),
+# Update path 1.80 (Kin69/Athena tag 1.8 = cc93c25, versionCode 306) -> main 6840af2 (r20-readiness), both playstore release (R8),
 # built in one job so both carry the same debug key. Checks the Room identity hash and the R8 mapping of Settings in
 # both builds, then on google_apis x86_64 emulators: install 1.80, seed a used install (app rules, pins, bypass,
 # custom domains, 30,000 packet logs, old hosts.json lists, settings with a PIN lock and premium), update with
@@ -9,7 +9,7 @@ name: upgrade180
 
 on:
   push:
-    branches: [upgrade-180-data]
+    branches: [r20-readiness]
     paths: [data/upgrade180/run.json]
 
 permissions:
@@ -44,11 +44,11 @@ jobs:
           path: old
           submodules: true
 
-      - name: Check out Athena main (ec81167)
+      - name: Check out Athena main (6840af2)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: Kin69/Athena
-          ref: ec81167e8526999f22356248b6dde6eb18d07246
+          ref: 6840af28df25f63710121ae8adae5d93e555e0de
           path: new
           submodules: true
 

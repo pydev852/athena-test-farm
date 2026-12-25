@@ -10,7 +10,7 @@ name: upgraderun
 
 on:
   push:
-    branches: [upgrade-run-fw]
+    branches: [r20-readiness]
     paths: [data/upgraderun/run.json]
 
 permissions:
