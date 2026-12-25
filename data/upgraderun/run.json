@@ -1,2 +1,2 @@
-{"new": "upgraderun-45cb74e-rel",
- "configs": ["old180-shizuku-on|36"]}
+{"new": "r20b-6840af2-play", "old180": "r20b-old180-play",
+ "configs": ["old180-vpn-on|30", "old180-vpn-on|34", "old180-vpn-on|36", "old180-vpn-on|37.0", "old180-vpn-off|36", "old180-root-on|36", "old180-root-off|36", "old180-shizuku-on|36", "old180-shizuku-off|36", "fresh|36"]}
